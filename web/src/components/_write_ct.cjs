@@ -1,0 +1,9 @@
+const fs=require(String.fromCharCode(102,115));
+const path=require(String.fromCharCode(112,97,116,104));
+const B=__dirname;
+const target=path.join(B, String.fromCharCode(67,104,101,99,107,112,111,105,110,116,84,105,109,101,108,105,110,101,46,116,115,120));
+const S=String.fromCharCode;
+const Q=S(34);
+const BT=S(96);
+const NL=S(10);
+const lines=[];

@@ -1,0 +1,23 @@
+{
+  "user_msg": "今天星期几？现在是什么季节？请精准回答。",
+  "started_running": true,
+  "finished": true,
+  "messages_before_count": 0,
+  "messages_after": [
+    {
+      "role": "user",
+      "content": "今天星期几？现在是什么季节？请精准回答。",
+      "toolCalls": []
+    },
+    {
+      "role": "assistant",
+      "content": "今天是2025年12月24日，星期三。 北半球的季节是冬季（冬至过后）。 南半球的季节是夏季。 请根据您的地理位置确认具体是哪个半球。",
+      "toolCalls": []
+    }
+  ],
+  "assistant_msgs": [
+    "今天是2025年12月24日，星期三。 北半球的季节是冬季（冬至过后）。 南半球的季节是夏季。 请根据您的地理位置确认具体是哪个半球。"
+  ],
+  "tool_calls": [],
+  "logs": []
+}

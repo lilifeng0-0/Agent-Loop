@@ -1,0 +1,7 @@
+{
+  "verification_scenario": "bug-fix",
+  "description": "验证 skill-canvas 项目中 13 项 bug 修复的正确性",
+  "fixes_count": 13,
+  "priority_levels": ["P0", "P1", "P2"],
+  "timestamp": "2026-07-05T11:37:00Z"
+}

@@ -1,0 +1,17 @@
+﻿src/components/ABTestPanel.tsx(192,43): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/components/ABTestPanel.tsx(197,50): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/components/ABTestPanel.tsx(198,43): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/components/ABTestPanel.tsx(202,55): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/components/ABTestPanel.tsx(203,41): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/components/ABTestPanel.tsx(209,45): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/components/ABTestPanel.tsx(213,43): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/components/ABTestPanel.tsx(224,9): error TS2532: Object is possibly 'undefined'.
+src/components/ABTestPanel.tsx(726,25): error TS2339: Property 'failureReason' does not exist on type 'ABTestResultData'.
+src/components/ABTestPanel.tsx(731,28): error TS2339: Property 'failureReason' does not exist on type 'ABTestResultData'.

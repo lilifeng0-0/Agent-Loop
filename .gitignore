@@ -1,0 +1,12 @@
+node_modules/
+dist/
+build/
+.credentials.json
+.env
+config.json
+.log
+*.log
+*.exe
+.idea/
+.vscode/
+__pycache__/

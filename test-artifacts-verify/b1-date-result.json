@@ -1,0 +1,9 @@
+{
+  "label": "b1-date",
+  "input": "今天是几号？星期几？",
+  "session_id": null,
+  "before_count": 0,
+  "after_count": 0,
+  "new_messages": [],
+  "new_messages_count": 0
+}
