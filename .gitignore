@@ -11,3 +11,5 @@ config.json
 .idea/
 .vscode/
 __pycache__/
+release/
+*.zip
