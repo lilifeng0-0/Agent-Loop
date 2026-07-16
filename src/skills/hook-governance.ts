@@ -13,8 +13,8 @@
  * @module skills/hook-governance
  */
 
-import type { StrategySkill, SkillId } from '../types/skill'
-import type { SkillContext, SkillResult, SkillError } from '../types/context'
+import type { StrategySkill, SkillId } from '../types/skill.js'
+import type { SkillContext, SkillResult, SkillError } from '../types/context.js'
 import type {
   HookEvent,
   HookDecision,
@@ -23,11 +23,11 @@ import type {
 
   MergedDecision,
   PermissionDecision,
-} from '../hooks/types'
-import { HookExecutor } from '../hooks/executor'
-import { HookRegistry } from '../hooks/registry'
-import { MarkdownStrategySkill } from './markdown-strategy-skill'
-import { createLogger } from '../utils/logger'
+} from '../hooks/types.js'
+import { HookExecutor } from '../hooks/executor.js'
+import { HookRegistry } from '../hooks/registry.js'
+import { MarkdownStrategySkill } from './markdown-strategy-skill.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('HookGovernance')
 
@@ -269,12 +269,15 @@ export class HookGovernanceSkill implements StrategySkill {
 
       return this.buildResult(startTime, governanceOutput)
     } catch (err) {
-      const error = err as Error
+      logger.warn('操作失败，返回降级结果', { error: err instanceof Error ? err.message : String(err) })
+      // P1-B 同类修复：安全处理非 Error 类型异常
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      const errorStack = err instanceof Error ? err.stack : undefined
       const skillError: SkillError = {
         code: 'HOOK_GOVERNANCE_EXECUTION_ERROR',
-        message: error.message,
+        message: errorMessage,
         recoverable: true,
-        details: { stack: error.stack },
+        details: { stack: errorStack },
       }
 
       return {
@@ -331,6 +334,7 @@ export class HookGovernanceSkill implements StrategySkill {
       )
     } catch (err) {
       // 5. 非致命错误处理 — 钩子执行失败不阻塞主流程
+      logger.warn('操作失败', { error: err instanceof Error ? err.message : String(err) })
       const errorMsg = err instanceof Error ? err.message : String(err)
       errors.push({ hook: 'executor', error: errorMsg })
 

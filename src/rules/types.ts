@@ -7,7 +7,7 @@
  * @module rules/types
  */
 
-import { SESSION_MEMORY_THRESHOLDS } from '../config'
+import { SESSION_MEMORY_THRESHOLDS } from '../config/index.js'
 
 /** 规则优先级（数值越大优先级越高，越靠近 CWD 优先级越高） */
 export type RulePriority = 0 | 1 | 2 | 3

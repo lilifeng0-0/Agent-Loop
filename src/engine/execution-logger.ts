@@ -11,18 +11,18 @@
 import { appendFile, mkdir, stat, rename } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ExecutionEvent, ExecutionLogger as ILogger } from '../types/context'
-import { createLogger } from '../utils/logger'
-import { PATHS } from '../config/paths'
+import type { ExecutionEvent, ExecutionLogger as ILogger } from '../types/context.js'
+import { createLogger } from '../utils/logger.js'
+import { PATHS } from '../config/paths.js'
 
 const logger = createLogger('ExecutionLogger')
-import type { SkillId } from '../types/skill'
+import type { SkillId } from '../types/skill.js'
 
 /** ExecutionLogger 配置 */
 export interface ExecutionLoggerConfig {
   /** 是否启用 JSONL 持久化（默认 false） */
   enablePersistence?: boolean
-  /** JSONL 文件目录（默认 ~/.skill-canvas/history/） */
+  /** JSONL 文件目录（默认 ~/.evo-forge/history/） */
   historyDir?: string
   /** 会话 ID（用于文件命名） */
   sessionId?: string

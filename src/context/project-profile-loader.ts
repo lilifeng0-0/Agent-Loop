@@ -12,10 +12,10 @@
 
 import * as path from 'node:path'
 import { readFile, stat } from 'node:fs/promises'
-import { parseFrontmatter } from './frontmatter-parser'
-import type { ContextFileContent } from './types'
-import { MAX_CONTEXT_FILE_SIZE } from './types'
-import { createLogger } from '../utils/logger'
+import { parseFrontmatter } from './frontmatter-parser.js'
+import type { ContextFileContent } from './types.js'
+import { MAX_CONTEXT_FILE_SIZE } from './types.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('ProjectProfileLoader')
 

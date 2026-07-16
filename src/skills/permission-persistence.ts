@@ -16,7 +16,7 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { existsSync } from 'node:fs'
-import { createLogger } from '../utils/logger'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('PermissionPersistence')
 
@@ -334,8 +334,8 @@ export class PermissionPersistence {
   /**
    * 导出为 PermissionRule 数组（用于 FineGrainedPermission）
    */
-  toPermissionRules(): Array<import('./fine-grained-permission').PermissionRule> {
-    const rules: Array<import('./fine-grained-permission').PermissionRule> = []
+  toPermissionRules(): Array<import('./fine-grained-permission.js').PermissionRule> {
+    const rules: Array<import('./fine-grained-permission.js').PermissionRule> = []
 
     // 按优先级：user < project < session
     for (const entry of this.store.user) {

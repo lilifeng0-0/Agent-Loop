@@ -30,13 +30,13 @@ import * as fs from 'node:fs'
 import * as fsPromises from 'node:fs/promises'
 import * as path from 'node:path'
 import * as os from 'node:os'
-import type { SkillId, StrategySkill, SkillRegistry } from '../../types/skill'
-import type { SkillWriter } from '../../storage/skill-writer'
-import type { SkillReader, ParsedSkill } from '../../storage/skill-reader'
-import { tokenizeToSet } from '../utils/tokenizer'
-import type { ExecutionLogStore, ExecutionStats } from '../execution-log-store'
-import { createLogger } from '../../utils/logger'
-import { DREAM_THRESHOLDS, PATHS } from '../../config'
+import type { SkillId, StrategySkill, SkillRegistry } from '../../types/skill.js'
+import type { SkillWriter } from '../../storage/skill-writer.js'
+import type { SkillReader, ParsedSkill } from '../../storage/skill-reader.js'
+import { tokenizeToSet } from '../utils/tokenizer.js'
+import type { ExecutionLogStore, ExecutionStats } from '../execution-log-store.js'
+import { createLogger } from '../../utils/logger.js'
+import { DREAM_THRESHOLDS, PATHS } from '../../config/index.js'
 
 const logger = createLogger('DreamAgent')
 
@@ -60,7 +60,7 @@ export interface DreamConfig {
   autoTimeGate?: number
   /** 自动触发会话门：新会话数阈值（默认 5） */
   autoSessionGate?: number
-  /** 自动触发锁文件路径（默认 ~/.skill-canvas/data/dream.lock） */
+  /** 自动触发锁文件路径（默认 ~/.evo-forge/data/dream.lock） */
   autoLockPath?: string
   /** 锁超时时间（毫秒，默认 1 小时 = 3600000） */
   lockTimeout?: number
@@ -651,7 +651,7 @@ export class DreamAgent {
    */
   private async acquireLock(): Promise<boolean> {
     const lockPath = this.config.autoLockPath ??
-      path.join(os.homedir(), '.skill-canvas', 'data', 'dream.lock')
+      path.join(os.homedir(), '.evo-forge', 'data', 'dream.lock')
 
     try {
       // 检查锁文件是否存在
@@ -697,7 +697,7 @@ export class DreamAgent {
    */
   private async releaseLock(): Promise<void> {
     const lockPath = this.config.autoLockPath ??
-      path.join(os.homedir(), '.skill-canvas', 'data', 'dream.lock')
+      path.join(os.homedir(), '.evo-forge', 'data', 'dream.lock')
 
     try {
       await fsPromises.unlink(lockPath)
@@ -716,7 +716,7 @@ export class DreamAgent {
     if (this.lockOriginalMtime === null) return
 
     const lockPath = this.config.autoLockPath ??
-      path.join(os.homedir(), '.skill-canvas', 'data', 'dream.lock')
+      path.join(os.homedir(), '.evo-forge', 'data', 'dream.lock')
 
     try {
       // 恢复原始 mtime
@@ -1152,6 +1152,11 @@ export class DreamAgent {
    * 否则通过 SkillRegistry 更新内存中的 Skill 描述。
    * 如果两者都不可用，抛出明确错误。
    *
+   * P2-6 修复：添加写回前差异检测 + 用户修改保护
+   * - 写回前检查磁盘文件是否在 Dream 读取后被用户修改
+   * - 如果检测到用户修改，跳过写回并记录警告（保护用户修改不被覆盖）
+   * - 通过比较文件内容的 mtime 或内容哈希来检测修改
+   *
    * @param skillId - Skill ID
    * @param skill - 原始 Skill 实例
    * @param content - 整理后的内容
@@ -1165,8 +1170,29 @@ export class DreamAgent {
     parsedSkill: ParsedSkill | null,
     skillRegistry: SkillRegistry,
   ): Promise<void> {
-    // 优先使用 SkillWriter 写回
+    // P2-6 修复：写回前差异检测 — 检查磁盘文件是否在 Dream 读取后被用户修改
     if (this.skillWriter && parsedSkill) {
+      // 读取磁盘上的当前内容，与 Dream 读取时的原始内容比较
+      try {
+        const currentDiskContent = await this.readCurrentDiskContent(skillId)
+        if (currentDiskContent !== null && currentDiskContent !== parsedSkill.rawContent) {
+          // 磁盘内容已被修改（可能是用户手动编辑），跳过写回以保护用户修改
+          logger.warn(
+            `P2-6: Skill "${skillId}" 的 SKILL.md 在 Dream 整理期间被外部修改，跳过写回以保护用户修改。` +
+            `Dream 整理结果（${content.length} 字符）未持久化。`
+          )
+          // 仍然更新内存中的 Skill（用户下次刷新可看到整理结果）
+          const updatedSkill: StrategySkill = { ...skill, description: content }
+          await skillRegistry.replace(skillId, updatedSkill)
+          return
+        }
+      } catch (error) {
+        // 读取磁盘内容失败，继续写回（可能文件不存在）
+        logger.warn(
+          `P2-6: 无法读取 Skill "${skillId}" 的磁盘内容进行差异检测: ${error instanceof Error ? error.message : String(error)}`
+        )
+      }
+
       const updatedParsed: ParsedSkill = {
         ...parsedSkill,
         rawContent: content,
@@ -1175,14 +1201,14 @@ export class DreamAgent {
       await this.skillWriter.write(skillId, updatedParsed)
       // 同步更新内存中的 Skill
       const updatedSkill: StrategySkill = { ...skill, description: content }
-      skillRegistry.replace(skillId, updatedSkill)
+      await skillRegistry.replace(skillId, updatedSkill)
       return
     }
 
     // skillWriter 不可用时，通过 SkillRegistry 更新内存中的 Skill
     if (skillRegistry) {
       const updatedSkill: StrategySkill = { ...skill, description: content }
-      skillRegistry.replace(skillId, updatedSkill)
+      await skillRegistry.replace(skillId, updatedSkill)
 
       // 打印警告：仅内存更新，未持久化
       logger.warn(
@@ -1198,6 +1224,25 @@ export class DreamAgent {
       `DreamAgent: 无法写回 Skill "${skillId}"，需要 SkillWriter 或 SkillRegistry。` +
       `请确保至少提供其中之一以启用 Dream 写回功能。`,
     )
+  }
+
+  /**
+   * P2-6 修复：读取磁盘上当前 Skill 内容
+   *
+   * 用于写回前差异检测，判断磁盘文件是否在 Dream 读取后被修改。
+   *
+   * @param skillId - Skill ID
+   * @returns 当前磁盘内容，如果无法读取则返回 null
+   */
+  private async readCurrentDiskContent(skillId: SkillId): Promise<string | null> {
+    if (!this.skillReader) return null
+
+    try {
+      const currentParsed = await this.skillReader.read(skillId)
+      return currentParsed.rawContent
+    } catch {
+      return null
+    }
   }
 
   /**
@@ -1279,38 +1324,81 @@ export class DreamAgent {
   // ─── P1-6 修复：sessionCount 持久化方法 ─────────────────────
 
   /**
-   * 从文件加载 sessionCount
+   * 从文件加载 sessionCount（支持临时文件恢复）
+   *
+   * EV-5/6 修复：
+   * - 优先从主文件加载，成功后清理残留的临时文件
+   * - 主文件加载失败时（如部分写入导致 JSON 损坏），尝试从临时文件恢复
+   * - 临时文件恢复成功后，将其 rename 为正式文件
+   * - 都失败时保持默认值 0
    */
   private loadSessionCount(): void {
+    const tmpPath = this.sessionCountPath + '.tmp'
+
+    // 尝试从主文件加载
     try {
       if (fs.existsSync(this.sessionCountPath)) {
         const content = fs.readFileSync(this.sessionCountPath, 'utf-8')
         const data = JSON.parse(content) as { sessionCount: number; updatedAt: number }
-        if (typeof data.sessionCount === 'number') {
+        if (typeof data.sessionCount === 'number' && data.sessionCount >= 0) {
           this.sessionCount = data.sessionCount
         }
+        // 主文件加载成功，清理可能残留的临时文件
+        try { fs.unlinkSync(tmpPath) } catch { /* ignore */ }
+        return
+      }
+    } catch (error) {
+      // 主文件加载失败，尝试从临时文件恢复
+      logger.warn('Failed to load session count from main file', { error: error instanceof Error ? error.message : String(error) })
+    }
+
+    // 尝试从临时文件恢复（说明上次写入在 rename 前中断）
+    try {
+      if (fs.existsSync(tmpPath)) {
+        const content = fs.readFileSync(tmpPath, 'utf-8')
+        const data = JSON.parse(content) as { sessionCount: number; updatedAt: number }
+        if (typeof data.sessionCount === 'number' && data.sessionCount >= 0) {
+          this.sessionCount = data.sessionCount
+          console.info('[DreamAgent] Recovered session count from temporary file:', data.sessionCount)
+          // 恢复成功，将临时文件重命名为正式文件
+          try { fs.renameSync(tmpPath, this.sessionCountPath) } catch { /* ignore */ }
+        }
+        return
       }
     } catch {
-      // 加载失败时保持默认值 0
+      // 临时文件也无法恢复，保持默认值 0
+      console.warn('[DreamAgent] Failed to recover session count from temporary file, using default 0')
     }
   }
 
   /**
-   * 持久化 sessionCount 到文件
+   * 持久化 sessionCount 到文件（原子写入模式）
+   *
+   * EV-5/6 修复：使用 write-to-temp-then-rename 模式，
+   * 先写入临时文件，再通过 rename 原子操作替换目标文件。
+   * 如果写入过程中断电/崩溃，原文件不受影响；
+   * 临时文件最多残留半写状态，loadSessionCount 会尝试从中恢复。
    */
   private persistSessionCount(): void {
+    const tmpPath = this.sessionCountPath + '.tmp'
     try {
       const dir = path.dirname(this.sessionCountPath)
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true })
       }
+      // 先写入临时文件
       fs.writeFileSync(
-        this.sessionCountPath,
+        tmpPath,
         JSON.stringify({ sessionCount: this.sessionCount, updatedAt: Date.now() }),
         'utf-8',
       )
-    } catch {
-      // 持久化失败不影响主流程
+      // 原子重命名（rename 在大多数文件系统上是原子操作）
+      fs.renameSync(tmpPath, this.sessionCountPath)
+    } catch (error) {
+      // 清理临时文件
+      try { fs.unlinkSync(tmpPath) } catch { /* ignore */ }
+      // 持久化失败不影响主流程，但需记录
+      logger.warn('Failed to persist session count', { error: error instanceof Error ? error.message : String(error) })
     }
   }
 }

@@ -1,3 +1,6 @@
+> **注意**：环境信息（工作目录、平台、日期等）现在由 `SystemPromptSkill.buildSections()` 在运行时动态生成。
+> 本文件中的模板变量不会被插值，仅作为设计参考文档保留。
+
 # Environment Info Section
 
 ## 来源

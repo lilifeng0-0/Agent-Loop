@@ -13,6 +13,8 @@ import { useV2Store } from '../../store/useV2Store'
 import type { HookEvent, HookConfig } from '../../types/v2'
 import { Toggle } from './Toggle'
 import { s, HOOK_EVENTS, EVENT_LABELS, API_BASE } from './shared'
+import { SandboxStatusIndicator } from './SandboxStatusIndicator'
+import { slideInDown, useStaggerAnimation, transitions } from './animation-utils'
 
 export function HooksSection() {
   const hookConfigs = useV2Store((s) => s.hookConfigs)
@@ -22,15 +24,34 @@ export function HooksSection() {
   const setHookRunMode = useV2Store((s) => s.setHookRunMode)
   const hooksAvailable = useV2Store((s) => s.hooksAvailable)
   const setHooksAvailable = useV2Store((s) => s.setHooksAvailable)
-  const [importClaude, setImportClaude] = useState(true)
-  const [hooksEnabled, setHooksEnabled] = useState(true)
+  const hooksGlobalImportClaude = useV2Store((s) => s.hooksGlobalImportClaude)
+  const hooksGlobalEnabled = useV2Store((s) => s.hooksGlobalEnabled)
+  const hooksProjectImportClaude = useV2Store((s) => s.hooksProjectImportClaude)
+  const hooksProjectEnabled = useV2Store((s) => s.hooksProjectEnabled)
+  const saveUserSettings = useV2Store((s) => s.saveUserSettings)
+
   const [showLogs, setShowLogs] = useState(false)
   const [hookScope, setHookScope] = useState<'global' | 'project'>('global')
+
   const [showHookEditor, setShowHookEditor] = useState(false)
   const [saving, setSaving] = useState(false)
 
+  // D-008 修复：从后端获取 Hook 执行日志
+  const fetchHookLogs = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/hooks/logs`)
+      if (res.ok) {
+        const data = await res.json()
+        if (Array.isArray(data.logs)) {
+          useV2Store.getState().setHookLogs(data.logs)
+        }
+      }
+    } catch (err) {
+      console.warn('[HooksSection] 获取 Hook 执行日志失败:', err)
+    }
+  }, [])
 
-  useEffect(() => { fetchHooksConfig() }, [])
+
 
   const fetchHooksConfig = useCallback(async () => {
     // 已知功能不可用，跳过请求避免控制台 501 错误
@@ -57,6 +78,10 @@ export function HooksSection() {
     }
   }, [])
 
+  useEffect(() => {
+    fetchHooksConfig()
+  }, [fetchHooksConfig])
+
   // Hook 编辑器表单状态
   const [editorEvent, setEditorEvent] = useState<HookEvent>('PreToolUse')
   const [editorType, setEditorType] = useState<'command' | 'prompt' | 'http' | 'agent'>('command')
@@ -70,6 +95,9 @@ export function HooksSection() {
   const filteredHookConfigs = hookScope === 'global'
     ? hookConfigs.filter((h) => h.scope === 'global' || (!h.scope && (h.event === 'PreToolUse' || h.event === 'PostToolUse' || h.event === 'SessionStart' || h.event === 'SessionEnd')))
     : hookConfigs.filter((h) => h.scope === 'project' || (!h.scope && (h.event === 'Stop' || h.event === 'SubagentStop' || h.event === 'UserPromptSubmit' || h.event === 'AgentResponseComplete' || h.event === 'Notification' || h.event === 'ErrorOccurred')))
+
+  // Hook 列表项交错动画
+  const getHookItemStyle = useStaggerAnimation(filteredHookConfigs.length)
 
   const hooksByEvent = filteredHookConfigs.reduce<Record<string, HookConfig[]>>((acc, h) => {
     if (!acc[h.event]) acc[h.event] = []
@@ -111,7 +139,14 @@ export function HooksSection() {
     setEditorInstruction('')
   }
 
-  const handleDeleteHook = async (globalIndex: number) => {
+  const handleDeleteHook = async (hook: HookConfig) => {
+    // 后端 DELETE /api/hooks/:index 期望全局索引（未过滤的 hookConfigs 中的位置）
+    // 不能使用过滤后或事件分组后的局部索引，否则会删除错误的 Hook
+    const globalIndex = hookConfigs.indexOf(hook)
+    if (globalIndex === -1) {
+      console.warn('[HooksSection] 无法在全局列表中找到该 Hook，跳过删除')
+      return
+    }
     setSaving(true)
     try {
       const res = await fetch(`${API_BASE}/hooks/${globalIndex}`, { method: 'DELETE' })
@@ -136,7 +171,7 @@ export function HooksSection() {
               onClick={() => setHookScope(sc)}
               style={{
                 flex: 1, padding: '6px 0', fontSize: 15, fontWeight: 500,
-                transition: 'all 150ms ease', cursor: 'pointer',
+                transition: transitions.fast, cursor: 'pointer',
                 background: 'transparent',
                 borderTopWidth: 0, borderRightWidth: 0, borderLeftWidth: 0, borderTopStyle: 'solid', borderRightStyle: 'solid', borderLeftStyle: 'solid', borderTopColor: 'transparent', borderRightColor: 'transparent', borderLeftColor: 'transparent',
                 ...(hookScope === sc
@@ -156,7 +191,17 @@ export function HooksSection() {
               <div style={{ ...s.textBase, ...s.semibold, ...s.text }}>导入 ~/.claude/settings.json</div>
               <div style={{ ...s.textSm, ...s.textTertiary, marginTop: 4 }}>从用户根目录中的 Claude Code 配置文件导入 Hooks。</div>
             </div>
-            <Toggle checked={importClaude} onChange={setImportClaude} />
+            <Toggle
+              checked={hookScope === 'global' ? hooksGlobalImportClaude : hooksProjectImportClaude}
+              onChange={(v) => {
+                if (hookScope === 'global') {
+                  useV2Store.getState().setHooksGlobalImportClaude(v)
+                } else {
+                  useV2Store.getState().setHooksProjectImportClaude(v)
+                }
+                saveUserSettings(hookScope === 'global' ? 'hooks.global' : 'hooks.project', { importClaude: v })
+              }}
+            />
           </div>
 
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 20 }}>
@@ -171,38 +216,63 @@ export function HooksSection() {
                 width: 32, height: 32, borderRadius: 6,
                 border: '1px solid var(--color-border)', cursor: 'pointer',
                 background: 'var(--color-surface)', color: 'var(--color-text-secondary)',
-                transition: 'all 150ms ease', flexShrink: 0,
+                transition: transitions.fast, flexShrink: 0,
               }}
             >
               <PencilSimple size={16} />
             </button>
-            <Toggle checked={hooksEnabled} onChange={setHooksEnabled} />
+            <Toggle
+              checked={hookScope === 'global' ? hooksGlobalEnabled : hooksProjectEnabled}
+              onChange={(v) => {
+                if (hookScope === 'global') {
+                  useV2Store.getState().setHooksGlobalEnabled(v)
+                } else {
+                  useV2Store.getState().setHooksProjectEnabled(v)
+                }
+                saveUserSettings(hookScope === 'global' ? 'hooks.global' : 'hooks.project', { enabled: v })
+              }}
+            />
           </div>
 
           {/* 运行方式 */}
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 20 }}>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ ...s.textBase, ...s.semibold, ...s.text }}>运行方式</div>
-              <div style={{ ...s.textSm, ...s.textTertiary, marginTop: 4 }}>选择 Hook 的执行环境。</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 20 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ ...s.textBase, ...s.semibold, ...s.text }}>运行方式</div>
+                <div style={{ ...s.textSm, ...s.textTertiary, marginTop: 4 }}>选择 Hook 的执行环境。</div>
+              </div>
+              <select
+                value={hookRunMode}
+                onChange={(e) => {
+                  const mode = e.target.value as 'sandbox' | 'local'
+                  setHookRunMode(mode)
+                  // D-007 修复：调用后端API持久化运行方式
+                  fetch(`${API_BASE}/hooks/run-mode`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mode }),
+                  }).catch((err) => {
+                    console.warn('[HooksSection] 持久化运行方式失败:', err)
+                  })
+                }}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: 6,
+                  background: 'var(--color-input)',
+                  border: '1px solid var(--color-border)',
+                  fontSize: 15,
+                  color: 'var(--color-text)',
+                  outline: 'none',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                <option value="sandbox">沙箱运行</option>
+                <option value="local">本地自动运行</option>
+              </select>
             </div>
-            <select
-              value={hookRunMode}
-              onChange={(e) => setHookRunMode(e.target.value as 'sandbox' | 'local')}
-              style={{
-                padding: '6px 12px',
-                borderRadius: 6,
-                background: 'var(--color-input)',
-                border: '1px solid var(--color-border)',
-                fontSize: 15,
-                color: 'var(--color-text)',
-                outline: 'none',
-                cursor: 'pointer',
-                flexShrink: 0,
-              }}
-            >
-              <option value="sandbox">沙箱运行</option>
-              <option value="local">本地自动运行</option>
-            </select>
+            {/* 沙箱状态指示器：当 hookRunMode 为 sandbox 时显示 */}
+            {hookRunMode === 'sandbox' && <SandboxStatusIndicator />}
           </div>
         </div>
 
@@ -214,11 +284,18 @@ export function HooksSection() {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div style={{ ...s.textBase, ...s.semibold, ...s.text }}>已配置的 Hooks</div>
             <button
-              onClick={() => setShowLogs(!showLogs)}
+              onClick={() => {
+                const newShowLogs = !showLogs
+                setShowLogs(newShowLogs)
+                // D-008 修复：切换到日志视图时从后端获取日志
+                if (newShowLogs) {
+                  fetchHookLogs()
+                }
+              }}
               style={{
                 display: 'flex', alignItems: 'center', gap: 4,
                 padding: '4px 8px', borderRadius: 6,
-                fontSize: 15, transition: 'all 150ms ease', border: 'none', cursor: 'pointer',
+                fontSize: 15, transition: transitions.fast, border: 'none', cursor: 'pointer',
                 ...(showLogs
                   ? { color: 'var(--color-accent)', background: 'var(--color-accent-subtle)' }
                   : { color: 'var(--color-text-secondary)', background: 'transparent' }),
@@ -230,11 +307,11 @@ export function HooksSection() {
           </div>
 
           {!hooksAvailable ? (
-            <div style={{ ...s.textSm, ...s.textTertiary, padding: '24px 0', textAlign: 'center' }}>
+            <div style={{ ...slideInDown, ...s.textSm, ...s.textTertiary, padding: '24px 0', textAlign: 'center' }}>
               Hooks 功能未启用（后端 HookRegistry 未配置）
             </div>
           ) : filteredHookConfigs.length === 0 ? (
-            <div style={{ ...s.textSm, ...s.textTertiary, padding: '24px 0', textAlign: 'center' }}>暂无{hookScope === 'global' ? '全局' : '项目'}级 Hook 配置</div>
+            <div style={{ ...slideInDown, ...s.textSm, ...s.textTertiary, padding: '24px 0', textAlign: 'center' }}>暂无{hookScope === 'global' ? '全局' : '项目'}级 Hook 配置</div>
           ) : !showLogs ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
               {HOOK_EVENTS.map((event) => {
@@ -247,7 +324,7 @@ export function HooksSection() {
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                       {hooks.map((hook, i) => (
-                         <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderRadius: 6, ...s.surface }}>
+                         <div key={i} style={{ ...getHookItemStyle(i), display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderRadius: 6, ...s.surface }}>
                             <span style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, background: hook.type === 'command' ? 'var(--color-accent)' : hook.type === 'prompt' ? 'var(--color-success)' : hook.type === 'http' ? 'var(--color-warning)' : 'var(--color-danger)' }} />
                             <span style={{ ...s.textSm, ...s.text, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {hook.type === 'command' ? hook.command?.script : hook.type === 'prompt' ? hook.prompt?.prompt : hook.type === 'http' ? hook.http?.url : hook.agent?.instruction}
@@ -255,7 +332,7 @@ export function HooksSection() {
                             {hook.matcher && <span style={{ ...s.text2xs, padding: '2px 6px', borderRadius: 4, ...s.canvas, ...s.textTertiary }}>{hook.matcher}</span>}
                             <span style={{ ...s.text2xs, padding: '2px 6px', borderRadius: 4, background: hookRunMode === 'sandbox' ? 'rgba(34, 197, 94, 0.1)' : 'rgba(59, 130, 246, 0.1)', color: hookRunMode === 'sandbox' ? 'var(--color-success)' : 'var(--color-accent)' }}>{hookRunMode === 'sandbox' ? '🛡️ 沙箱' : '💻 本地'}</span>
                             <span style={{ ...s.text2xs, ...s.textTertiary }}>{hook.executionMode ?? 'sync'}</span>
-                            <button onClick={() => handleDeleteHook(i)} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--color-text-tertiary)', padding: 2, display: 'flex', alignItems: 'center' }} title="删除"><Trash size={14} /></button>
+                            <button onClick={() => handleDeleteHook(hook)} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--color-text-tertiary)', padding: 2, display: 'flex', alignItems: 'center' }} title="删除"><Trash size={14} /></button>
                           </div>
                       ))}
                     </div>

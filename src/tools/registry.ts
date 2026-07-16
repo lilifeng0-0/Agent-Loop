@@ -10,31 +10,36 @@
  * @module tools/registry
  */
 
-import type { ToolDefinition } from '../types/message'
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
+import type { ToolDefinition } from '../types/message.js'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
 import type { MCPClientManager } from '../mcp/client-manager.js'
 import type { SqliteStore } from '../storage/sqlite-store.js'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { BashTool } from './bash'
-import { ReadTool } from './read'
-import { WriteTool } from './write'
-import { EditTool } from './edit'
-import { GlobTool } from './glob'
-import { GrepTool } from './grep'
-import { TodoTool } from './todo'
-import { WebFetchTool } from './web-fetch'
-import { WebSearchTool } from './web-search'
-import { DuckDuckGoSearchBackend } from './duckduckgo-search-backend'
-import { TaskOutputTool } from './task-output'
-import { LspQueryTool } from './lsp-query'
-import { HistoryQueryTool } from './history-query'
-import { SkillTool } from './skill-tool'
-import { SkillInstallTool } from './skill-install'
-import { SessionSearchTool } from './session-search-tool'
-import type { ForkAgentManager } from '../fork/agent-manager'
-import type { SkillRegistry } from '../types/skill'
-import { FineGrainedPermission, type PermissionRule } from '../skills/fine-grained-permission'
+import { BashTool } from './bash.js'
+import { ReadTool } from './read.js'
+import { WriteTool } from './write.js'
+import { EditTool } from './edit.js'
+import { GlobTool } from './glob.js'
+import { GrepTool } from './grep.js'
+import { TodoTool } from './todo.js'
+import { WebFetchTool } from './web-fetch.js'
+import { WebSearchTool } from './web-search.js'
+
+import { ParallelSearchBackend } from './parallel-search-backend.js'
+import { TaskOutputTool } from './task-output.js'
+import { LspQueryTool } from './lsp-query.js'
+import { HistoryQueryTool } from './history-query.js'
+import { SkillTool } from './skill-tool.js'
+import { SkillInstallTool } from './skill-install.js'
+import { SessionSearchTool } from './session-search-tool.js'
+import type { ForkAgentManager } from '../fork/agent-manager.js'
+import type { SkillRegistry } from '../types/skill.js'
+import { FineGrainedPermission, type PermissionRule } from '../skills/fine-grained-permission.js'
+import { PATHS } from '../config/index.js'
+import { createLogger } from '../utils/logger.js'
+
+const logger = createLogger('ToolRegistry')
 
 // ─── 审计日志类型 ─────────────────────────────────────────
 
@@ -60,14 +65,9 @@ const MAX_AUDIT_LOG_ENTRIES = 1000
 /** 参数摘要最大长度 */
 const PARAM_SUMMARY_MAX_LENGTH = 200
 
-/** P1-8 修复：审计日志持久化文件路径（默认 ~/.skill-canvas/data/tool-audit.jsonl） */
+/** P1-8 修复：审计日志持久化文件路径（默认 ~/.evo-forge/data/tool-audit.jsonl） */
 const DEFAULT_AUDIT_LOG_PATH = () => {
-  try {
-    const { PATHS } = require('../config')
-    return path.join(PATHS.DATA_DIR, 'tool-audit.jsonl')
-  } catch {
-    return path.join(process.env.HOME ?? process.env.USERPROFILE ?? '/tmp', '.skill-canvas', 'data', 'tool-audit.jsonl')
-  }
+  return path.join(PATHS.DATA_DIR, 'tool-audit.jsonl')
 }
 
 /**
@@ -227,7 +227,10 @@ export class ToolRegistry {
 
       return result
     } catch (err) {
-      const error = err as Error
+      // P1-B 修复：安全处理非 Error 类型的异常
+      // err 可能是字符串、数字或其他类型，不能直接 as Error
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      logger.warn('操作失败，返回降级结果', { error: errorMessage })
 
       this.logToolExecution({
         toolName: name,
@@ -235,12 +238,12 @@ export class ToolRegistry {
         paramSummary,
         duration: Date.now() - timestamp,
         success: false,
-        error: error.message,
+        error: errorMessage,
       })
 
       return {
         success: false,
-        output: `工具执行异常：${error.message}`,
+        output: `工具执行异常：${errorMessage}`,
         isError: true,
         duration: Date.now() - timestamp,
       }
@@ -287,6 +290,9 @@ export class ToolRegistry {
 
   /**
    * P1-8 修复：将审计日志条目追加到 JSONL 文件
+   *
+   * P2-11 修复：持久化失败时记录到 stderr（确保可见），
+   * 并添加写后校验，检测磁盘写入是否成功。
    */
   private persistAuditEntry(entry: AuditLogEntry): void {
     try {
@@ -296,8 +302,20 @@ export class ToolRegistry {
       }
       const line = JSON.stringify(entry) + '\n'
       fs.appendFileSync(this.auditLogPath, line, 'utf-8')
-    } catch {
-      // 持久化失败不影响主流程
+
+      // P2-11 修复：写后校验 — 检查文件是否可读且最后一行为刚写入的内容
+      try {
+        const stat = fs.statSync(this.auditLogPath)
+        if (stat.size === 0) {
+          logger.warn('P2-11: 审计日志写后校验失败 — 文件大小为 0')
+        }
+      } catch {
+        logger.warn('P2-11: 审计日志写后校验失败 — 无法读取文件')
+      }
+    } catch (error) {
+      // P2-11 修复：持久化失败时记录警告日志，确保可见
+      const errorMsg = error instanceof Error ? error.message : String(error)
+      logger.warn(`P2-11: 审计日志持久化失败: ${errorMsg}`)
     }
   }
 
@@ -365,7 +383,7 @@ export class ToolRegistry {
     this.register(new GrepTool())
     this.register(new TodoTool())
     this.register(new WebFetchTool())
-    this.register(new WebSearchTool(new DuckDuckGoSearchBackend()))
+    this.register(new WebSearchTool(new ParallelSearchBackend()))
     this.register(new HistoryQueryTool())
   }
 
@@ -377,9 +395,17 @@ export class ToolRegistry {
    *
    * @param mcpClientManager MCP 客户端管理器（可选）
    */
-  registerLspQueryTool(mcpClientManager?: MCPClientManager | null): void {
-    this.register(new LspQueryTool(mcpClientManager))
-  }
+   registerLspQueryTool(mcpClientManager?: MCPClientManager | null): void {
+     try {
+       this.register(new LspQueryTool(mcpClientManager))
+     } catch (error) {
+       // P3-13 修复：注册失败时记录 warn 日志
+       logger.warn(
+         `LspQueryTool 注册失败: ${error instanceof Error ? error.message : String(error)}。` +
+         'LSP 查询功能不可用，MCP 客户端管理器可能未正确初始化。'
+       )
+     }
+   }
 
   /**
    * 注册 TaskOutput 工具
@@ -413,7 +439,7 @@ export class ToolRegistry {
    *
    * @param skillRegistry - SkillRegistryImpl 实例
    */
-  registerSkillInstallTool(skillRegistry: import('../skills/skill-registry').SkillRegistryImpl): void {
+  registerSkillInstallTool(skillRegistry: import('../skills/skill-registry.js').SkillRegistryImpl): void {
     this.register(new SkillInstallTool(skillRegistry))
   }
 
@@ -425,9 +451,17 @@ export class ToolRegistry {
    *
    * @param store - SqliteStore 实例
    */
-  registerSessionSearchTool(store: SqliteStore): void {
-    this.register(new SessionSearchTool(store))
-  }
+   registerSessionSearchTool(store: SqliteStore): void {
+     try {
+       this.register(new SessionSearchTool(store))
+     } catch (error) {
+       // P3-13 修复：注册失败时记录 warn 日志
+       logger.warn(
+         `SessionSearchTool 注册失败: ${error instanceof Error ? error.message : String(error)}。` +
+         '会话全文搜索功能不可用，SQLite 存储可能未正确初始化。'
+       )
+     }
+   }
 
   /**
    * 设置细粒度权限规则

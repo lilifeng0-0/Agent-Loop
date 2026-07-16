@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useRef } from 'react'
-import { GearSix, Power, ArrowCounterClockwise, Trash } from '@phosphor-icons/react'
+import { GearSix, Power, ArrowCounterClockwise, Trash, Copy } from '@phosphor-icons/react'
 import { useFlowStore } from '../store/useFlowStore'
 import { INTERCEPTION_POINTS } from '../store/useSkillRegistryStore'
 import { s } from './settings/shared'
@@ -23,6 +23,8 @@ export interface NodeContextMenuProps {
   onOpenConfig: () => void
   /** 打开拦截点配置面板（展开节点 + Skill 列表编辑） */
   onOpenInterceptionPointConfig?: (nodeId: string) => void
+  /** 复制节点回调 */
+  onCopyNode?: (nodeId: string) => void
 }
 
 /* ---- 菜单项定义 ---- */
@@ -37,7 +39,7 @@ interface MenuItemDef {
 
 /* ---- 主组件 ---- */
 
-export function NodeContextMenu({ x, y, nodeId, nodeType, onClose, onOpenConfig, onOpenInterceptionPointConfig }: NodeContextMenuProps) {
+export function NodeContextMenu({ x, y, nodeId, nodeType, onClose, onOpenConfig, onOpenInterceptionPointConfig, onCopyNode }: NodeContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
   const nodes = useFlowStore((s) => s.nodes)
   const toggleNodeEnabled = useFlowStore((s) => s.toggleNodeEnabled)
@@ -131,13 +133,63 @@ export function NodeContextMenu({ x, y, nodeId, nodeType, onClose, onOpenConfig,
       },
     },
     {
+      key: 'copy',
+      label: '复制',
+      icon: Copy,
+      action: () => {
+        if (onCopyNode) {
+          onCopyNode(nodeId)
+        }
+        onClose()
+      },
+    },
+    {
       key: 'delete',
       label: '删除',
       icon: Trash,
       danger: true,
       action: () => {
-        // 使用 ReactFlow 的节点删除机制
-        onNodesChange([{ type: 'remove', id: nodeId }])
+        const nodeEl = document.querySelector(`.react-flow__node[data-id="${nodeId}"]`) as HTMLElement | null
+        if (nodeEl) {
+          const rect = nodeEl.getBoundingClientRect()
+          // 先隐藏节点
+          nodeEl.style.opacity = '0'
+          nodeEl.style.transition = 'opacity 100ms ease'
+
+          // 创建粒子特效
+          const container = document.createElement('div')
+          container.style.cssText = 'position:fixed;pointer-events:none;z-index:1000;'
+          document.body.appendChild(container)
+
+          const centerX = rect.left + rect.width / 2
+          const centerY = rect.top + rect.height / 2
+          const colors = ['#615fff', '#7c7fff', '#615fff80', '#615fff40']
+
+          for (let i = 0; i < 14; i++) {
+            const particle = document.createElement('div')
+            particle.className = 'node-delete-particle'
+            const angle = (Math.PI * 2 * i) / 14 + (Math.random() - 0.5) * 0.6
+            const distance = 40 + Math.random() * 60
+            const dx = Math.cos(angle) * distance
+            const dy = Math.sin(angle) * distance
+            particle.style.left = `${centerX + (Math.random() - 0.5) * rect.width / 1.5}px`
+            particle.style.top = `${centerY + (Math.random() - 0.5) * rect.height / 1.5}px`
+            particle.style.background = colors[Math.floor(Math.random() * colors.length)]
+            const size = 3 + Math.random() * 5
+            particle.style.width = `${size}px`
+            particle.style.height = `${size}px`
+            particle.style.setProperty('--px', `${dx}px`)
+            particle.style.setProperty('--py', `${dy}px`)
+            container.appendChild(particle)
+          }
+
+          setTimeout(() => {
+            container.remove()
+            onNodesChange([{ type: 'remove', id: nodeId }])
+          }, 500)
+        } else {
+          onNodesChange([{ type: 'remove', id: nodeId }])
+        }
         onClose()
       },
     },

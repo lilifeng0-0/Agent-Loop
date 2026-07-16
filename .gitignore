@@ -2,6 +2,7 @@ node_modules/
 dist/
 build/
 .credentials.json
+user-settings.json
 .env
 config.json
 .log

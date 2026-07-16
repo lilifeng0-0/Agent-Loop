@@ -22,19 +22,22 @@
  * @module tools/agent-tool
  */
 
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
-import type { ToolDefinition } from '../types/message'
-import type { ModelConfig } from '../types/context'
-import type { LLMClient } from '../engine/llm/types'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
+import type { ToolDefinition } from '../types/message.js'
+import type { ModelConfig } from '../types/context.js'
+import type { LLMClient } from '../engine/llm/types.js'
 
-import type { ToolRegistry } from './registry'
+import type { ToolRegistry } from './registry.js'
 
-import { SubAgentRunner } from './sub-agent-runner'
-import { ActorRegistry, type ActorSnapshot } from './actor-registry'
-import { ActorInbox, type InboxMessage } from './actor-inbox'
-import { Deferred, type ActorOutcome, createOutcomeFromSubAgentResult, DeferredTimeoutError, DeferredRejectedError } from './actor-outcome'
-import { AgentDefinitionRegistry, type AgentDefinition } from './agent-definition'
-import { getConfig } from '../config/loader'
+import { SubAgentRunner } from './sub-agent-runner.js'
+import { ActorRegistry, type ActorSnapshot } from './actor-registry.js'
+import { ActorInbox, type InboxMessage } from './actor-inbox.js'
+import { Deferred, type ActorOutcome, createOutcomeFromSubAgentResult, DeferredTimeoutError, DeferredRejectedError } from './actor-outcome.js'
+import { AgentDefinitionRegistry, type AgentDefinition } from './agent-definition.js'
+import { getConfig } from '../config/loader.js'
+import { createLogger } from '../utils/logger.js'
+
+const logger = createLogger('AgentTool')
 
 const _toolsConfig = getConfig().tools
 
@@ -68,6 +71,8 @@ export interface AgentToolDeps {
   maxConcurrent?: number
   /** A14: Agent 定义注册表（可选，不提供时使用内置注册表） */
   agentDefinitionRegistry?: AgentDefinitionRegistry
+  /** P2-12 修复：并发排队等待超时（毫秒，默认 30000），0 表示不等待直接失败 */
+  spawnQueueTimeoutMs?: number
 }
 
 /** 子 Agent 上下文标记 key（用于检测嵌套 spawn） */
@@ -167,10 +172,15 @@ export class AgentTool implements ToolExecutor {
   /** Actor 的 Deferred 映射（actorId → Deferred<ActorOutcome>） */
   private deferreds: Map<string, Deferred<ActorOutcome>> = new Map()
 
+  /** P2-12 修复：并发排队等待超时（毫秒） */
+  private readonly spawnQueueTimeoutMs: number
+
   constructor(deps: AgentToolDeps) {
     this.deps = deps
     this.registry = new ActorRegistry({ maxConcurrent: deps.maxConcurrent })
     this.inbox = new ActorInbox()
+    // P2-12 修复：初始化排队等待超时
+    this.spawnQueueTimeoutMs = deps.spawnQueueTimeoutMs ?? 30000
 
     // A14: 初始化 Agent 定义注册表
     if (deps.agentDefinitionRegistry) {
@@ -300,13 +310,25 @@ export class AgentTool implements ToolExecutor {
     // A14: 解析 Agent 定义
     const agentDef = this.resolveAgentDefinition(agentType, tools, maxIterations)
 
-    // 并发控制
+    // P2-12 修复：并发控制 — 排队等待而非直接失败
     if (!this.registry.canSpawn()) {
-      return {
-        success: false,
-        output: `错误：已达到最大并发数限制（${this.registry.getRunningCount()} 个运行中）`,
-        isError: true,
-        duration: Date.now() - startTime,
+      if (this.spawnQueueTimeoutMs <= 0) {
+        return {
+          success: false,
+          output: `错误：已达到最大并发数限制（${this.registry.getRunningCount()} 个运行中）`,
+          isError: true,
+          duration: Date.now() - startTime,
+        }
+      }
+      // 排队等待名额释放
+      const waited = await this.waitForSpawnSlot(this.spawnQueueTimeoutMs)
+      if (!waited) {
+        return {
+          success: false,
+          output: `错误：等待并发名额超时（${this.spawnQueueTimeoutMs}ms），当前 ${this.registry.getRunningCount()} 个运行中`,
+          isError: true,
+          duration: Date.now() - startTime,
+        }
       }
     }
 
@@ -387,6 +409,7 @@ export class AgentTool implements ToolExecutor {
         duration: Date.now() - startTime,
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const errorMsg = error instanceof Error ? error.message : String(error)
       // 确保 Actor 被标记为失败
       try {
@@ -430,7 +453,8 @@ export class AgentTool implements ToolExecutor {
       }
     }
 
-    // 并发控制
+    // 并发控制 — P2-12 修复：spawn 操作不排队（异步启动应立即返回）
+    // 排队等待仅适用于 run 操作（同步等待结果），spawn 应直接失败
     if (!this.registry.canSpawn()) {
       return {
         success: false,
@@ -495,7 +519,16 @@ export class AgentTool implements ToolExecutor {
     }
 
     // 后台执行，完成后更新 Actor 状态并 resolve Deferred
+    // P1-22 修复：添加子 Agent 超时保护，防止 runner.run() 挂起导致 Deferred 永远不 settle
+    // 根因：子 Agent 崩溃或 LLM 调用挂起时，runner.run() 可能永远不 resolve/reject，
+    // 导致父 Agent 的 Deferred 永远挂起，wait 操作即使有超时也只能返回 timeout 而非 failure
+    const spawnTimeoutMs = timeout ?? DEFAULT_WAIT_TIMEOUT_MS
+    let spawnTimeoutTimer: ReturnType<typeof setTimeout> | undefined
+
     runner.run(subAgentConfig).then(result => {
+      // P1-22 修复：正常完成时清理超时计时器
+      if (spawnTimeoutTimer) clearTimeout(spawnTimeoutTimer)
+
       // 构建 ActorOutcome
       const outcome = createOutcomeFromSubAgentResult(result, spawnStartTime)
 
@@ -516,6 +549,9 @@ export class AgentTool implements ToolExecutor {
       // 通过 Inbox 发送结果通知给父 Actor
       this.inbox.send(actor.id, 'main', 'result', outcome)
     }).catch(error => {
+      // P1-22 修复：异常时清理超时计时器
+      if (spawnTimeoutTimer) clearTimeout(spawnTimeoutTimer)
+
       const errorMsg = error instanceof Error ? error.message : String(error)
       try { this.registry.fail(actor.id, errorMsg) } catch { /* 已在终态 */ }
 
@@ -525,6 +561,20 @@ export class AgentTool implements ToolExecutor {
       // 修复后 wait 操作能正确捕获 DeferredRejectedError 并返回失败状态。
       deferred.reject(error instanceof Error ? error : new Error(errorMsg))
     })
+
+    // P1-22 修复：添加 spawn 超时保护
+    // 如果 runner.run() 在超时时间内未完成（既未 resolve 也未 reject），
+    // 主动 reject Deferred 并标记 Actor 为失败
+    spawnTimeoutTimer = setTimeout(() => {
+      if (!deferred.isSettled) {
+        const timeoutError = new Error(`子 Agent 执行超时（spawn 超时 ${spawnTimeoutMs}ms），Deferred 被强制 reject`)
+        try { this.registry.fail(actor.id, timeoutError.message) } catch { /* 已在终态 */ }
+        // 取消 Actor
+        try { this.registry.cancel(actor.id) } catch { /* 已在终态 */ }
+        deferred.reject(timeoutError)
+        logger.warn(`P1-22: 子 Agent ${actor.id} spawn 超时（${spawnTimeoutMs}ms），Deferred 被强制 reject`)
+      }
+    }, spawnTimeoutMs)
 
     return {
       success: true,
@@ -600,6 +650,7 @@ export class AgentTool implements ToolExecutor {
           duration: Date.now() - startTime,
         }
       } catch (error) {
+        logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
         if (error instanceof DeferredTimeoutError) {
           // 超时
           const finalSnapshot = this.registry.get(actorId)
@@ -675,6 +726,7 @@ export class AgentTool implements ToolExecutor {
         duration: Date.now() - startTime,
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const errorMsg = error instanceof Error ? error.message : String(error)
       return {
         success: false,
@@ -978,6 +1030,29 @@ export class AgentTool implements ToolExecutor {
     }
 
     return filtered
+  }
+
+  /**
+   * P2-12 修复：等待并发名额释放
+   *
+   * 当并发限制已满时，轮询等待直到有名额释放或超时。
+   * 仅适用于 run 操作（同步等待），spawn 操作应直接失败。
+   *
+   * @param timeoutMs - 等待超时（毫秒）
+   * @returns 是否等到名额（true = 可以继续 spawn）
+   */
+  private async waitForSpawnSlot(timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs
+    const pollInterval = 500 // 每 500ms 检查一次
+
+    while (Date.now() < deadline) {
+      await sleep(Math.min(pollInterval, deadline - Date.now()))
+      if (this.registry.canSpawn()) {
+        return true
+      }
+    }
+
+    return false
   }
 }
 

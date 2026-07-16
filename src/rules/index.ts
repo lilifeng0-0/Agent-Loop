@@ -29,6 +29,7 @@ export {
 
 // 类导出
 export { RuleParser } from './parser.js'
+export type { RuleParseResult } from './parser.js'
 export { RuleConditionMatcher } from './condition-matcher.js'
 export { IncludeResolver } from './include-resolver.js'
 export { RulesLoader, sanitizeRuleContent } from './loader.js'

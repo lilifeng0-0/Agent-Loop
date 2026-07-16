@@ -16,10 +16,10 @@
 
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import type { MemoryFile, MemoryScope } from './types'
-import { MAX_CONTEXT_FILE_SIZE } from './types'
-import { createLogger } from '../utils/logger'
-import { PATHS } from '../config/paths'
+import type { MemoryFile, MemoryScope } from './types.js'
+import { MAX_CONTEXT_FILE_SIZE } from './types.js'
+import { createLogger } from '../utils/logger.js'
+import { PATHS } from '../config/paths.js'
 
 const logger = createLogger('AgentMemory')
 
@@ -66,11 +66,11 @@ export interface AgentMemoryWriteOptions {
 export interface AgentMemoryConfig {
   /** 单文件大小上限（字节），默认 50KB */
   maxFileSize?: number
-  /** 用户级记忆根目录（默认 ~/.skill-canvas/memory/） */
+  /** 用户级记忆根目录（默认 ~/.evo-forge/memory/） */
   userMemoryRoot?: string
-  /** 项目级记忆目录名（默认 .skill-canvas/memory/） */
+  /** 项目级记忆目录名（默认 .evo-forge/memory/） */
   projectMemoryDir?: string
-  /** 本地（会话）记忆目录名（默认 .skill-canvas/memory/local/） */
+  /** 本地（会话）记忆目录名（默认 .evo-forge/memory/local/） */
   localMemoryDir?: string
 }
 
@@ -227,8 +227,12 @@ export class AgentMemory {
     try {
       await fs.unlink(filePath)
     } catch (error) {
-      // 文件不存在，忽略
-      logger.error('agent memory file delete failed:', error)
+      if (error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+        // 文件不存在是预期行为，降级为 debug
+        logger.debug(`agent memory file not found (expected on first use): ${filePath}`)
+      } else {
+        logger.error('agent memory file delete failed:', error)
+      }
     }
   }
 
@@ -294,9 +298,9 @@ export class AgentMemory {
    * 解析记忆文件路径
    *
    * 根据作用域和 Agent 类型确定文件路径：
-   * - user:  ~/.skill-canvas/memory/<agentType>/MEMORY.md
-   * - project: <cwd>/.skill-canvas/memory/<agentType>/MEMORY.md
-   * - local:  <cwd>/.skill-canvas/memory/local/<agentType>/MEMORY.md
+   * - user:  ~/.evo-forge/memory/<agentType>/MEMORY.md
+   * - project: <cwd>/.evo-forge/memory/<agentType>/MEMORY.md
+   * - local:  <cwd>/.evo-forge/memory/local/<agentType>/MEMORY.md
    *
    * @param agentType - Agent 类型标识
    * @param scope - 记忆作用域
@@ -321,8 +325,11 @@ export class AgentMemory {
   /**
    * 加载单个文件
    *
+   * 文件不存在时自动创建目录和空文件（自愈机制），
+   * 确保后续读取不再触发 ENOENT。
+   *
    * @param filePath - 文件绝对路径
-   * @returns 文件内容，不存在时返回 null
+   * @returns 文件内容，不存在或为空时返回 null
    */
   private async loadFile(filePath: string): Promise<{ body: string; size: number } | null> {
     try {
@@ -338,7 +345,24 @@ export class AgentMemory {
 
       return { body, size: stat.size }
     } catch (error) {
-      logger.error('agent memory file read failed:', error)
+      const errorCode = (error as NodeJS.ErrnoException).code
+      if (errorCode === 'ENOENT') {
+        // P0 修复：ENOENT 自愈 — 自动创建目录和空文件
+        // 首次使用时 MEMORY.md 不存在是正常情况，
+        // 但每次对话都报 ENOENT 说明缺少自愈机制。
+        // 创建空文件后，后续读取不再触发 ENOENT。
+        try {
+          const dir = path.dirname(filePath)
+          await fs.mkdir(dir, { recursive: true })
+          await fs.writeFile(filePath, '', 'utf-8')
+          logger.info(`agent memory file auto-created: ${filePath}`)
+        } catch (createError) {
+          // 创建失败时降级为 debug 日志，不阻塞主流程
+          logger.debug(`agent memory file auto-create failed: ${filePath}`, createError)
+        }
+      } else {
+        logger.error('agent memory file read failed:', error)
+      }
       return null
     }
   }

@@ -7,8 +7,8 @@
  * @module engine/llm/types
  */
 
-import type { Message, ToolDefinition } from '../../types/message'
-import type { TokenUsage } from '../../types/context'
+import type { Message, ToolDefinition } from '../../types/message.js'
+import type { TokenUsage } from '../../types/context.js'
 
 /** LLM Provider 类型 */
 export type LLMProvider = 'anthropic' | 'openai'
@@ -76,7 +76,7 @@ export interface LLMCallResult {
 /** 流式事件 */
 export interface LLMStreamEvent {
   /** 事件类型 */
-  type: 'text-delta' | 'tool-use-start' | 'tool-use-delta' | 'tool-use-end' | 'thinking-delta' | 'usage' | 'done'
+  type: 'text-delta' | 'tool-use-start' | 'tool-use-delta' | 'tool-use-end' | 'thinking-delta' | 'usage' | 'error' | 'done'
   /** 文本增量（text-delta） */
   text?: string
   /** 工具调用信息（tool-use-*） */
@@ -92,6 +92,8 @@ export interface LLMStreamEvent {
   usage?: TokenUsage
   /** 停止原因（done 事件携带，如 'end_turn'/'tool_use'/'max_tokens'） */
   stopReason?: string
+  /** 错误信息（error 事件携带，P0-D 修复：流式调用超时等异常场景） */
+  error?: Error
 }
 
 /** 模型信息 */

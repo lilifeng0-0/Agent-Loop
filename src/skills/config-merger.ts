@@ -15,10 +15,10 @@
  */
 
 import { readFile } from 'node:fs/promises'
-import type { SkillId } from '../types/skill'
-import type { SkillConfigField } from './skill-manifest'
-import type { SkillEntry } from './skill-registry'
-import { createLogger } from '../utils/logger'
+import type { SkillId } from '../types/skill.js'
+import type { SkillConfigField } from './skill-manifest.js'
+import type { SkillEntry } from './skill-registry.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('ConfigMerger')
 
@@ -27,7 +27,7 @@ const logger = createLogger('ConfigMerger')
 /**
  * Skill 注册配置文件格式
  *
- * 配置文件路径：skill-canvas/skill-registry.json
+ * 配置文件路径：evo-forge/skill-registry.json
  *
  * @example
  * ```json
@@ -115,8 +115,9 @@ export class ConfigMergerImpl {
     try {
       parsed = JSON.parse(content)
     } catch (err) {
-      const error = err as Error
-      throw new Error(`配置文件格式错误: ${configPath}: ${error.message}`)
+      // P1-B 同类修复：安全处理非 Error 类型异常
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      throw new Error(`配置文件格式错误: ${configPath}: ${errorMessage}`)
     }
 
     // 校验配置格式
@@ -212,7 +213,7 @@ export class ConfigMergerImpl {
 
       // 处理 phase 覆盖
       if (typeof override.phase === 'string') {
-        entry.manifest = { ...entry.manifest, phase: override.phase as import('./skill-manifest').AgentLoopPhase }
+        entry.manifest = { ...entry.manifest, phase: override.phase as import('./skill-manifest.js').AgentLoopPhase }
       }
 
       // 处理 orderInPhase 覆盖

@@ -7,8 +7,10 @@
  * @module tools/session-search-tool
  */
 
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
-import type { SqliteStore } from '../storage/sqlite-store'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
+import type { SqliteStore } from '../storage/sqlite-store.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('SessionSearchTool')
 
 /**
  * 会话全文搜索工具实现
@@ -99,6 +101,7 @@ export class SessionSearchTool implements ToolExecutor {
         duration: Date.now() - startTime,
       }
     } catch (error: unknown) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const message = error instanceof Error ? error.message : String(error)
       return {
         success: false,

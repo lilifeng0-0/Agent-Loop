@@ -8,7 +8,7 @@
 
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { CONTEXT_TRAVERSAL_THRESHOLDS } from '../config/thresholds'
+import { CONTEXT_TRAVERSAL_THRESHOLDS } from '../config/thresholds.js'
 
 /**
  * 从起始目录向上遍历到文件系统根目录

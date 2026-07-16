@@ -171,6 +171,23 @@ class PerformanceMonitor {
   }
 
   /**
+   * P3-49: 清理过期的 pendingMeasures
+   *
+   * 如果 startMeasure 后超过 5 分钟仍未 endMeasure，
+   * 视为泄漏，自动清理。
+   */
+  clearStalePendingMeasures(): void {
+    const now = this.getHighResTime()
+    const STALE_THRESHOLD_MS = 5 * 60 * 1000 // 5 分钟
+    for (const [label, startTime] of this.pendingMeasures) {
+      if (now - startTime > STALE_THRESHOLD_MS) {
+        console.warn(`[PerformanceMonitor] 清理过期的 pendingMeasure: "${label}"（已等待 ${Math.round((now - startTime) / 1000)}s）`)
+        this.pendingMeasures.delete(label)
+      }
+    }
+  }
+
+  /**
    * 获取性能摘要
    *
    * 按标签聚合计时数据，返回每个标签的统计信息。
@@ -255,3 +272,10 @@ class PerformanceMonitor {
 
 /** 全局 PerformanceMonitor 实例 */
 export const performanceMonitor = new PerformanceMonitor()
+
+// P3-49: 定期清理过期的 pendingMeasures（防止 startMeasure 后未 endMeasure 导致内存泄漏）
+if (typeof setInterval !== 'undefined') {
+  setInterval(() => {
+    performanceMonitor.clearStalePendingMeasures()
+  }, 60_000) // 每分钟清理一次
+}

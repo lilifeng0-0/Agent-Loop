@@ -17,8 +17,8 @@ import * as path from 'node:path'
 import * as crypto from 'node:crypto'
 import * as http from 'node:http'
 import { PATHS } from '../config/index.js'
-import { getConfig } from '../config/loader'
-import { createLogger } from '../utils/logger'
+import { getConfig } from '../config/loader.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('McpOAuthProvider')
 
@@ -111,6 +111,19 @@ const DEFAULT_OAUTH_CALLBACK_PATH = _mcpConfig.oauthCallbackPath
 
 const DEFAULT_CLIENT_URI = _mcpConfig.oauthClientUri
 
+/**
+ * P1-6 修复：允许的 redirect_uri 白名单
+ *
+ * 仅允许本地回调地址（localhost/127.0.0.1），
+ * 防止恶意 MCP 服务器通过 OAuth 流程将用户凭证发送到外部服务器。
+ * 白名单基于 RFC 8252 第 7.3 节：本地应用的 redirect_uri 应为 localhost。
+ */
+const ALLOWED_REDIRECT_URI_PATTERNS: ReadonlyArray<RegExp> = [
+  /^https?:\/\/localhost\b/,
+  /^https?:\/\/127\.0\.0\.1\b/,
+  /^https?:\/\/\[::1\]/,  // IPv6 localhost
+]
+
 const TOKEN_EXPIRY_BUFFER_SECONDS = _mcpConfig.tokenExpiryBufferSeconds
 
 const CALLBACK_TIMEOUT_MS = _mcpConfig.oauthCallbackTimeoutMs
@@ -148,6 +161,14 @@ export class McpOAuthProvider {
   private codeVerifiers: Map<string, string> = new Map()
 
   constructor(config: OAuthConfig, tokenStoreDir?: string, callbacks?: OAuthCallbacks) {
+    // P1-6 修复：校验 redirect_uri 白名单，防止 OAuth 钓鱼
+    if (!isRedirectUriAllowed(config.redirectUri)) {
+      throw new OAuthError(
+        `redirect_uri 不在白名单中: "${config.redirectUri}"。仅允许 localhost/127.0.0.1 回调地址，防止凭证泄露到外部服务器。`,
+        'REDIRECT_URI_NOT_ALLOWED',
+      )
+    }
+
     this.config = config
     this.tokenStoreDir = tokenStoreDir ?? TOKEN_STORE_DIR
     this.callbacks = callbacks
@@ -301,7 +322,9 @@ export class McpOAuthProvider {
     try {
       const newToken = await this.refreshToken(serverName)
       return newToken?.accessToken ?? null
-    } catch {
+    } catch (error) {
+      // P3-26: Token 刷新失败是安全关键路径，应记录日志
+      logger.warn(`OAuth Token 刷新失败 (server=${serverName}): ${error instanceof Error ? error.message : String(error)}`)
       return null
     }
   }
@@ -326,7 +349,7 @@ export class McpOAuthProvider {
     }
 
     const metadata = {
-      client_name: 'skill-canvas',
+      client_name: 'evo-forge',
       client_uri: DEFAULT_CLIENT_URI,
       redirect_uris: [this.config.redirectUri],
       grant_types: ['authorization_code', 'refresh_token'],
@@ -860,13 +883,30 @@ function parseRedirectUri(redirectUri: string): { port: number; pathname: string
 }
 
 /**
+ * P1-6 修复：校验 redirect_uri 是否在白名单中
+ *
+ * 仅允许 localhost/127.0.0.1/[::1] 的回调地址，
+ * 防止恶意 MCP 服务器通过 OAuth 流程将用户凭证发送到外部服务器。
+ *
+ * @param redirectUri - 待校验的 redirect_uri
+ * @returns 是否在白名单中
+ */
+function isRedirectUriAllowed(redirectUri: string): boolean {
+  try {
+    return ALLOWED_REDIRECT_URI_PATTERNS.some(pattern => pattern.test(redirectUri))
+  } catch {
+    return false
+  }
+}
+
+/**
  * 生成授权成功 HTML
  */
 function buildSuccessHtml(): string {
   return `<!DOCTYPE html>
 <html>
 <head>
-  <title>skill-canvas - 授权成功</title>
+  <title>EvoForge - 授权成功</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; background: #1a1a2e; color: #eee; }
     .container { text-align: center; padding: 2rem; }
@@ -877,7 +917,7 @@ function buildSuccessHtml(): string {
 <body>
   <div class="container">
     <h1>授权成功</h1>
-    <p>你可以关闭此窗口并返回 skill-canvas。</p>
+    <p>你可以关闭此窗口并返回 EvoForge。</p>
   </div>
   <script>setTimeout(() => window.close(), 2000);</script>
 </body>
@@ -892,7 +932,7 @@ function buildErrorHtml(error: string): string {
   return `<!DOCTYPE html>
 <html>
 <head>
-  <title>skill-canvas - 授权失败</title>
+  <title>EvoForge - 授权失败</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; background: #1a1a2e; color: #eee; }
     .container { text-align: center; padding: 2rem; }

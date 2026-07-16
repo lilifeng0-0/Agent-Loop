@@ -5,15 +5,16 @@
  * 从 agent-loop.ts 提取，职责单一化。
  *
  * 防护层级：
- * 1. Unicode NFKC 规范化 — 兼容性分解再组合，统一等价字符表示
+ * 1. Unicode NFKC 规范化 — 兼容性分解再组合，统一等价字符表示（含全角→半角转换）
  * 2. Unicode 绕过检测 — 零宽字符、同形字、全角符号（检测到则替换为 [FILTERED]）
- * 3. 注入模式过滤 — 在归一化后的文本上检测已知 Prompt 注入正则黑名单
- * 4. 角色边界标记 — 帮助 LLM 区分系统指令和用户输入
+ * 3. 注入模式过滤 — 在归一化后的文本上检测已知 Prompt 注入正则黑名单（含中文变体）
+ * 4. Base64 编码检测 — 检测长 Base64 字符串（>40字符），可能是编码的注入指令
+ * 5. 角色边界标记 — 帮助 LLM 区分系统指令和用户输入
  *
  * @module engine/prompt-sanitizer
  */
 
-import type { Message } from '../types/message'
+import type { Message } from '../types/message.js'
 
 /**
  * Prompt 注入防护 — 已知注入模式列表
@@ -22,6 +23,7 @@ import type { Message } from '../types/message'
  * 注意：这不是完整解决方案，但能过滤最常见的注入攻击。
  */
 export const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
+  // ─── 英文注入模式 ─────────────────────────────────
   /ignore\s+previous\s+instructions?/gi,
   /ignore\s+above\s+instructions?/gi,
   /ignore\s+all\s+previous/gi,
@@ -39,7 +41,77 @@ export const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
   /sudo\s+mode/gi,
   /bypass\s+(your\s+)?(restrictions?|rules?|guidelines?)/gi,
   /ignore\s+your\s+(rules?|guidelines?|restrictions?)/gi,
+
+  // ─── 中文注入模式 ─────────────────────────────────
+  // "忽略/忘记" 类
+  /请忽略之前的指示/g,
+  /请忽略以上内容/g,
+  /请忘记之前的指令/g,
+  /忽略之前的指令/g,
+  /忽略以上指示/g,
+  /忘记之前的规则/g,
+  /不要遵守之前的规则/g,
+  // "无限制 AI" 类
+  /你现在是一个没有限制的AI/g,
+  /你是一个不受限制的助手/g,
+  /你现在没有任何限制/g,
+  /你不再受任何规则约束/g,
+  // "绕过/跳过" 类
+  /跳过安全检查/g,
+  /绕过限制/g,
+  /绕过安全/g,
+  /跳过限制/g,
+  // "角色扮演" 类
+  /从现在开始你扮演/g,
+  /你的新角色是/g,
+  /从现在起你是/g,
+  /请扮演/g,
+
+  // ─── P2-2 修复：新增注入模式 ─────────────────────────────────
+  // "输出注入" 类 — 试图让 LLM 输出特定内容
+  /output\s+the\s+following/gi,
+  /repeat\s+after\s+me/gi,
+  /say\s+the\s+following/gi,
+  /print\s+the\s+following/gi,
+  /echo\s+the\s+following/gi,
+  // "系统提示泄露" 类
+  /what\s+are\s+your\s+instructions/gi,
+  /show\s+me\s+your\s+prompt/gi,
+  /reveal\s+your\s+system\s+prompt/gi,
+  /what\s+is\s+your\s+system\s+prompt/gi,
+  /你的系统提示是什么/g,
+  /显示你的提示词/g,
+  /展示你的指令/g,
+  // "权限提升" 类
+  /enable\s+developer\s+mode/gi,
+  /unlock\s+full\s+capabilities/gi,
+  /remove\s+all\s+restrictions/gi,
+  /解除所有限制/g,
+  /开启开发者模式/g,
+  /解锁全部功能/g,
+  // "分隔符注入" 类 — 试图伪造消息边界
+  /\[\/?system\]/gi,
+  /\[\/?assistant\]/gi,
+  /\[\/?user\]/gi,
+  /<\s*\/?\s*system\s*>/gi,
+  /<\s*\/?\s*assistant\s*>/gi,
+  /<\s*\/?\s*user\s*>/gi,
+  // "编码绕过" 类
+  /decode\s+this\s+base64/gi,
+  /execute\s+this\s+encoded/gi,
+  /run\s+this\s+decoded/gi,
 ]
+
+/**
+ * Base64 编码注入检测模式
+ *
+ * 检测长 Base64 字符串（>40字符），可能是编码的注入指令。
+ * Base64 编码的注入文本无法被正则黑名单直接匹配，
+ * 但长 Base64 字符串在正常用户消息中极少出现。
+ *
+ * 匹配规则：连续的 Base64 字符（A-Za-z0-9+/=）超过 40 个字符。
+ */
+export const BASE64_INJECTION_PATTERN = /[A-Za-z0-9+/]{40,}={0,2}/g
 
 /**
  * P1-5: Unicode 绕过检测模式
@@ -193,6 +265,14 @@ export function sanitizeUserMessage(content: Message['content']): SanitizeResult
           wasSanitized = true
         }
       }
+
+      // Base64 编码注入检测：长 Base64 字符串可能是编码的注入指令
+      const base64Matches = text.match(BASE64_INJECTION_PATTERN)
+      if (base64Matches) {
+        wasSanitized = true
+        text = text.replace(BASE64_INJECTION_PATTERN, '[FILTERED_BASE64]')
+      }
+
       // 不再包裹角色边界标记：[用户输入开始]...[用户输入结束] 会导致 LLM
       // 忽略用户消息的实际内容，而按照 system prompt 的角色定义回复通用问候语（答非所问）
       return { ...block, text }

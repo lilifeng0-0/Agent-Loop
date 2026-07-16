@@ -18,15 +18,15 @@ import type {
   PatchChange,
   PatchValidation,
   PatchGenerator as IPatchGenerator,
-} from '../../types/patch'
-import type { Diagnosis, FailureLog } from '../../types/diagnosis'
-import type { StrategySkill, SkillRegistry } from '../../types/skill'
-import type { LLMClient, LLMCallConfig } from '../../engine/llm/types'
-import { PatchGenerator } from './generator'
-import { ReplayValidator } from './replay-validator'
-import { RejectedEditBuffer } from './rejected-buffer'
-import { createLogger } from '../../utils/logger'
-import { EVOLUTION_THRESHOLDS, LLM_DEFAULTS } from '../../config'
+} from '../../types/patch.js'
+import type { Diagnosis, FailureLog } from '../../types/diagnosis.js'
+import type { StrategySkill, SkillRegistry } from '../../types/skill.js'
+import type { LLMClient, LLMCallConfig } from '../../engine/llm/types.js'
+import { PatchGenerator } from './generator.js'
+import { ReplayValidator } from './replay-validator.js'
+import { RejectedEditBuffer } from './rejected-buffer.js'
+import { createLogger } from '../../utils/logger.js'
+import { EVOLUTION_THRESHOLDS, LLM_DEFAULTS } from '../../config/index.js'
 
 const logger = createLogger('LLMGenerator')
 
@@ -313,7 +313,7 @@ export class LLMPatchGenerator implements IPatchGenerator {
         )
 
         // 将 ReplayValidationResult 转换为 PatchValidation
-        const replayResults: import('../../types/patch').ReplayResult[] = replayResult.replayDetails.map(d => ({
+        const replayResults: import('../../types/patch.js').ReplayResult[] = replayResult.replayDetails.map(d => ({
           logId: d.logId,
           originalSuccess: d.originalSuccess,
           replaySuccess: d.replaySuccess,

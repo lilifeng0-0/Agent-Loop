@@ -287,3 +287,25 @@ export interface ContextGroupStatus {
   /** 该类型下的文件列表 */
   files: ContextFileStatus[]
 }
+
+// ===== Sandbox 相关类型 =====
+
+/** 沙箱状态（前端 store 使用） */
+export interface SandboxStatusState {
+  /** 沙箱实例状态 */
+  state: 'none' | 'booting' | 'ready' | 'busy' | 'error' | 'destroyed'
+  /** 实例数量 */
+  instanceCount: number
+  /** 实例 ID */
+  instanceId: string | null
+  /** 运行时间（毫秒） */
+  uptime: number
+  /** 已执行命令数 */
+  commandCount: number
+  /** 内存使用量 */
+  memoryUsage: number
+  /** 最后错误信息 */
+  lastError?: string
+  /** 最后更新时间戳（用于竞态条件防护） */
+  lastUpdated?: number
+}

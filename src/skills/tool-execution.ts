@@ -13,13 +13,16 @@
  * @module skills/tool-execution
  */
 
-import type { StrategySkill, SkillId } from '../types/skill'
-import type { SkillContext, SkillResult } from '../types/context'
-import type { ToolUseContent, ToolResultContent } from '../types/message'
-import type { ToolRegistry } from '../tools/registry'
-import type { ToolExecutionContext, ToolExecutionResult as ToolExecResult } from '../tools/types'
-import type { TodoStore } from '../tools/todo-store'
-import type { MessageBus } from '../engine/message-bus'
+import type { StrategySkill, SkillId } from '../types/skill.js'
+import type { SkillContext, SkillResult } from '../types/context.js'
+import type { ToolUseContent, ToolResultContent } from '../types/message.js'
+import type { ToolRegistry } from '../tools/registry.js'
+import type { ToolExecutionContext, ToolExecutionResult as ToolExecResult } from '../tools/types.js'
+import type { TodoStore } from '../tools/todo-store.js'
+import type { MessageBus } from '../engine/message-bus.js'
+import { createLogger } from '../utils/logger.js'
+
+const logger = createLogger('ToolExecution')
 
 /** 工具执行计划 */
 interface ExecutionPlan {
@@ -135,9 +138,18 @@ export class ToolExecutionSkill implements StrategySkill {
       failureCount: results.filter(r => !r.success).length,
     }
 
+    // P1 修复：success 表示工具执行流程本身是否完成，而非所有工具调用是否成功
+    // 原逻辑 success: output.failureCount === 0 会导致 agent-loop 将部分工具失败
+    // 误解为 Skill 执行失败（"unknown error"），且不将工具结果添加到消息流
+    // 个别工具失败通过 isError 标记在 output.results 中报告
+    if (output.failureCount > 0) {
+      const failedNames = results.filter(r => !r.success).map(r => r.toolName)
+      logger.info(`工具执行完成，部分工具调用失败: ${failedNames.join(', ')}`)
+    }
+
     return {
       skillId: this.id,
-      success: output.failureCount === 0,
+      success: true,
       output,
       duration: Date.now() - startTime,
     }

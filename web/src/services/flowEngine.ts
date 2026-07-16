@@ -17,6 +17,8 @@
 import { useFlowStore } from '../store/useFlowStore'
 
 import { useSkillRegistryStore, INTERCEPTION_POINTS } from '../store/useSkillRegistryStore'
+import { useCompressionStore } from '../store/compressionStore'
+import { ContextBoundaryManager } from '../services/context-boundary-manager'
 import { wsClient } from './ws-client'
 
 
@@ -106,6 +108,20 @@ function skillIdToCanvasNodeId(skillId: string): string {
 let activeUnsubs: Array<() => void> = []
 
 /**
+ * 当前执行中的助手消息 ID
+ *
+ * P0 修复：存储当前执行中的助手消息 ID，供重连后恢复监听器时使用。
+ */
+let activeAssistantMsgId: string | null = null
+
+/**
+ * 当前执行中的助手内容累积器
+ *
+ * P0 修复：存储当前流式累积的内容，供重连后恢复监听器时使用。
+ */
+let activeAssistantContent = ''
+
+/**
  * 超时定时器引用
  *
  * 5 分钟超时兜底，防止 chat:done 事件丢失导致 isRunning 永久为 true。
@@ -114,6 +130,10 @@ let timeoutTimer: ReturnType<typeof setTimeout> | null = null
 
 /** Agent Loop 超时阈值（5 分钟） */
 const AGENT_LOOP_TIMEOUT_MS = 5 * 60 * 1000
+
+/** P3-48: 已处理消息 ID 集合（用于重连后去重） */
+const processedMessageIds = new Set<string>()
+const MAX_PROCESSED_IDS = 1000
 
 /**
  * 清理 flowEngine 的所有事件监听器并重置状态
@@ -158,6 +178,278 @@ export function cleanupFlowEngineListeners(): void {
       useFlowStore.getState().resetAllNodeStatus()
     }, 1000)
   }
+
+  // P0 修复：重置执行中的消息状态
+  activeAssistantMsgId = null
+  activeAssistantContent = ''
+
+  // P3-48: 清理去重集合
+  processedMessageIds.clear()
+}
+
+
+/**
+ * P0 修复：重绑定 flowEngine 的事件监听器
+ *
+ * 在 WebSocket 重连成功后调用，重新注册所有事件监听器，
+ * 确保 Agent Loop 执行中的流程在重连后能继续接收事件。
+ *
+ * 仅在当前有活跃执行（agentLoop.isRunning === true）时重绑定。
+ * 重绑定后，流式内容从 activeAssistantContent 继续累积。
+ *
+ * @param wsClientRef - WebSocket 客户端实例（用于注册事件监听器）
+ */
+export function rebindEventListeners(wsClientRef: typeof wsClient): void {
+  const store = useFlowStore.getState()
+
+  // 仅在当前有活跃执行时重绑定
+  if (!store.agentLoop.isRunning) {
+    return
+  }
+
+  // 如果没有活跃的助手消息，无需重绑定
+  if (!activeAssistantMsgId) {
+    return
+  }
+
+
+  // 清理旧的监听器（可能已失效）
+  for (const unsub of activeUnsubs) {
+    try {
+      unsub()
+    } catch (err) {
+      console.warn('[FlowEngine] 清理旧监听器时出错:', err)
+    }
+  }
+  activeUnsubs = []
+
+  const assistantMsgId = activeAssistantMsgId
+  // 使用模块级的 activeAssistantContent 作为累积内容的起点
+  let assistantContent = activeAssistantContent
+
+  // 记录每个节点的 running 系统消息 ID
+  const nodeRunningMsgIds: Record<string, string> = {}
+
+  // Skill 执行状态
+  activeUnsubs.push(wsClientRef.on(ChatEvents.SKILL_STATUS, (data) => {
+    if (!validateWsMessage(data, ['skillId', 'status', 'description'], ChatEvents.SKILL_STATUS)) {
+      return
+    }
+    const d = data as { skillId: string; status: string; description: string }
+    const nodeId = skillIdToCanvasNodeId(d.skillId)
+    const interceptionPointId = nodeId.startsWith('ip-') ? nodeId.slice(3) : null
+
+    if (d.status === 'running') {
+      // 重置所有其他 running 节点 — 确保同一时刻只有一个节点显示呼吸灯
+      const runningNodes = store.nodes.filter(
+        (n) => (n.data as Record<string, unknown>).status === 'running' && n.id !== nodeId
+      )
+      for (const rn of runningNodes) {
+        store.setNodeStatus(rn.id, 'success')
+        store.setNodeActive(rn.id, false)
+        // 不需要重置前置边 — 当前节点的 setPrecedingEdgesFlowing 会重新设置正确的边
+      }
+
+      store.setNodeActive(nodeId, true)
+      store.setNodeStatus(nodeId, 'running')
+      store.setAgentLoop({ currentNodeId: nodeId })
+
+      if (interceptionPointId) {
+        store.updateInterceptionPointState(interceptionPointId, {
+          status: 'running',
+          lastExecutedAt: Date.now(),
+        })
+      }
+
+      store.setPrecedingEdgesFlowing(nodeId, true)
+
+      // 入口节点不需要单独激活 — 第一个拦截点的 setPrecedingEdgesFlowing 会自动覆盖 entry→第一个拦截点 的边
+      // 移除 entry 节点激活代码，避免 entry 与第一个拦截点同时显示呼吸灯
+
+      const msgId = `msg-sys-${nodeId}-${crypto.randomUUID()}`
+      nodeRunningMsgIds[nodeId] = msgId
+      store.addMessage({
+        id: msgId,
+        role: 'system',
+        content: `⏳ ${getNodeLabel(nodeId)}: ${d.description}`,
+        timestamp: Date.now(),
+        currentNodeId: nodeId,
+      })
+    } else if (d.status === 'success') {
+      store.setNodeStatus(nodeId, 'success')
+      store.setNodeActive(nodeId, false)
+
+      if (interceptionPointId) {
+        store.updateInterceptionPointState(interceptionPointId, {
+          status: 'success',
+          lastExecutedAt: Date.now(),
+        })
+      }
+
+      store.setPrecedingEdgesFlowing(nodeId, false)
+
+      // 当输出拦截点完成时，激活出口节点和输出→出口的连线
+      if (interceptionPointId === 'output') {
+        const exitNode = store.nodes.find((n) => n.id === 'exit')
+        if (exitNode) {
+          store.setNodeStatus('exit', 'running')
+          store.setNodeActive('exit', true)
+          // 只激活 output→exit 这一条直接入边，不使用 BFS 反向遍历
+          // 因为 output 的前置边已经在 step-complete 中被正确设置为流动状态
+          store.setEdgeFlowing('e-ip-output-exit', true)
+        }
+      }
+
+      const currentCompleted = useFlowStore.getState().agentLoop.completedNodeIds
+      if (!currentCompleted.includes(nodeId)) {
+        store.setAgentLoop({
+          completedNodeIds: [...currentCompleted, nodeId],
+        })
+      }
+
+      const runningMsgId = nodeRunningMsgIds[nodeId]
+      if (runningMsgId) {
+        store.updateMessage(runningMsgId, {
+          content: `✔ ${getNodeLabel(nodeId)}: ${d.description}`,
+        })
+        delete nodeRunningMsgIds[nodeId]
+      }
+    } else if (d.status === 'error') {
+      store.setNodeStatus(nodeId, 'error')
+      store.setNodeActive(nodeId, false)
+
+      if (interceptionPointId) {
+        const prevState = useFlowStore.getState().interceptionPointStates[interceptionPointId]
+        store.updateInterceptionPointState(interceptionPointId, {
+          status: 'error',
+          errorCount: (prevState?.errorCount ?? 0) + 1,
+          lastExecutedAt: Date.now(),
+        })
+      }
+
+      store.setPrecedingEdgesFlowing(nodeId, false)
+
+      const runningMsgId = nodeRunningMsgIds[nodeId]
+      if (runningMsgId) {
+        store.updateMessage(runningMsgId, {
+          content: `❌ ${getNodeLabel(nodeId)}: ${d.description}`,
+        })
+        delete nodeRunningMsgIds[nodeId]
+      }
+    }
+  }))
+
+  // 流式 token
+  activeUnsubs.push(wsClientRef.on(ChatEvents.STREAM, (data) => {
+    if (!validateWsMessage(data, ['token'], ChatEvents.STREAM)) {
+      return
+    }
+    const d = data as { token: string; sessionId: string }
+    assistantContent += d.token
+    activeAssistantContent = assistantContent
+    store.updateMessage(assistantMsgId, {
+      content: assistantContent,
+      isStreaming: true,
+    })
+  }))
+
+  // 工具调用通知
+  activeUnsubs.push(wsClientRef.on(ChatEvents.TOOL_CALL, (data) => {
+    if (!validateWsMessage(data, ['id', 'name', 'arguments'], ChatEvents.TOOL_CALL)) {
+      return
+    }
+    const d = data as { id: string; name: string; arguments: string; result?: string }
+    const msg = useFlowStore.getState().messages.find((m) => m.id === assistantMsgId)
+    if (msg) {
+      store.updateMessage(assistantMsgId, {
+        toolCalls: [
+          ...(msg.toolCalls ?? []),
+          {
+            id: d.id,
+            name: d.name,
+            arguments: d.arguments,
+            result: d.result,
+            isExpanded: false,
+          },
+        ],
+      })
+    }
+  }))
+
+  // 完成事件
+  activeUnsubs.push(wsClientRef.on(ChatEvents.DONE, (data) => {
+    if (!validateWsMessage(data, [], ChatEvents.DONE)) {
+      return
+    }
+    const d = data as { fullContent: string; iterations: number; completed: boolean; streamed?: boolean }
+    if (d.streamed && assistantContent) {
+      store.updateMessage(assistantMsgId, { isStreaming: false })
+    } else if (d.fullContent) {
+      store.updateMessage(assistantMsgId, {
+        content: d.fullContent,
+        isStreaming: false,
+      })
+    } else {
+      store.updateMessage(assistantMsgId, { isStreaming: false })
+    }
+
+    store.setAgentLoop({
+      isRunning: false,
+      currentNodeId: null,
+    })
+
+    setTimeout(() => {
+      useFlowStore.getState().resetAllNodeStatus()
+    }, 1000)
+
+    for (const unsub of activeUnsubs) unsub()
+    activeUnsubs = []
+
+    if (timeoutTimer) {
+      clearTimeout(timeoutTimer)
+      timeoutTimer = null
+    }
+
+    // 清理执行中消息状态
+    activeAssistantMsgId = null
+    activeAssistantContent = ''
+  }))
+
+  // 重新注册断连监听
+  const disconnectUnsub = wsClientRef.on('disconnected', () => {
+    const currentState = useFlowStore.getState()
+    if (currentState.agentLoop.isRunning) {
+      console.warn('[FlowEngine] WebSocket 断连，强制清理监听器并重置状态')
+      cleanupFlowEngineListeners()
+
+      store.updateMessage(assistantMsgId, {
+        content: assistantContent
+          ? `${assistantContent}\n\n⚠️ WebSocket 连接断开，已自动恢复。请等待重连后继续。`
+          : '⚠️ WebSocket 连接断开，已自动恢复。请等待重连后继续。',
+        isStreaming: false,
+      })
+    }
+  })
+  activeUnsubs.push(disconnectUnsub)
+
+  // 重置超时定时器
+  if (timeoutTimer) {
+    clearTimeout(timeoutTimer)
+  }
+  timeoutTimer = setTimeout(() => {
+    const currentState = useFlowStore.getState()
+    if (currentState.agentLoop.isRunning) {
+      console.warn('[FlowEngine] Agent Loop 超时（5 分钟），强制清理监听器并重置状态')
+      cleanupFlowEngineListeners()
+
+      store.updateMessage(assistantMsgId, {
+        content: assistantContent
+          ? `${assistantContent}\n\n⚠️ 响应超时（5 分钟无完成事件），已自动恢复。您可以继续发送新消息。`
+          : '⚠️ 响应超时（5 分钟无完成事件），已自动恢复。您可以继续发送新消息。',
+        isStreaming: false,
+      })
+    }
+  }, AGENT_LOOP_TIMEOUT_MS)
 }
 
 
@@ -181,9 +473,34 @@ async function startFlowExecutionWS(userContent: string): Promise<void> {
     cleanupFlowEngineListeners()
   }
 
+  // ===== 发送前检测并触发压缩 =====
+  // 在添加用户消息之前，检查当前消息列表是否超过压缩阈值。
+  // 如果超过阈值且开启了自动压缩，则触发压缩流程，用摘要替换历史消息。
+  // 压缩失败不阻塞消息发送，仅记录警告日志。
+  const compressionStore = useCompressionStore.getState()
+  if (compressionStore.config.autoCompress) {
+    const currentMessages = store.messages
+    if (ContextBoundaryManager.shouldCompress(
+      currentMessages,
+      compressionStore.config.roundThreshold,
+      compressionStore.config.charThreshold,
+    )) {
+      try {
+        const sessionId = store.activeSessionId
+        const newMessages = await compressionStore.triggerCompression(sessionId, currentMessages)
+        if (newMessages !== currentMessages) {
+          useFlowStore.setState({ messages: newMessages })
+        }
+      } catch (err) {
+        console.warn('[FlowEngine] 发送前压缩失败，继续发送消息:', err)
+        // 压缩失败不阻塞消息发送
+      }
+    }
+  }
+
   // 1. 添加用户消息
   store.addMessage({
-    id: `msg-user-${Date.now()}`,
+    id: `msg-user-${crypto.randomUUID()}`,
     role: 'user',
     content: userContent,
     timestamp: Date.now(),
@@ -198,8 +515,11 @@ async function startFlowExecutionWS(userContent: string): Promise<void> {
   })
 
   // 3. 创建助手消息（流式输出容器）
-  const assistantMsgId = `msg-assistant-${Date.now()}`
+  const assistantMsgId = `msg-assistant-${crypto.randomUUID()}`
   let assistantContent = ''
+  // P0 修复：存储当前执行中的消息状态，供重连后恢复监听器时使用
+  activeAssistantMsgId = assistantMsgId
+  activeAssistantContent = ''
   store.addMessage({
     id: assistantMsgId,
     role: 'assistant',
@@ -228,6 +548,16 @@ async function startFlowExecutionWS(userContent: string): Promise<void> {
     const interceptionPointId = nodeId.startsWith('ip-') ? nodeId.slice(3) : null
 
     if (d.status === 'running') {
+      // 重置所有其他 running 节点 — 确保同一时刻只有一个节点显示呼吸灯
+      const runningNodes = store.nodes.filter(
+        (n) => (n.data as Record<string, unknown>).status === 'running' && n.id !== nodeId
+      )
+      for (const rn of runningNodes) {
+        store.setNodeStatus(rn.id, 'success')
+        store.setNodeActive(rn.id, false)
+        // 不需要重置前置边 — 当前节点的 setPrecedingEdgesFlowing 会重新设置正确的边
+      }
+
       // 激活节点
       store.setNodeActive(nodeId, true)
       store.setNodeStatus(nodeId, 'running')
@@ -244,8 +574,11 @@ async function startFlowExecutionWS(userContent: string): Promise<void> {
       // 激活入边 + 前置边电子流动画
       store.setPrecedingEdgesFlowing(nodeId, true)
 
+      // 入口节点不需要单独激活 — 第一个拦截点的 setPrecedingEdgesFlowing 会自动覆盖 entry→第一个拦截点 的边
+      // 移除 entry 节点激活代码，避免 entry 与第一个拦截点同时显示呼吸灯
+
       // 添加系统消息（⏳ 进行中）
-      const msgId = `msg-sys-${nodeId}-${Date.now()}`
+      const msgId = `msg-sys-${nodeId}-${crypto.randomUUID()}`
       nodeRunningMsgIds[nodeId] = msgId
       store.addMessage({
         id: msgId,
@@ -269,6 +602,18 @@ async function startFlowExecutionWS(userContent: string): Promise<void> {
 
       // 停止前置边流动
       store.setPrecedingEdgesFlowing(nodeId, false)
+
+      // 当输出拦截点完成时，激活出口节点和输出→出口的连线
+      if (interceptionPointId === 'output') {
+        const exitNode = store.nodes.find((n) => n.id === 'exit')
+        if (exitNode) {
+          store.setNodeStatus('exit', 'running')
+          store.setNodeActive('exit', true)
+          // 只激活 output→exit 这一条直接入边，不使用 BFS 反向遍历
+          // 因为 output 的前置边已经在 step-complete 中被正确设置为流动状态
+          store.setEdgeFlowing('e-ip-output-exit', true)
+        }
+      }
 
       // 更新已完成列表
       const currentCompleted = useFlowStore.getState().agentLoop.completedNodeIds
@@ -323,6 +668,8 @@ async function startFlowExecutionWS(userContent: string): Promise<void> {
     }
     const d = data as { token: string; sessionId: string }
     assistantContent += d.token
+    // P0 修复：同步更新模块级变量，供重连后恢复监听器时使用
+    activeAssistantContent = assistantContent
     store.updateMessage(assistantMsgId, {
       content: assistantContent,
       isStreaming: true,
@@ -336,6 +683,14 @@ async function startFlowExecutionWS(userContent: string): Promise<void> {
       return
     }
     const d = data as { id: string; name: string; arguments: string; result?: string }
+    // P3-48: 去重 — 重连后可能收到重复的工具调用事件
+    if (processedMessageIds.has(d.id)) return
+    processedMessageIds.add(d.id)
+    if (processedMessageIds.size > MAX_PROCESSED_IDS) {
+      // 清理最旧的一半
+      const ids = [...processedMessageIds]
+      for (let i = 0; i < ids.length / 2; i++) processedMessageIds.delete(ids[i]!)
+    }
     const msg = useFlowStore.getState().messages.find((m) => m.id === assistantMsgId)
     if (msg) {
       store.updateMessage(assistantMsgId, {
@@ -394,6 +749,10 @@ async function startFlowExecutionWS(userContent: string): Promise<void> {
       clearTimeout(timeoutTimer)
       timeoutTimer = null
     }
+
+    // P0 修复：清理执行中消息状态
+    activeAssistantMsgId = null
+    activeAssistantContent = ''
   }))
 
   // P0 #19 修复：5 分钟超时兜底
@@ -437,7 +796,8 @@ async function startFlowExecutionWS(userContent: string): Promise<void> {
   const activeModelName = useFlowStore.getState().activeModelName
   const activeSessionId = useFlowStore.getState().activeSessionId
   const permissionMode = useFlowStore.getState().permissionMode
-  wsClient.send(ChatEvents.MESSAGE, { content: userContent, model: activeModelName, sessionId: activeSessionId, permissionMode })
+  const selectedRoleId = useFlowStore.getState().selectedRoleId
+  wsClient.send(ChatEvents.MESSAGE, { content: userContent, model: activeModelName, sessionId: activeSessionId, permissionMode, roleId: selectedRoleId || undefined })
 }
 
 
@@ -455,7 +815,7 @@ export async function startFlowExecution(userContent: string): Promise<void> {
   if (!wsClient.connected) {
     // 未连接后端时，显示错误提示
     useFlowStore.getState().addMessage({
-      id: `msg-error-${Date.now()}`,
+      id: `msg-error-${crypto.randomUUID()}`,
       role: 'assistant',
       content: '⚠️ 无法连接到后端服务。请确保后端服务已启动。\n\n启动方式：`npm run dev` 或 `npm run server`',
       timestamp: Date.now(),
@@ -548,3 +908,9 @@ function getNodeLabel(nodeId: string): string {
 
   return fallbackLabels[lookupKey] ?? fallbackLabels[nodeId] ?? nodeId
 }
+
+// ===== P0 修复：注册 WebSocket 重连回调 =====
+// 当 WebSocket 重连成功后，自动重新绑定 flowEngine 的事件监听器
+wsClient.addReconnectCallback(() => {
+  rebindEventListeners(wsClient)
+})

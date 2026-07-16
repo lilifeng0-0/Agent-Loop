@@ -1,5 +1,5 @@
 /**
- * Skill Canvas 全局状态管理
+ * EvoForge 全局状态管理
  * 使用 zustand 管理画布节点/边、对话消息、Agent Loop 状态
  *
  * 动态布局改造：
@@ -7,6 +7,16 @@
  * - 保留三层布局策略（提示词与上下文层 / 核心执行层 / 协作与验证层）
  * - 用户 Skill 追加到第三层末尾
  * - createDefaultEdges() 基于动态节点 ID 生成默认连线
+ *
+ * @deprecated P2-43: 此 store 承担过多职责（3700+ 行），需要拆分。
+ * TODO 拆分计划：
+ *   1. useCanvasStore — 画布节点/边/对齐/工作流/撤销重做
+ *   2. useChatStore — 对话消息/会话管理/Agent Loop 状态
+ *   3. useAgentStore — Agent Loop 运行时状态/权限/确认
+ *   4. useWorkflowStore — 工作流模板/导入导出/多画布
+ *   拆分原则：按领域边界拆分，保持 store 间松耦合，
+ *   跨 store 通信通过 zustand 的 getState() 或事件总线。
+ *   参考：https://docs.pmnd.rs/zustand/guides/flux-pattern
  */
 
 import { create } from 'zustand'
@@ -42,8 +52,36 @@ import type {
   WorkflowExport,
   InterceptionPointPerformance,
   ContextUsageDataPoint,
+  FeedbackAction,
+  CLINodeData,
+  CLIExecuteRequest,
+  CLIExecuteResponse,
 } from '../types'
 import { getSkillDefaults } from '../config/skill-configs'
+
+// P3-47: store 间同步机制 — 当 useFlowStore 关键状态变更时，
+// 通知其他 store 进行同步更新，确保多 store 状态一致性
+type StoreSyncListener = (action: string, payload: unknown) => void
+const storeSyncListeners: Set<StoreSyncListener> = new Set()
+
+/** 注册 store 间同步监听器 */
+export function onStoreSync(listener: StoreSyncListener): () => void {
+  storeSyncListeners.add(listener)
+  return () => storeSyncListeners.delete(listener)
+}
+
+/** 触发 store 间同步通知 */
+function emitStoreSync(action: string, payload: unknown): void {
+  for (const listener of storeSyncListeners) {
+    try {
+      listener(action, payload)
+    } catch (error) {
+      console.warn('[StoreSync] 同步监听器执行失败:', error)
+    }
+  }
+}
+import type { AlignmentConfig, AlignmentGuide } from '../utils/alignment-utils'
+import { DEFAULT_ALIGNMENT_CONFIG, isValidAlignmentConfig } from '../utils/alignment-utils'
 
 import { useSkillRegistryStore, INTERCEPTION_POINTS, INTERCEPTION_POINT_ORDER, PHASE_CONFIGS, type InterceptionPointId } from '../store/useSkillRegistryStore'
 
@@ -51,6 +89,58 @@ import { useSkillRegistryStore, INTERCEPTION_POINTS, INTERCEPTION_POINT_ORDER, P
 
 /** 权限模式：控制 LLM 工具调用的权限级别 */
 export type PermissionMode = 'strict' | 'default' | 'auto' | 'bypassPermissions'
+
+// ===== 轮次索引计算 =====
+
+/**
+ * 为消息列表计算轮次索引
+ *
+ * 规则：
+ * - 用户消息：roundCounter++，roundIndex = roundCounter
+ * - assistant 消息：roundIndex = roundCounter（跟随前一条用户消息）
+ * - system 消息：roundIndex = roundCounter（跟随前一条用户消息）
+ * - 压缩摘要：roundIndex = 0（特殊标记）
+ *
+ * @param messages - 消息列表
+ * @returns 带 roundIndex 的消息列表（新数组）
+ */
+export function computeRoundIndices(messages: ChatMessage[]): ChatMessage[] {
+  let roundCounter = 0
+  // 第一遍：计算所有非压缩摘要消息的 roundIndex
+  const indexed = messages.map((msg) => {
+    if (msg.isCompressionSummary) {
+      // 压缩摘要暂不分配 roundIndex，第二遍处理
+      return { ...msg, roundIndex: undefined as number | undefined }
+    }
+    if (msg.role === 'user') {
+      roundCounter++
+      return { ...msg, roundIndex: roundCounter }
+    }
+    // assistant / system 消息跟随前一条用户消息的 roundIndex
+    return { ...msg, roundIndex: roundCounter }
+  })
+
+  // 第二遍：压缩摘要获取其后面第一条用户消息的 roundIndex
+  // 这样压缩摘要的 roundIndex 表示其覆盖的最早轮次，
+  // 撤销到该轮次时压缩摘要应被一并移除
+  for (let i = 0; i < indexed.length; i++) {
+    const msg = indexed[i]!
+    if (msg.isCompressionSummary && msg.roundIndex === undefined) {
+      // 向后查找第一条用户消息的 roundIndex
+      let summaryRoundIndex = 0
+      for (let j = i + 1; j < indexed.length; j++) {
+        const nextMsg = indexed[j]!
+        if (nextMsg.role === 'user' && nextMsg.roundIndex !== undefined && nextMsg.roundIndex > 0) {
+          summaryRoundIndex = nextMsg.roundIndex
+          break
+        }
+      }
+      indexed[i] = { ...msg, roundIndex: summaryRoundIndex }
+    }
+  }
+
+  return indexed as ChatMessage[]
+}
 
 // ===== 拦截点流程图布局配置 =====
 
@@ -74,6 +164,8 @@ const IP_ROW_1_Y = 150
 const IP_ROW_2_Y = 400
 /** 第3行 Y 坐标 */
 const IP_ROW_3_Y = 650
+/** 拦截点节点重叠偏移量（用于 adjustNodePositionsForOverlap） */
+const IP_NODE_OFFSET_Y = 80
 
 // ===== 连线重叠检测 =====
 
@@ -141,6 +233,9 @@ function findOverlappingEdges(edges: Edge[], nodes: Node[]): string[] {
     for (let j = i + 1; j < edges.length; j++) {
       const edge1 = edges[i]
       const edge2 = edges[j]
+
+      // 数组索引访问在 strict 模式下可能为 undefined，需显式守卫
+      if (!edge1 || !edge2) continue
 
       if (edge1.source === edge2.source && edge1.target === edge2.target) {
         continue
@@ -650,6 +745,12 @@ interface FlowStore {
   /** 更新节点数据 */
   setNodeData: (nodeId: string, data: Record<string, unknown>) => void
 
+  /** 执行 CLI 命令（调用后端 /api/cli/execute，更新节点状态） */
+  executeCLI: (nodeId: string) => Promise<void>
+
+  /** 按拓扑顺序运行工作流中的 CLI 节点 */
+  runWorkflow: () => Promise<void>
+
   // 节点配置
   /** 更新节点自定义配置 */
   updateNodeConfig: (nodeId: string, config: Record<string, unknown>) => void
@@ -714,6 +815,12 @@ interface FlowStore {
   permissionMode: PermissionMode
   /** 设置权限模式，同步写入 localStorage */
   setPermissionMode: (mode: PermissionMode) => void
+
+  // 角色选择（发送消息时携带 roleId，后端注入角色 prompt）
+  /** 当前选中的角色 ID（空字符串表示默认无角色） */
+  selectedRoleId: string
+  /** 设置当前选中的角色 ID */
+  setSelectedRoleId: (roleId: string) => void
 
   // 拦截点运行时状态
   /** 拦截点运行时状态映射（key = 拦截点 ID，如 'preprocess'） */
@@ -825,6 +932,77 @@ interface FlowStore {
   // 动画演示
   /** 演示动画效果（无需运行工作流），按管道顺序逐个节点设为 running + 前置边 isFlowing */
   demoAnimations: () => void
+
+  // ===== 新增：消息反馈 =====
+
+  /** 消息反馈映射（messageId → 'positive' | 'negative' | null） */
+  messageFeedbacks: Record<string, FeedbackAction>
+  /** 设置消息反馈 */
+  setMessageFeedback: (messageId: string, feedback: FeedbackAction) => void
+
+  // ===== 新增：话题分离状态 =====
+
+  /** 话题分离进行中 */
+  isTopicSplitting: boolean
+  /** 设置话题分离状态 */
+  setTopicSplitting: (splitting: boolean) => void
+
+  // ===== 新增：撤销 =====
+
+  /** 撤销到指定轮次（链式回退），返回被回退的用户消息内容 */
+  undoToRound: (targetRound: number) => string | null
+
+  // ===== 新增：D-021 WebSocket 事件状态 =====
+
+  /** MCP 服务器状态映射（serverName → status） */
+  mcpServerStatuses: Record<string, 'disconnected' | 'connecting' | 'connected' | 'error'>
+  /** 更新指定 MCP 服务器的状态 */
+  updateMcpServerStatus: (serverName: string, status: 'disconnected' | 'connecting' | 'connected' | 'error') => void
+  /** MCP 工具列表是否需要刷新 */
+  mcpToolsStale: boolean
+  /** 设置 MCP 工具列表是否需要刷新 */
+  setMcpToolsStale: (stale: boolean) => void
+  /** Checkpoint 进度信息（0-100） */
+  checkpointProgress: number | null
+  /** 设置 Checkpoint 进度 */
+  setCheckpointProgress: (progress: number | null) => void
+  /** Checkpoint 错误信息 */
+  checkpointError: string | null
+  /** 设置 Checkpoint 错误信息 */
+  setCheckpointError: (error: string | null) => void
+
+  // 画布撤销/重做历史栈
+  /** 画布撤销/重做历史栈 */
+  canvasHistory: {
+    past: Array<{ nodes: Node[], edges: Edge[] }>
+    future: Array<{ nodes: Node[], edges: Edge[] }>
+  }
+  /** 将当前 nodes/edges 快照推入 past，清空 future（限制 past 最大长度 50） */
+  pushCanvasHistory: () => void
+  /** 将外部传入的快照推入 past，清空 future（用于拖拽场景，保存拖拽前状态） */
+  pushCanvasSnapshot: (snapshot: { nodes: Node[], edges: Edge[] }) => void
+  /** 撤销：从 past 弹出最近状态，将当前状态推入 future，恢复 nodes/edges */
+  undo: () => void
+  /** 重做：从 future 弹出最近状态，将当前状态推入 past，恢复 nodes/edges */
+  redo: () => void
+
+  // 画布对齐配置
+  /** 对齐配置（持久化到 localStorage） */
+  alignmentConfig: AlignmentConfig
+  /** 设置对齐配置（同步写入 localStorage） */
+  setAlignmentConfig: (config: Partial<AlignmentConfig>) => void
+  /** 切换网格对齐开关 */
+  toggleGridSnap: () => void
+  /** 切换 Smart Guides 开关 */
+  toggleSmartGuides: () => void
+
+  // 对齐辅助线状态
+  /** 当前显示的对齐辅助线列表（拖拽时实时更新） */
+  alignmentGuides: AlignmentGuide[]
+  /** 设置当前对齐辅助线 */
+  setAlignmentGuides: (guides: AlignmentGuide[]) => void
+  /** 清除对齐辅助线 */
+  clearAlignmentGuides: () => void
 }
 
 // ===== 初始状态 =====
@@ -857,8 +1035,24 @@ function saveCurrentToWorkflows(state: FlowStore): Workflow[] {
     updated[currentIdx] = {
       id: current.id,
       name: current.name,
-      nodes: state.nodes,
-      edges: state.edges,
+      // 清除 selected 状态后再保存 — selected 是瞬态 UI 状态，不应持久化到 localStorage
+      // 同时清除运行时状态（isActive/status/isFlowing）— 运行时状态不应持久化
+      nodes: state.nodes.map((n) => ({
+        ...n,
+        selected: false,
+        data: {
+          ...n.data,
+          isActive: false,     // 运行时状态不应持久化
+          status: 'idle',      // 运行时状态不应持久化
+        },
+      })),
+      edges: state.edges.map((e) => ({
+        ...e,
+        data: {
+          ...(e.data as Record<string, unknown> ?? {}),
+          isFlowing: false,    // 运行时状态不应持久化
+        },
+      })),
       pipelineOrder: state.pipelineOrder,
       messages: [],
       agentLoop: initialAgentLoop,
@@ -873,13 +1067,31 @@ function saveCurrentToWorkflows(state: FlowStore): Workflow[] {
 
 // 从 localStorage 恢复已保存的 Workflows（优先使用新 key，向后兼容旧 key）
 function loadInitialWorkflows(): { workflows: Workflow[]; activeWorkflowId: string } {
-  const savedMulti = localStorage.getItem('skill-canvas-workflows')
+  const savedMulti = localStorage.getItem('evo-forge-workflows')
   if (savedMulti) {
     try {
       const parsed = JSON.parse(savedMulti)
       if (parsed.workflows && Array.isArray(parsed.workflows) && parsed.workflows.length > 0) {
         const cleanedWorkflows = parsed.workflows.map((w: Workflow) => ({
           ...w,
+          // 清除节点的 selected 状态，避免页面刷新后节点仍被选中
+          // 同时清除运行时状态（isActive/status/isFlowing）— 刷新后不应残留
+          nodes: w.nodes.map((n: Node) => ({
+            ...n,
+            selected: false,
+            data: {
+              ...n.data,
+              isActive: false,     // 清除运行时激活状态 — 刷新后不应残留
+              status: 'idle',      // 清除运行时执行状态 — 刷新后不应残留
+            },
+          })),
+          edges: w.edges.map((e: Edge) => ({
+            ...e,
+            data: {
+              ...(e.data as Record<string, unknown> ?? {}),
+              isFlowing: false,    // 清除运行时流动状态 — 刷新后不应残留
+            },
+          })),
           messages: [],
           agentLoop: initialAgentLoop,
           pendingConfirmation: null,
@@ -891,12 +1103,12 @@ function loadInitialWorkflows(): { workflows: Workflow[]; activeWorkflowId: stri
       }
     } catch (err) {
       // P1-3 修复：空 catch 块添加日志
-      console.warn('[FlowStore] 解析 skill-canvas-workflows 失败:', err)
+      console.warn('[FlowStore] 解析 evo-forge-workflows 失败:', err)
     }
   }
 
   // 向后兼容：尝试旧的单画布格式
-  const savedSingle = localStorage.getItem('skill-canvas-workflow')
+  const savedSingle = localStorage.getItem('evo-forge-workflow')
   if (savedSingle) {
     try {
       const parsed = JSON.parse(savedSingle)
@@ -904,8 +1116,25 @@ function loadInitialWorkflows(): { workflows: Workflow[]; activeWorkflowId: stri
         const defaultWorkflow: Workflow = {
           id: 'workflow-default',
           name: 'Claude Code 管道',
-          nodes: parsed.nodes,
-          edges: parsed.edges,
+          // 清除节点的 selected 状态，避免页面刷新后节点仍被选中
+          // 同时清除运行时状态（isActive/status）— 刷新后不应残留
+          nodes: parsed.nodes.map((n: Node) => ({
+            ...n,
+            selected: false,
+            data: {
+              ...n.data,
+              isActive: false,     // 清除运行时激活状态 — 刷新后不应残留
+              status: 'idle',      // 清除运行时执行状态 — 刷新后不应残留
+            },
+          })),
+          // 清除边的运行时流动状态 — 刷新后不应残留
+          edges: (parsed.edges as Edge[]).map((e: Edge) => ({
+            ...e,
+            data: {
+              ...(e.data as Record<string, unknown> ?? {}),
+              isFlowing: false,    // 清除运行时流动状态 — 刷新后不应残留
+            },
+          })),
           pipelineOrder: parsed.pipelineOrder || topologicalSort(parsed.nodes, parsed.edges),
           messages: [],
           agentLoop: initialAgentLoop,
@@ -915,7 +1144,7 @@ function loadInitialWorkflows(): { workflows: Workflow[]; activeWorkflowId: stri
       }
     } catch (err) {
       // P1-3 修复：空 catch 块添加日志
-      console.warn('[FlowStore] 解析旧格式 skill-canvas-workflow 失败:', err)
+      console.warn('[FlowStore] 解析旧格式 evo-forge-workflow 失败:', err)
     }
   }
 
@@ -940,10 +1169,10 @@ const activeWorkflow = initialWorkflows.find((w) => w.id === initialActiveId) ??
 /** 从 localStorage 读取持久化的模板 ID */
 function loadActiveTemplateId(): string | null {
   try {
-    return localStorage.getItem('skill-canvas-active-template')
+    return localStorage.getItem('evo-forge-active-template')
   } catch (err) {
     // P1-3 修复：空 catch 块添加日志
-    console.warn('[FlowStore] 读取 skill-canvas-active-template 失败:', err)
+    console.warn('[FlowStore] 读取 evo-forge-active-template 失败:', err)
     return null
   }
 }
@@ -951,12 +1180,12 @@ function loadActiveTemplateId(): string | null {
 /** 从 localStorage 读取用户自定义模板 */
 function loadUserTemplates(): WorkflowTemplate[] {
   try {
-    const raw = localStorage.getItem('skill-canvas-user-templates')
+    const raw = localStorage.getItem('evo-forge-user-templates')
     if (!raw) return []
     return JSON.parse(raw) as WorkflowTemplate[]
   } catch (err) {
     // P1-3 修复：空 catch 块添加日志
-    console.warn('[FlowStore] 读取 skill-canvas-user-templates 失败:', err)
+    console.warn('[FlowStore] 读取 evo-forge-user-templates 失败:', err)
     return []
   }
 }
@@ -964,7 +1193,7 @@ function loadUserTemplates(): WorkflowTemplate[] {
 /** 保存用户自定义模板到 localStorage */
 function saveUserTemplates(templates: WorkflowTemplate[]): void {
   try {
-    localStorage.setItem('skill-canvas-user-templates', JSON.stringify(templates))
+    localStorage.setItem('evo-forge-user-templates', JSON.stringify(templates))
   } catch (err) {
     // P1-3 修复：空 catch 块添加日志 + localStorage 满时提示
     if (err instanceof DOMException && err.name === 'QuotaExceededError') {
@@ -1026,6 +1255,55 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
 
   onNodesChange: (changes) => {
     const newNodes = applyNodeChanges(changes, get().nodes)
+
+    // � 修复框选误选 bug（UI-8 根因修复）：
+    // 根因：在受控模式下，React Flow 的 resetSelectedElements 使用内部 store 的 nodes
+    // 来判断哪些节点需要取消选中，但内部 store 的 nodes 可能没有及时更新
+    // （因为 StoreUpdater 的 useEffect 是异步的）。
+    // 同时，getSelectionChanges 中 item.selected === undefined && !willBeSelected 条件
+    // 会跳过 selected=undefined 的节点的 deselect 变更。
+    // 修复：确保所有节点都有明确的 selected 属性（true 或 false，而不是 undefined），
+    // 这样 adoptUserNodes 重建 nodeLookup 时，internalNode.selected 就不会是 undefined，
+    // getSelectionChanges 就能正确地生成 deselect 变更。
+    const selectChanges = changes.filter(c => c.type === 'select')
+    if (selectChanges.length > 0) {
+      // 收集本次 select 变更中设置为 true 的节点 ID
+      const newlySelectedIds = new Set(
+        selectChanges.filter(c => c.selected).map(c => c.id)
+      )
+      for (let i = 0; i < newNodes.length; i++) {
+        const node = newNodes[i]!
+        // 确保 selected 属性始终是明确的 boolean 值
+        if (node.selected === undefined) {
+          newNodes[i] = { ...node, selected: false }
+        }
+      }
+    }
+
+    // 🔧 修复框选误选 bug（UI-8 补充）：确保节点保留完整的 measured 属性
+    // React Flow v12 的 getNodesInside 中 forceInitialRender = !node.internals.handleBounds
+    // 当 handleBounds 为 undefined 时，节点被强制视为"在选区内"
+    // handleBounds 在 adoptUserNodes > parseHandles 中设置：
+    // parseHandles 在 !userNode.handles && !userNode.measured 时返回 undefined
+    // 因此必须确保 measured 及其 width/height 始终有效
+    const prevNodes = get().nodes
+    const isAddChange = new Set(changes.filter(c => c.type === 'add').map(c => c.id))
+    for (let i = 0; i < newNodes.length; i++) {
+      const newNode = newNodes[i]!
+      // 新增节点尚未测量，跳过
+      if (isAddChange.has(newNode.id)) continue
+      const prevNode = prevNodes.find((n) => n.id === newNode.id)
+      const needsMeasuredFix = !newNode.measured ||
+        !newNode.measured.width || !newNode.measured.height
+      if (needsMeasuredFix && prevNode?.measured?.width && prevNode?.measured?.height) {
+        newNodes[i] = {
+          ...newNode,
+          measured: prevNode.measured,
+          width: newNode.width ?? prevNode.measured.width,
+          height: newNode.height ?? prevNode.measured.height,
+        }
+      }
+    }
     set({ nodes: newNodes })
     // P2-13 修复：仅在节点增删/类型变化时重算拓扑排序，位置变化跳过
     const needsTopologyUpdate = changes.some(
@@ -1036,11 +1314,12 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
       set({ pipelineOrder: newOrder })
     }
 
-    // 检测是否有位置变化，触发防抖保存到 localStorage
-    const hasPositionChange = changes.some(
-      (c) => c.type === 'position' && c.position !== undefined
+    // 检测是否有需要持久化的变化，触发防抖保存到 localStorage
+    // position: 节点拖拽；add/remove: 节点增删；select 不保存（瞬态 UI 状态）
+    const needsSave = changes.some(
+      (c) => c.type === 'position' || c.type === 'add' || c.type === 'remove'
     )
-    if (hasPositionChange) {
+    if (needsSave) {
       if (nodeChangeSaveTimer) {
         clearTimeout(nodeChangeSaveTimer)
       }
@@ -1057,6 +1336,11 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     // 边变化更新拓扑排序
     const newOrder = topologicalSort(get().nodes, newEdges)
     set({ pipelineOrder: newOrder })
+    // 边增删也需要持久化
+    const needsSave = changes.some((c) => c.type === 'add' || c.type === 'remove')
+    if (needsSave) {
+      get().saveWorkflow()
+    }
   },
 
   onConnect: (connection) => {
@@ -1073,14 +1357,16 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     // 新连线更新拓扑排序
     const newOrder = topologicalSort(get().nodes, newEdges)
     set({ pipelineOrder: newOrder })
+    // 新连线需要持久化
+    get().saveWorkflow()
   },
 
   // 多画布状态
   workflows: initialWorkflows,
   activeWorkflowId: initialActiveId,
 
-  // 对话消息（不从 Workflow 恢复，由 ChatPanel 从 skill-canvas-sessions 统一管理）
-  // P1-6 修复说明：消息的唯一数据源是 ChatPanel 的 skill-canvas-sessions (localStorage)
+  // 对话消息（不从 Workflow 恢复，由 ChatPanel 从 evo-forge-sessions 统一管理）
+  // P1-6 修复说明：消息的唯一数据源是 ChatPanel 的 evo-forge-sessions (localStorage)
   // useFlowStore.messages 仅作为运行时缓存，由 ChatPanel 在初始化/切换会话时同步
   // flowEngine 通过 addMessage/updateMessage 写入 store，ChatPanel 监听 messages 变化写回 localStorage
   messages: [],
@@ -1124,7 +1410,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     })
     // 重置所有节点状态
     state.resetAllNodeStatus()
-    console.log('[FlowStore] 执行已取消')
+    console.info('[FlowStore] 执行已取消')
   },
 
   // P0 #21 修复：强制重置 Agent Loop 状态（WebSocket 重连场景）
@@ -1148,7 +1434,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     // 3. 重置所有节点状态
     state.resetAllNodeStatus()
 
-    console.log('[FlowStore] Agent Loop 已强制重置（WebSocket 重连恢复）')
+    console.info('[FlowStore] Agent Loop 已强制重置（WebSocket 重连恢复）')
   },
 
   // 确认请求状态（不从 Workflow 恢复，运行时状态不应跨会话持久化）
@@ -1191,6 +1477,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     set((state) => ({
       nodes: state.nodes.map((n) => ({
         ...n,
+        selected: false,
         data: { ...n.data, isActive: false, status: 'idle' },
       })),
       edges: state.edges.map((e) => ({
@@ -1278,12 +1565,34 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
 
   // 添加节点
   addNodeFromTemplate: (type, position, data) => {
+    get().pushCanvasHistory()
     const id = `${type}-${Date.now()}`
+
+    // CLI 节点使用专用默认数据
+    const nodeData = type === 'cliNode'
+      ? {
+          label: 'CLI 工具',
+          description: '执行外部 CLI 命令',
+          category: 'function' as const,
+          funcType: 'cli' as const,
+          icon: 'terminal',
+          color: 'var(--color-success)',
+          isActive: false,
+          status: 'idle' as const,
+          command: '',
+          args: [] as string[],
+          workingDir: '',
+          env: {} as Record<string, string>,
+          output: '',
+          isOutputExpanded: false,
+        } satisfies CLINodeData
+      : data
+
     const newNode: Node = {
       id,
       type,
       position,
-      data,
+      data: nodeData,
     }
     const newNodes = [...get().nodes, newNode]
     set({ nodes: newNodes })
@@ -1294,6 +1603,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
 
   // 替换占位节点为具体 Skill 节点
   replacePlaceholderNode: (placeholderId, replacement) => {
+    get().pushCanvasHistory()
     set((state) => {
       const nodeIdx = state.nodes.findIndex((n) => n.id === placeholderId)
       if (nodeIdx < 0) return state
@@ -1337,6 +1647,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
 
   // 移除指定节点
   removeNode: (nodeId) => {
+    get().pushCanvasHistory()
     set((state) => {
       const newNodes = state.nodes.filter((n) => n.id !== nodeId)
       const newEdges = state.edges.filter((e) => e.source !== nodeId && e.target !== nodeId)
@@ -1352,6 +1663,244 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
         n.id === nodeId ? { ...n, data: { ...n.data, ...data } } : n
       ),
     }))
+  },
+
+  // 执行 CLI 命令
+  executeCLI: async (nodeId) => {
+    const node = get().nodes.find(n => n.id === nodeId)
+    if (!node || node.type !== 'cliNode') return
+
+    const data = node.data as CLINodeData
+
+    // 更新节点状态为 running
+    get().setNodeData(nodeId, { status: 'running', output: '' })
+
+    try {
+      const response = await fetch('/api/cli/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+
+          command: data.command,
+          args: data.args,
+          workingDir: data.workingDir,
+          env: data.env,
+        } as CLIExecuteRequest),
+      })
+
+      const result: CLIExecuteResponse = await response.json()
+
+      if (result.success) {
+        get().setNodeData(nodeId, {
+          status: 'success',
+          output: result.output,
+        })
+      } else {
+        get().setNodeData(nodeId, {
+          status: 'error',
+          output: result.error ?? result.output,
+        })
+      }
+    } catch (error) {
+      get().setNodeData(nodeId, {
+        status: 'error',
+        output: `CLI 执行失败: ${error instanceof Error ? error.message : String(error)}`,
+      })
+    }
+  },
+
+  // 按拓扑顺序运行工作流中的节点
+  // D-012 修复：扩展执行逻辑，支持 CLI 节点 + LLM 节点 + 条件节点
+  runWorkflow: async () => {
+    const state = get()
+    const { nodes, edges, pipelineOrder } = state
+
+    // 从 pipelineOrder 中筛选出可执行节点：
+    // 1. cliNode — CLI 工具节点
+    // 2. skillNode（带 skillType）— LLM/Skill 节点
+    // 3. interceptionPointNode（interceptionPointId==='decide'）— 条件判断节点
+    const executableNodeIds = pipelineOrder.filter(id => {
+      const node = nodes.find(n => n.id === id)
+      if (!node) return false
+      if (node.type === 'cliNode') return true
+      // skillNode 带 skillType 的视为 LLM 节点
+      if (node.type === 'skillNode') {
+        const data = node.data as SkillNodeData
+        return !!data.skillType
+      }
+      // interceptionPointNode 中 decide 拦截点视为条件节点
+      if (node.type === 'interceptionPointNode') {
+        const data = node.data as InterceptionPointNodeData
+        return data.interceptionPointId === 'decide'
+      }
+      return false
+    })
+
+    if (executableNodeIds.length === 0) return
+
+    // 设置 Agent Loop 为运行中
+    get().setAgentLoop({
+      isRunning: true,
+      currentNodeId: null,
+      completedNodeIds: [],
+      flowingEdgeIds: [],
+    })
+
+    // 按拓扑顺序逐个执行节点
+    for (const nodeId of executableNodeIds) {
+      const node = nodes.find(n => n.id === nodeId)
+      if (!node) continue
+
+      // 设置当前节点为活跃
+      get().setAgentLoop({ currentNodeId: nodeId })
+      get().setNodeActive(nodeId, true)
+      // 设置前驱边为流动状态
+      get().setPrecedingEdgesFlowing(nodeId, true)
+
+      // 根据节点类型执行不同逻辑
+      if (node.type === 'cliNode') {
+        // ===== CLI 节点执行 =====
+        const data = node.data as CLINodeData
+
+        // 跳过没有配置命令的节点
+        if (!data.command || data.command.trim() === '') {
+          get().setNodeData(nodeId, {
+            status: 'error',
+            output: '未配置 CLI 命令，请双击节点编辑命令',
+          })
+          // 标记完成
+          get().setNodeActive(nodeId, false)
+          get().setPrecedingEdgesFlowing(nodeId, false)
+          const completedIds = get().agentLoop.completedNodeIds
+          if (!completedIds.includes(nodeId)) {
+            get().setAgentLoop({ completedNodeIds: [...completedIds, nodeId] })
+          }
+          // 执行失败，停止后续节点
+          console.warn(`[runWorkflow] CLI 节点 ${nodeId} 未配置命令，停止后续执行`)
+          break
+        }
+
+        // 执行 CLI 命令
+        await get().executeCLI(nodeId)
+
+        // 检查执行结果
+        const updatedNode = get().nodes.find(n => n.id === nodeId)
+        const updatedData = updatedNode?.data as CLINodeData
+
+        // 标记完成
+        get().setNodeActive(nodeId, false)
+        get().setPrecedingEdgesFlowing(nodeId, false)
+        const completedIds = get().agentLoop.completedNodeIds
+        if (!completedIds.includes(nodeId)) {
+          get().setAgentLoop({ completedNodeIds: [...completedIds, nodeId] })
+        }
+
+        // 如果执行失败，停止后续节点执行
+        if (updatedData?.status === 'error') {
+          console.warn(`[runWorkflow] CLI 节点 ${nodeId} 执行失败，停止后续执行`)
+          break
+        }
+      } else if (node.type === 'skillNode') {
+        // ===== LLM/Skill 节点执行 =====
+        // 通过 WebSocket 发送 chat 消息触发 Agent Loop
+        const data = node.data as SkillNodeData
+        const skillType = data.skillType
+        if (!skillType) continue
+
+        get().setNodeStatus(nodeId, 'running')
+
+        try {
+          // 构造触发 Agent Loop 的消息
+          const prompt = data.config?.prompt as string | undefined
+            || `执行 Skill: ${data.label || skillType}`
+          wsClient.send('chat:message', {
+            sessionId: get().activeSessionId,
+            content: prompt,
+            skillType,
+            permissionMode: get().permissionMode,
+          })
+          // LLM 节点执行是异步的，由 WebSocket 事件驱动状态更新
+          // 等待一小段时间让后端处理
+          await new Promise(resolve => setTimeout(resolve, 500))
+          get().setNodeStatus(nodeId, 'success')
+        } catch (error) {
+          console.warn(`[runWorkflow] LLM 节点 ${nodeId} 执行失败:`, error)
+          get().setNodeStatus(nodeId, 'error')
+        }
+
+        // 标记完成
+        get().setNodeActive(nodeId, false)
+        get().setPrecedingEdgesFlowing(nodeId, false)
+        const completedIds = get().agentLoop.completedNodeIds
+        if (!completedIds.includes(nodeId)) {
+          get().setAgentLoop({ completedNodeIds: [...completedIds, nodeId] })
+        }
+      } else if (node.type === 'interceptionPointNode') {
+        // ===== 条件节点执行 =====
+        const data = node.data as InterceptionPointNodeData
+        if (data.interceptionPointId !== 'decide') continue
+
+        get().setNodeStatus(nodeId, 'running')
+
+        try {
+          // 评估条件：根据 loopCondition 和当前迭代次数判断是否继续循环
+          const maxIterations = data.maxIterations ?? 50
+          const currentState = get().interceptionPointStates['decide']
+          const currentIteration = currentState?.iterationCount ?? 0
+          const loopCondition = data.loopCondition ?? 'max_iterations'
+
+          let shouldContinue = false
+          if (loopCondition === 'max_iterations') {
+            shouldContinue = currentIteration < maxIterations
+          } else if (loopCondition === 'always') {
+            shouldContinue = true
+          } else if (loopCondition === 'never') {
+            shouldContinue = false
+          } else {
+            // 自定义条件：默认按 max_iterations 处理
+            shouldContinue = currentIteration < maxIterations
+          }
+
+          // 更新 decide 拦截点状态
+          get().updateInterceptionPointState('decide', {
+            status: shouldContinue ? 'running' : 'success',
+            iterationCount: currentIteration + 1,
+            lastExecutedAt: Date.now(),
+          })
+
+          // 更新节点数据中的继续原因
+          get().setNodeData(nodeId, {
+            lastContinueReason: shouldContinue
+              ? `继续循环（迭代 ${currentIteration + 1}/${maxIterations}）`
+              : `停止循环（已达到 ${maxIterations} 次迭代）`,
+          })
+
+          get().setNodeStatus(nodeId, shouldContinue ? 'success' : 'success')
+        } catch (error) {
+          console.warn(`[runWorkflow] 条件节点 ${nodeId} 执行失败:`, error)
+          get().setNodeStatus(nodeId, 'error')
+        }
+
+        // 标记完成
+        get().setNodeActive(nodeId, false)
+        get().setPrecedingEdgesFlowing(nodeId, false)
+        const completedIds = get().agentLoop.completedNodeIds
+        if (!completedIds.includes(nodeId)) {
+          get().setAgentLoop({ completedNodeIds: [...completedIds, nodeId] })
+        }
+      }
+    }
+
+    // 完成
+    get().setAgentLoop({
+      isRunning: false,
+      currentNodeId: null,
+    })
+
+    // 1 秒后重置所有节点状态
+    setTimeout(() => {
+      get().resetAllNodeStatus()
+    }, 1000)
   },
 
   // 更新节点配置
@@ -1475,8 +2024,25 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     set({
       workflows: updated,
       activeWorkflowId: id,
-      nodes: target.nodes,
-      edges: target.edges,
+      // 清除 selected 状态 — selected 是瞬态 UI 状态，切换 workflow 时不应带入
+      // 同时清除运行时状态（isActive/status/isFlowing）— 切换时不应带入残留运行时状态
+      nodes: target.nodes.map((n: Node) => ({
+        ...n,
+        selected: false,
+        data: {
+          ...n.data,
+          isActive: false,
+          status: 'idle',
+        },
+      })),
+      // 清除边的运行时流动状态 — 切换时不应带入残留运行时状态
+      edges: target.edges.map((e: Edge) => ({
+        ...e,
+        data: {
+          ...(e.data as Record<string, unknown> ?? {}),
+          isFlowing: false,
+        },
+      })),
       pipelineOrder: target.pipelineOrder,
       messages: [],
       agentLoop: initialAgentLoop,
@@ -1498,7 +2064,8 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
       set({
         workflows: updated,
         activeWorkflowId: first.id,
-        nodes: first.nodes,
+        // 清除 selected — 切换 workflow 时不应残留前一个画布的选中状态
+        nodes: first.nodes.map((n: Node) => ({ ...n, selected: false })),
         edges: first.edges,
         pipelineOrder: first.pipelineOrder,
         messages: [],
@@ -1528,12 +2095,50 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     const data = id === state.activeWorkflowId
       ? {
           ...workflow,
-          nodes: state.nodes,
-          edges: state.edges,
+          // 清除 selected 状态 — selected 是瞬态 UI 状态，不应出现在导出文件中
+          // 同时清除运行时状态（isActive/status/isFlowing）— 导出文件不应包含运行时状态
+          nodes: state.nodes.map((n) => ({
+            ...n,
+            selected: false,
+            data: {
+              ...n.data,
+              isActive: false,
+              status: 'idle',
+            },
+          })),
+          // 清除边的运行时流动状态 — 导出文件不应包含运行时状态
+          edges: state.edges.map((e) => ({
+            ...e,
+            data: {
+              ...(e.data as Record<string, unknown> ?? {}),
+              isFlowing: false,
+            },
+          })),
           pipelineOrder: state.pipelineOrder,
           messages: state.messages,
         }
-      : workflow
+      : {
+          ...workflow,
+          // 清除 selected 状态 — selected 是瞬态 UI 状态，不应出现在导出文件中
+          // 同时清除运行时状态（isActive/status/isFlowing）— 导出文件不应包含运行时状态
+          nodes: workflow.nodes.map((n: Node) => ({
+            ...n,
+            selected: false,
+            data: {
+              ...n.data,
+              isActive: false,
+              status: 'idle',
+            },
+          })),
+          // 清除边的运行时流动状态 — 导出文件不应包含运行时状态
+          edges: workflow.edges.map((e: Edge) => ({
+            ...e,
+            data: {
+              ...(e.data as Record<string, unknown> ?? {}),
+              isFlowing: false,
+            },
+          })),
+        }
     const json = JSON.stringify(data, null, 2)
     const blob = new Blob([json], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
@@ -1553,8 +2158,25 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
       const newWorkflow: Workflow = {
         id,
         name: data.name || `Imported ${get().workflows.length + 1}`,
-        nodes: data.nodes,
-        edges: data.edges,
+        // 清除 selected 状态 — selected 是瞬态 UI 状态，导入时不应带入
+        // 同时清除运行时状态（isActive/status/isFlowing）— 导入数据不应包含运行时状态
+        nodes: data.nodes.map((n: Node) => ({
+          ...n,
+          selected: false,
+          data: {
+            ...n.data,
+            isActive: false,
+            status: 'idle',
+          },
+        })),
+        // 清除边的运行时流动状态 — 导入数据不应包含运行时状态
+        edges: data.edges.map((e: Edge) => ({
+          ...e,
+          data: {
+            ...(e.data as Record<string, unknown> ?? {}),
+            isFlowing: false,
+          },
+        })),
         pipelineOrder: data.pipelineOrder || topologicalSort(data.nodes, data.edges),
         messages: [],
         agentLoop: initialAgentLoop,
@@ -1590,7 +2212,8 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     // 如果是当前活跃的 workflow，返回包含最新状态的对象
     return {
       ...workflow,
-      nodes: state.nodes,
+      // 清除 selected 状态 — 返回的 workflow 数据不应包含瞬态 UI 状态
+      nodes: state.nodes.map((n) => ({ ...n, selected: false })),
       edges: state.edges,
       pipelineOrder: state.pipelineOrder,
       messages: state.messages,
@@ -1612,7 +2235,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     // 先保存当前画布到对应 workflow
     const updated = saveCurrentToWorkflows(state)
     try {
-      localStorage.setItem('skill-canvas-workflows', JSON.stringify({
+      localStorage.setItem('evo-forge-workflows', JSON.stringify({
         workflows: updated,
         activeWorkflowId: state.activeWorkflowId,
       }))
@@ -1626,7 +2249,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
             ...w,
             messages: w.id === state.activeWorkflowId ? w.messages : [],
           }))
-          localStorage.setItem('skill-canvas-workflows', JSON.stringify({
+          localStorage.setItem('evo-forge-workflows', JSON.stringify({
             workflows: trimmed,
             activeWorkflowId: state.activeWorkflowId,
           }))
@@ -1655,7 +2278,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     const { addMessage } = get()
     // 添加用户消息
     addMessage({
-      id: `msg-${Date.now()}`,
+      id: `msg-${crypto.randomUUID()}`,
       role: 'user',
       content,
       timestamp: Date.now(),
@@ -1665,11 +2288,11 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
   // 当前选中的模型（从 localStorage 恢复）
   activeModelName: (() => {
     try {
-      const saved = localStorage.getItem('skill-canvas-active-model-name')
+      const saved = localStorage.getItem('evo-forge-active-model-name')
       if (saved) return saved
     } catch (err) {
       // P1-3 修复：空 catch 块添加日志
-      console.warn('[FlowStore] 读取 skill-canvas-active-model-name 失败:', err)
+      console.warn('[FlowStore] 读取 evo-forge-active-model-name 失败:', err)
     }
     return null
   })(),
@@ -1678,9 +2301,9 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     set({ activeModelName: name })
     try {
       if (name) {
-        localStorage.setItem('skill-canvas-active-model-name', name)
+        localStorage.setItem('evo-forge-active-model-name', name)
       } else {
-        localStorage.removeItem('skill-canvas-active-model-name')
+        localStorage.removeItem('evo-forge-active-model-name')
       }
     } catch (err) {
       // P1-3 修复：空 catch 块添加日志
@@ -1707,12 +2330,12 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
   // 权限模式（从 localStorage 恢复，默认 'default'）
   permissionMode: (() => {
     try {
-      const saved = localStorage.getItem('skill-canvas-permission-mode')
+      const saved = localStorage.getItem('evo-forge-permission-mode')
       if (saved === 'strict' || saved === 'default' || saved === 'auto' || saved === 'bypassPermissions') {
         return saved
       }
     } catch (err) {
-      console.warn('[FlowStore] 读取 skill-canvas-permission-mode 失败:', err)
+      console.warn('[FlowStore] 读取 evo-forge-permission-mode 失败:', err)
     }
     return 'default' as PermissionMode
   })(),
@@ -1720,10 +2343,17 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
   setPermissionMode: (mode) => {
     set({ permissionMode: mode })
     try {
-      localStorage.setItem('skill-canvas-permission-mode', mode)
+      localStorage.setItem('evo-forge-permission-mode', mode)
     } catch (err) {
       console.warn('[FlowStore] 保存 permissionMode 到 localStorage 失败:', err)
     }
+  },
+
+  // 角色选择
+  selectedRoleId: '',
+
+  setSelectedRoleId: (roleId) => {
+    set({ selectedRoleId: roleId })
   },
 
   // 拦截点运行时状态
@@ -1747,6 +2377,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
 
   // 拦截点 Skill 拖拽挂载
   addSkillToInterceptionPoint: (interceptionPointId, skillId) => {
+    get().pushCanvasHistory()
     set((state) => {
       // 找到对应的拦截点节点
       const node = state.nodes.find(
@@ -1776,6 +2407,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
   },
 
   removeSkillFromInterceptionPoint: (interceptionPointId, skillId) => {
+    get().pushCanvasHistory()
     set((state) => {
       const node = state.nodes.find(
         (n) => (n.data as InterceptionPointNodeData).interceptionPointId === interceptionPointId
@@ -1854,9 +2486,9 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     set({ activeTemplateId: id })
     try {
       if (id) {
-        localStorage.setItem('skill-canvas-active-template', id)
+        localStorage.setItem('evo-forge-active-template', id)
       } else {
-        localStorage.removeItem('skill-canvas-active-template')
+        localStorage.removeItem('evo-forge-active-template')
       }
     } catch (err) {
       // P1-3 修复：空 catch 块添加日志
@@ -1888,7 +2520,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
       const updated = state.userTemplates.filter((t) => t.id !== templateId)
       saveUserTemplates(updated)
       if (state.activeTemplateId === templateId) {
-        try { localStorage.removeItem('skill-canvas-active-template') } catch (err) { console.warn('[FlowStore] 移除 active-template 失败:', err) }
+        try { localStorage.removeItem('evo-forge-active-template') } catch (err) { console.warn('[FlowStore] 移除 active-template 失败:', err) }
         return { userTemplates: updated, activeTemplateId: null }
       }
       return { userTemplates: updated }
@@ -2066,7 +2698,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
           for (const ipId of Object.keys(states)) {
             get().updateInterceptionPointState(ipId, { status: 'idle' })
           }
-          console.log('[FlowStore] 动画演示结束')
+
         }, 3000)
         return
       }
@@ -2104,14 +2736,123 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
       // 设置前置边的电子流动画
       get().setPrecedingEdgesFlowing(nodeId, true)
 
-      console.log(`[FlowStore] 动画演示: ${nodeId} running...`)
 
       currentIndex++
       setTimeout(runNext, 1500)
     }
 
-    console.log('[FlowStore] 开始动画演示... 顺序:', executionOrder.join(' → '))
+
     runNext()
+  },
+
+  // ===== 消息反馈 =====
+
+  messageFeedbacks: {},
+
+  setMessageFeedback: (messageId, feedback) => {
+    set((state) => {
+      const currentFeedback = state.messageFeedbacks[messageId]
+      // 若再次点击已选中的反馈，取消反馈
+      const newFeedback = currentFeedback === feedback ? null : feedback
+      return {
+        messageFeedbacks: {
+          ...state.messageFeedbacks,
+          [messageId]: newFeedback,
+        },
+      }
+    })
+  },
+
+  // ===== 话题分离状态 =====
+
+  isTopicSplitting: false,
+
+  setTopicSplitting: (splitting) => {
+    set({ isTopicSplitting: splitting })
+  },
+
+  // ===== 撤销 =====
+
+  undoToRound: (targetRound) => {
+    const state = get()
+    const messages = state.messages
+
+    // 找到 roundIndex === targetRound 的用户消息，提取其 content（用于回填）
+    let undoContent: string | null = null
+    for (const msg of messages) {
+      if (msg.role === 'user' && msg.roundIndex === targetRound) {
+        undoContent = msg.content
+        break
+      }
+    }
+
+    // 计算每条消息的 roundIndex（如果尚未计算）
+    const messagesWithRounds = computeRoundIndices(messages)
+
+    // 过滤消息：保留 roundIndex < targetRound 的消息
+    // 压缩摘要的 roundIndex 表示其覆盖的最早轮次，
+    // 若该轮次 >= targetRound，则压缩摘要应被移除
+    const remainingMessages = messagesWithRounds.filter((msg) => {
+      if (msg.roundIndex === undefined) return true
+      return msg.roundIndex < targetRound
+    })
+
+    // 收集被移除的消息 ID 列表
+    const removedMessageIds = messagesWithRounds
+      .filter((msg) => !remainingMessages.includes(msg))
+      .map((msg) => msg.id)
+
+    // 发送 WebSocket 通知
+    if (removedMessageIds.length > 0) {
+      wsClient.send('chat:undo', {
+        sessionId: state.activeSessionId,
+        targetRound,
+        removedMessageIds,
+      })
+    }
+
+    // 更新 messages，同时清理 messageFeedbacks 中已移除消息 ID 的条目
+    const removedIdSet = new Set(removedMessageIds)
+    const cleanedFeedbacks: Record<string, FeedbackAction> = {}
+    for (const [id, feedback] of Object.entries(state.messageFeedbacks)) {
+      if (!removedIdSet.has(id)) {
+        cleanedFeedbacks[id] = feedback
+      }
+    }
+    set({ messages: remainingMessages, messageFeedbacks: cleanedFeedbacks })
+
+    return undoContent
+  },
+
+  // ===== D-021: WebSocket 事件状态 =====
+
+  mcpServerStatuses: {},
+
+  updateMcpServerStatus: (serverName, status) => {
+    set((state) => ({
+      mcpServerStatuses: {
+        ...state.mcpServerStatuses,
+        [serverName]: status,
+      },
+    }))
+  },
+
+  mcpToolsStale: false,
+
+  setMcpToolsStale: (stale) => {
+    set({ mcpToolsStale: stale })
+  },
+
+  checkpointProgress: null,
+
+  setCheckpointProgress: (progress) => {
+    set({ checkpointProgress: progress })
+  },
+
+  checkpointError: null,
+
+  setCheckpointError: (error) => {
+    set({ checkpointError: error })
   },
 
   // ===== Skill 参数编辑 =====
@@ -2142,7 +2883,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
       const response = await fetch(`/api/skills/${encodeURIComponent(skillId)}/params`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: JSON.stringify({ params }),
       })
       if (!response.ok) {
         console.warn(`[FlowStore] 更新 Skill 参数失败: ${response.status}`)
@@ -2170,6 +2911,122 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
   // ===== Skill 内容覆盖 =====
 
   skillContentOverrides: {},
+
+  // 画布撤销/重做历史栈
+  canvasHistory: { past: [], future: [] },
+
+  pushCanvasHistory: () => {
+    const state = get()
+    const snapshot = {
+      // 清除 selected — 快照不应保留瞬态 UI 状态，防止撤销/重做时 selected 残留
+      nodes: (JSON.parse(JSON.stringify(state.nodes)) as Node[]).map((n) => ({ ...n, selected: false })),
+      edges: JSON.parse(JSON.stringify(state.edges)) as Edge[],
+    }
+    const newPast = [...state.canvasHistory.past, snapshot]
+    // 限制 past 最大长度为 50
+    if (newPast.length > 50) {
+      newPast.shift()
+    }
+    set({
+      canvasHistory: {
+        past: newPast,
+        future: [],
+      },
+    })
+  },
+
+  pushCanvasSnapshot: (snapshot) => {
+    const state = get()
+    // 深拷贝快照，避免引用问题；清除 selected 防止撤销/重做时残留
+    const deepSnapshot = {
+      nodes: (JSON.parse(JSON.stringify(snapshot.nodes)) as Node[]).map((n) => ({ ...n, selected: false })),
+      edges: JSON.parse(JSON.stringify(snapshot.edges)) as Edge[],
+    }
+    const newPast = [...state.canvasHistory.past, deepSnapshot]
+    if (newPast.length > 50) {
+      newPast.shift()
+    }
+    set({
+      canvasHistory: {
+        past: newPast,
+        future: [],
+      },
+    })
+  },
+
+  undo: () => {
+    const state = get()
+    if (state.canvasHistory.past.length === 0) return
+
+    // 保存当前状态到 future（深拷贝，清除 selected）
+    const currentSnapshot = {
+      nodes: (JSON.parse(JSON.stringify(state.nodes)) as Node[]).map((n) => ({ ...n, selected: false })),
+      edges: JSON.parse(JSON.stringify(state.edges)) as Edge[],
+    }
+
+    // 从 past 弹出最近状态
+    const newPast = [...state.canvasHistory.past]
+    const previousState = newPast.pop()!
+
+    set({
+      // 恢复时清除 selected — 防止撤销后节点残留选中状态
+      nodes: (JSON.parse(JSON.stringify(previousState.nodes)) as Node[]).map((n) => ({ ...n, selected: false })),
+      edges: JSON.parse(JSON.stringify(previousState.edges)) as Edge[],
+      pipelineOrder: topologicalSort(previousState.nodes, previousState.edges),
+      canvasHistory: {
+        past: newPast,
+        future: [currentSnapshot, ...state.canvasHistory.future],
+      },
+    })
+  },
+
+  redo: () => {
+    const state = get()
+    if (state.canvasHistory.future.length === 0) return
+
+    // 保存当前状态到 past（深拷贝，清除 selected）
+    const currentSnapshot = {
+      nodes: (JSON.parse(JSON.stringify(state.nodes)) as Node[]).map((n) => ({ ...n, selected: false })),
+      edges: JSON.parse(JSON.stringify(state.edges)) as Edge[],
+    }
+
+    // 从 future 弹出最近状态
+    const newFuture = [...state.canvasHistory.future]
+    const nextState = newFuture.shift()!
+
+    set({
+      // 恢复时清除 selected — 防止重做后节点残留选中状态
+      nodes: (JSON.parse(JSON.stringify(nextState.nodes)) as Node[]).map((n) => ({ ...n, selected: false })),
+      edges: JSON.parse(JSON.stringify(nextState.edges)) as Edge[],
+      pipelineOrder: topologicalSort(nextState.nodes, nextState.edges),
+      canvasHistory: {
+        past: [...state.canvasHistory.past, currentSnapshot],
+        future: newFuture,
+      },
+    })
+  },
+
+  // 画布对齐配置
+  alignmentConfig: (() => {
+    const STORAGE_KEY = 'evo-forge-alignment-config'
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY)
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (isValidAlignmentConfig(parsed)) {
+          return parsed
+        }
+        // 数据结构不合法（被篡改或格式损坏），清理损坏条目防止每次加载都失败
+        localStorage.removeItem(STORAGE_KEY)
+      }
+    } catch {
+      // JSON.parse 失败（数据损坏）或 localStorage.getItem 不可用，
+      // 清理损坏条目防止下次加载重复失败
+      try { localStorage.removeItem(STORAGE_KEY) } catch { /* localStorage 完全不可用，无法清理 */ }
+    }
+    return { ...DEFAULT_ALIGNMENT_CONFIG } satisfies AlignmentConfig
+  })(),
+  alignmentGuides: [],
 
   getSkillContent: (skillId) => get().skillContentOverrides[skillId],
 
@@ -2214,12 +3071,34 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     })
   },
 
+  // ===== 画布对齐配置 =====
+
+  setAlignmentConfig: (config) => {
+    const newConfig = { ...useFlowStore.getState().alignmentConfig, ...config }
+    try {
+      localStorage.setItem('evo-forge-alignment-config', JSON.stringify(newConfig))
+    } catch (e) {
+      console.warn('[useFlowStore] Failed to save alignment config to localStorage:', e)
+    }
+    set({ alignmentConfig: newConfig })
+  },
+  toggleGridSnap: () => {
+    const current = useFlowStore.getState().alignmentConfig.gridSnapEnabled
+    useFlowStore.getState().setAlignmentConfig({ gridSnapEnabled: !current })
+  },
+  toggleSmartGuides: () => {
+    const current = useFlowStore.getState().alignmentConfig.smartGuidesEnabled
+    useFlowStore.getState().setAlignmentConfig({ smartGuidesEnabled: !current })
+  },
+  setAlignmentGuides: (guides) => set({ alignmentGuides: guides }),
+  clearAlignmentGuides: () => set({ alignmentGuides: [] }),
+
   // ===== Skill 内容版本历史 =====
 
   // P2-16 修复：从 localStorage 恢复版本历史
   skillContentHistory: (() => {
     try {
-      const raw = localStorage.getItem('skill-canvas-skill-content-history')
+      const raw = localStorage.getItem('evo-forge-skill-content-history')
       if (raw) return JSON.parse(raw) as Record<string, SkillContentVersion[]>
     } catch (err) {
       console.warn('[FlowStore] 恢复 Skill 内容版本历史失败:', err)
@@ -2257,7 +3136,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     // P2-16 修复：持久化版本历史到 localStorage
     try {
       const allHistory = { ...state.skillContentHistory, [skillId]: newHistory }
-      localStorage.setItem('skill-canvas-skill-content-history', JSON.stringify(allHistory))
+      localStorage.setItem('evo-forge-skill-content-history', JSON.stringify(allHistory))
     } catch (err) {
       // localStorage 不可用或已满时忽略
       if (err instanceof DOMException && err.name === 'QuotaExceededError') {
@@ -2402,9 +3281,49 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
         console.warn(`[FlowStore] API 导出工作流失败: ${response.status}`)
         return
       }
-      const data = await response.json() as WorkflowExport
+      const rawData = await response.json() as Record<string, unknown>
+
+      // D-004 修复：后端返回格式与前端 WorkflowExport 类型不完全匹配，需要字段映射
+      // 后端 WorkflowExport 格式：
+      //   version: string, name: string, description: string,
+      //   interceptionPoints: [{ id, mountedSkills, skillParams?, loopCondition?, maxIterations? }],
+      //   edges: [{ source, target, type }],
+      //   metadata: { exportedAt, template? }
+      // 前端 WorkflowExport 格式：
+      //   version: number, exportedAt: number, name: string,
+      //   nodes: Node[], edges: Edge[], pipelineOrder: string[],
+      //   skillParams?: Record<string, Record<string, unknown>>, agents?: AgentInfo[]
+      const adaptedData: WorkflowExport = {
+        version: typeof rawData.version === 'string' ? 1 : (rawData.version as number),
+        exportedAt: typeof rawData.metadata === 'object' && rawData.metadata !== null
+          ? new Date((rawData.metadata as Record<string, unknown>).exportedAt as string || Date.now()).getTime()
+          : Date.now(),
+        name: (rawData.name as string) || '未命名工作流',
+        // 后端不返回 ReactFlow Node[] 格式，保留空数组
+        // 拦截点信息通过 interceptionPoints 字段传递，前端可从 WorkflowTemplate 中恢复
+        nodes: (rawData.nodes as Node[]) || [],
+        edges: (rawData.edges as Edge[]) || [],
+        pipelineOrder: (rawData.pipelineOrder as string[]) || [],
+        // 将后端 interceptionPoints 中的 skillParams 合并到顶层 skillParams
+        skillParams: (() => {
+          const params: Record<string, Record<string, unknown>> = {}
+          const points = rawData.interceptionPoints as Array<{ skillParams?: Record<string, Record<string, unknown>> }> | undefined
+          if (Array.isArray(points)) {
+            for (const point of points) {
+              if (point.skillParams) {
+                for (const [skillId, skillParamValues] of Object.entries(point.skillParams)) {
+                  params[skillId] = { ...(params[skillId] ?? {}), ...skillParamValues }
+                }
+              }
+            }
+          }
+          return Object.keys(params).length > 0 ? params : undefined
+        })(),
+        agents: (rawData.agents as AgentInfo[]) || undefined,
+      }
+
       // 保存为文件下载
-      const json = JSON.stringify(data, null, 2)
+      const json = JSON.stringify(adaptedData, null, 2)
       const blob = new Blob([json], { type: 'application/json' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -2426,7 +3345,8 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
       const response = await fetch('/api/workflow/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
+        // D-003 修复：后端期望 { workflow: data } 包装格式
+        body: JSON.stringify({ workflow: data }),
       })
       if (!response.ok) {
         console.warn(`[FlowStore] API 导入工作流失败: ${response.status}`)
@@ -2438,8 +3358,25 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
       const newWorkflow: Workflow = {
         id,
         name: data.name || `Imported ${get().workflows.length + 1}`,
-        nodes: result.nodes,
-        edges: result.edges,
+        // 清除 selected 状态 — selected 是瞬态 UI 状态，API 返回数据不应带入
+        // 同时清除运行时状态（isActive/status/isFlowing）— API 返回数据不应包含运行时状态
+        nodes: result.nodes.map((n: Node) => ({
+          ...n,
+          selected: false,
+          data: {
+            ...n.data,
+            isActive: false,
+            status: 'idle',
+          },
+        })),
+        // 清除边的运行时流动状态 — API 返回数据不应包含运行时状态
+        edges: result.edges.map((e: Edge) => ({
+          ...e,
+          data: {
+            ...(e.data as Record<string, unknown> ?? {}),
+            isFlowing: false,
+          },
+        })),
         pipelineOrder: result.pipelineOrder || topologicalSort(result.nodes, result.edges),
         messages: [],
         agentLoop: initialAgentLoop,
@@ -2553,6 +3490,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
   customEdges: [],
 
   addCustomEdge: (source, target, label, type = 'dataFlow', sourceHandleId, targetHandleId) => {
+    get().pushCanvasHistory()
     const id = `custom-${source}-${target}-${Date.now()}`
     const isConditional = type === 'conditional'
     const newEdge: Edge = {
@@ -2580,6 +3518,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
   },
 
   removeCustomEdge: (edgeId) => {
+    get().pushCanvasHistory()
     set((state) => {
       const newEdges = state.edges.filter((e) => e.id !== edgeId)
       const newCustomEdges = state.customEdges.filter((e) => e.id !== edgeId)
@@ -2589,6 +3528,7 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
   },
 
   updateEdgeLabel: (edgeId, label) => {
+    get().pushCanvasHistory()
     set((state) => ({
       edges: state.edges.map((e) =>
         e.id === edgeId ? { ...e, label } : e
@@ -2600,15 +3540,51 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
   },
 }))
 
+// 在 store 创建后注册 beforeunload 处理器，防止防抖期间刷新丢失数据
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', () => {
+    if (nodeChangeSaveTimer) {
+      clearTimeout(nodeChangeSaveTimer)
+      nodeChangeSaveTimer = null
+      useFlowStore.getState().saveWorkflow()
+    }
+  })
+}
+
 // ===== WebSocket 事件监听初始化 =====
 // P2-11 修复：将模块级 WS 监听器注册移到初始化函数中，支持按需清理
 
 /** Agent Loop 运行超时阈值（5 分钟） */
-const RUNNING_TIMEOUT_MS = 5 * 60 * 1000
+// P3-37: 可配置超时时间（默认 5 分钟），可通过 localStorage 覆盖
+const RUNNING_TIMEOUT_CONFIG_KEY = 'evo-forge-running-timeout-ms'
+function getRunningTimeoutMs(): number {
+  try {
+    const stored = localStorage.getItem(RUNNING_TIMEOUT_CONFIG_KEY)
+    if (stored) {
+      const parsed = Number(stored)
+      if (!isNaN(parsed) && parsed >= 30_000) return parsed
+    }
+  } catch { /* ignore */ }
+  return 5 * 60 * 1000
+}
+let RUNNING_TIMEOUT_MS = getRunningTimeoutMs()
 /** 上次收到消息的时间戳 */
 let lastMessageTimestamp = 0
 /** 超时检测定时器 */
 let runningTimeoutTimer: ReturnType<typeof setInterval> | null = null
+/** P3-37: 超时后是否自动重试（默认 false，可通过 localStorage 配置） */
+const AUTO_RETRY_ON_TIMEOUT_KEY = 'evo-forge-auto-retry-on-timeout'
+function shouldAutoRetryOnTimeout(): boolean {
+  try {
+    return localStorage.getItem(AUTO_RETRY_ON_TIMEOUT_KEY) === 'true'
+  } catch { return false }
+}
+
+// P3-46: 心跳检测 — 如果 WebSocket 连接正常但长时间无消息，
+// 定期检查 agentLoop.isRunning 是否与实际状态一致
+let heartbeatTimer: ReturnType<typeof setInterval> | null = null
+const HEARTBEAT_INTERVAL_MS = 60_000 // 每 60 秒检查一次
+const HEARTBEAT_STALE_THRESHOLD_MS = 10 * 60 * 1000 // 10 分钟无消息视为卡死
 
 /** 保存取消监听函数，用于组件卸载时清理 */
 const unsubscribeFns: Array<() => void> = []
@@ -2648,7 +3624,7 @@ unsubscribeFns.push(
   wsClient.on('reconnected', () => {
     const store = useFlowStore.getState()
     if (store.agentLoop.isRunning) {
-      console.log('[FlowStore] WebSocket 重连，强制重置运行状态并清理 flowEngine 监听器')
+      console.info('[FlowStore] WebSocket 重连，强制重置运行状态并清理 flowEngine 监听器')
       store.forceResetAgentLoop()
     }
   }),
@@ -2676,6 +3652,15 @@ unsubscribeFns.push(
       (n) => (n.data as InterceptionPointNodeData).interceptionPointId === d.interceptionPointId
     )
     if (node) {
+      // 重置所有其他 running 节点 — 确保同一时刻只有一个节点显示呼吸灯
+      const runningNodes = store.nodes.filter(
+        (n) => (n.data as Record<string, unknown>).status === 'running' && n.id !== node.id
+      )
+      for (const rn of runningNodes) {
+        store.setNodeStatus(rn.id, 'success')
+        store.setNodeActive(rn.id, false)
+        // 不需要重置前置边 — 当前节点的 setPrecedingEdgesFlowing 会重新设置正确的边
+      }
       store.setNodeStatus(node.id, 'running')
       store.setNodeActive(node.id, true)
       // 设置前置边的电子流动画
@@ -2686,6 +3671,8 @@ unsubscribeFns.push(
       isRunning: true,
       currentNodeId: node ? node.id : d.interceptionPointId,
     })
+    // 入口节点不需要单独激活 — 第一个拦截点的 setPrecedingEdgesFlowing 会自动覆盖 entry→第一个拦截点 的边
+    // 移除 entry 节点激活代码，避免 entry 与第一个拦截点同时显示呼吸灯
   }),
 )
 
@@ -2726,7 +3713,7 @@ unsubscribeFns.push(
       type: 'step-complete',
       duration: d.duration,
       summary: `拦截点 ${d.interceptionPointId} 执行完成${d.duration ? ` (${d.duration}ms)` : ''}`,
-      details: { contextWindowUsage, toolCallCount },
+      details: { ...stats, duration: d.duration },
     })
     // 同步更新节点视觉状态
     const node = store.nodes.find(
@@ -2748,6 +3735,17 @@ unsubscribeFns.push(
     }
     // 更新性能统计数据
     store.computePerformanceStats()
+    // 当输出拦截点完成时，激活出口节点和输出→出口的连线
+    if (d.interceptionPointId === 'output') {
+      const exitNode = store.nodes.find((n) => n.id === 'exit')
+      if (exitNode) {
+        store.setNodeStatus('exit', 'running')
+        store.setNodeActive('exit', true)
+        // 只激活 output→exit 这一条直接入边，不使用 BFS 反向遍历
+        // 因为 output 的前置边已经在 step-complete 中被正确设置为流动状态
+        store.setEdgeFlowing('e-ip-output-exit', true)
+      }
+    }
   }),
 )
 
@@ -2826,6 +3824,111 @@ unsubscribeFns.push(
   }),
 )
 
+// ─── D-021 修复：补全缺失的 WebSocket 事件监听 ───
+
+// chat:feedback_ack → 更新反馈状态为已确认
+unsubscribeFns.push(
+  wsClient.on('chat:feedback_ack', (data) => {
+    const d = data as { messageId: string; feedbackType: 'user-positive' | 'user-negative' | null; acknowledged: boolean }
+    const store = useFlowStore.getState()
+    if (d.acknowledged && d.messageId) {
+      // 后端确认收到反馈，更新本地反馈状态
+      const feedback: FeedbackAction = d.feedbackType === 'user-positive' ? 'positive'
+        : d.feedbackType === 'user-negative' ? 'negative' : null
+      store.setMessageFeedback(d.messageId, feedback)
+      console.info(`[FlowStore] 反馈已确认: ${d.messageId} → ${d.feedbackType}`)
+    }
+  }),
+)
+
+// chat:undo_ack → 更新撤销状态为已确认
+unsubscribeFns.push(
+  wsClient.on('chat:undo_ack', (data) => {
+    const d = data as { sessionId: string; targetRound: number; acknowledged: boolean }
+    if (d.acknowledged) {
+      console.info(`[FlowStore] 撤销已确认: session=${d.sessionId}, round=${d.targetRound}`)
+    }
+  }),
+)
+
+// interactive:confirm_timeout → 关闭确认对话框并提示超时
+unsubscribeFns.push(
+  wsClient.on('interactive:confirm_timeout', (data) => {
+    const d = data as { requestId: string; reason?: string }
+    const store = useFlowStore.getState()
+    // 如果当前待确认请求匹配，清除确认状态
+    if (store.pendingConfirmation?.requestId === d.requestId) {
+      store.setPendingConfirmation(null)
+      console.warn(`[FlowStore] 确认请求已超时: ${d.requestId}${d.reason ? ` (${d.reason})` : ''}`)
+    }
+  }),
+)
+
+// mcp:status → 更新 MCP 服务器状态
+unsubscribeFns.push(
+  wsClient.on('mcp:status', (data) => {
+    const d = data as { serverName: string; status: 'disconnected' | 'connecting' | 'connected' | 'error'; error?: string }
+    const store = useFlowStore.getState()
+    store.updateMcpServerStatus(d.serverName, d.status)
+    if (d.status === 'error' && d.error) {
+      console.warn(`[FlowStore] MCP 服务器 ${d.serverName} 错误: ${d.error}`)
+    }
+  }),
+)
+
+// mcp:tools_updated → 刷新 MCP 工具列表
+unsubscribeFns.push(
+  wsClient.on('mcp:tools_updated', (data) => {
+    const d = data as { serverName: string; toolsCount?: number }
+    const store = useFlowStore.getState()
+    store.setMcpToolsStale(true)
+    console.info(`[FlowStore] MCP 工具列表已更新: ${d.serverName}${d.toolsCount !== undefined ? ` (${d.toolsCount} 工具)` : ''}`)
+  }),
+)
+
+// checkpoint:progress → 更新 Checkpoint 进度
+unsubscribeFns.push(
+  wsClient.on('checkpoint:progress', (data) => {
+    const d = data as { progress: number; message?: string }
+    const store = useFlowStore.getState()
+    store.setCheckpointProgress(Math.min(100, Math.max(0, d.progress)))
+    // 同时更新 postprocess 拦截点的 checkpointStatus
+    store.updateInterceptionPointState('postprocess', {
+      checkpointStatus: 'writing',
+    })
+  }),
+)
+
+// checkpoint:complete → 更新 Checkpoint 完成状态
+unsubscribeFns.push(
+  wsClient.on('checkpoint:complete', (data) => {
+    const d = data as { checkpointId: string; timestamp?: number }
+    const store = useFlowStore.getState()
+    store.setCheckpointProgress(100)
+    store.setCheckpointError(null)
+    // 更新 postprocess 拦截点的 checkpointStatus
+    store.updateInterceptionPointState('postprocess', {
+      checkpointStatus: 'completed',
+    })
+    console.info(`[FlowStore] Checkpoint 完成: ${d.checkpointId}`)
+  }),
+)
+
+// checkpoint:error → 更新 Checkpoint 错误状态
+unsubscribeFns.push(
+  wsClient.on('checkpoint:error', (data) => {
+    const d = data as { error: string; checkpointId?: string }
+    const store = useFlowStore.getState()
+    store.setCheckpointProgress(null)
+    store.setCheckpointError(d.error)
+    // 更新 postprocess 拦截点的 checkpointStatus
+    store.updateInterceptionPointState('postprocess', {
+      checkpointStatus: 'failed',
+    })
+    console.warn(`[FlowStore] Checkpoint 错误: ${d.error}`)
+  }),
+)
+
 // agent-loop:edge-flow → 更新连线数据流摘要
 unsubscribeFns.push(
   wsClient.on('agent-loop:edge-flow', (data) => {
@@ -2869,12 +3972,38 @@ runningTimeoutTimer = setInterval(() => {
   const store = useFlowStore.getState()
   if (store.agentLoop.isRunning && lastMessageTimestamp > 0) {
     const elapsed = Date.now() - lastMessageTimestamp
+    // P3-37: 使用可配置超时时间
+    RUNNING_TIMEOUT_MS = getRunningTimeoutMs()
     if (elapsed > RUNNING_TIMEOUT_MS) {
-      console.warn('[FlowStore] 运行超时（5 分钟无新消息），自动取消')
+      const timeoutMin = Math.round(RUNNING_TIMEOUT_MS / 60_000)
+      console.warn(`[FlowStore] 运行超时（${timeoutMin} 分钟无新消息），自动取消`)
       store.cancelExecution()
+      // P3-37: 超时后自动重试选项
+      if (shouldAutoRetryOnTimeout()) {
+        console.info('[FlowStore] 自动重试已启用，将在 2 秒后重新发送最后一条用户消息')
+        setTimeout(() => {
+          const currentMessages = useFlowStore.getState().messages
+          const lastUserMsg = [...currentMessages].reverse().find(m => m.role === 'user')
+          if (lastUserMsg) {
+            store.sendMessage(lastUserMsg.content)
+          }
+        }, 2000)
+      }
     }
   }
 }, 30_000) // 每 30 秒检查一次
+
+// P3-46: 心跳检测 — 定期检查 agentLoop.isRunning 是否卡死
+heartbeatTimer = setInterval(() => {
+  const store = useFlowStore.getState()
+  if (store.agentLoop.isRunning && lastMessageTimestamp > 0) {
+    const elapsed = Date.now() - lastMessageTimestamp
+    if (elapsed > HEARTBEAT_STALE_THRESHOLD_MS) {
+      console.warn(`[FlowStore] 心跳检测：Agent Loop 已运行 ${Math.round(elapsed / 60_000)} 分钟无消息，可能卡死，自动取消`)
+      store.cancelExecution()
+    }
+  }
+}, HEARTBEAT_INTERVAL_MS)
 }
 
 /**
@@ -2894,6 +4023,12 @@ export function cleanupWsListeners(): void {
   if (runningTimeoutTimer) {
     clearInterval(runningTimeoutTimer)
     runningTimeoutTimer = null
+  }
+
+  // P3-46: 清除心跳检测定时器
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer)
+    heartbeatTimer = null
   }
 
   // P2-11 修复：重置初始化标志

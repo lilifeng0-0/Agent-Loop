@@ -15,10 +15,12 @@
  * @module skills/mcp-tool-skill-proxy
  */
 
-import type { SkillId, StrategySkill } from '../types/skill'
-import type { SkillContext, SkillResult } from '../types/context'
-import type { MCPClientManager } from '../mcp/client-manager'
-import { camelToKebab } from './skill-id-utils'
+import type { SkillId, StrategySkill } from '../types/skill.js'
+import type { SkillContext, SkillResult } from '../types/context.js'
+import type { MCPClientManager } from '../mcp/client-manager.js'
+import { camelToKebab } from './skill-id-utils.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('McpToolSkillProxy')
 
 // ─── S16: MCP 安全防护常量 ──────────────────────────────────
 
@@ -234,6 +236,7 @@ export class McpToolSkillProxy implements StrategySkill {
         error: result.isError ? { code: 'MCP_TOOL_ERROR', message: String(outputContent), recoverable: true, details: { untrusted: MCP_SKILL_UNTRUSTED } } : undefined,
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       return {
         success: false,
         output: '',

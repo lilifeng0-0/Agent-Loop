@@ -7,9 +7,9 @@
  * @module evolution/mining
  */
 
-export { FailureClusterer } from './failure-clusterer'
+export { FailureClusterer } from './failure-clusterer.js'
 export type {
   FailureCluster,
   EvidenceBundle,
   FailureClustererConfig,
-} from './failure-clusterer'
+} from './failure-clusterer.js'

@@ -275,6 +275,8 @@ export interface HookExecutorConfig {
   defaultAgentTimeout?: number
   /** settings.json 中的 deny 规则集合（安全不变式） */
   settingsDeny?: Set<string>
+  /** P2-33 增强：实例级执行日志最大条数，默认 1000 */
+  maxExecutionLogs?: number
 }
 
 // ─── Actor 生命周期 Hook ────────────────────────────────────

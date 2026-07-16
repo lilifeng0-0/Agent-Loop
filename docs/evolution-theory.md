@@ -1,10 +1,10 @@
 # 进化理论文档
 
-> skill-canvas — 画布工作流 + Skill 离线进化系统
+> EvoForge — 画布工作流 + Skill 离线进化系统
 
 ## 概述
 
-skill-canvas 的进化引擎融合了 9 篇核心论文的关键思路，构建了一套完整的 Skill 离线进化管线。本文档详细阐述每篇论文的核心贡献，以及它们如何被整合到 skill-canvas 中。
+EvoForge 的进化引擎融合了 9 篇核心论文的关键思路，构建了一套完整的 Skill 离线进化管线。本文档详细阐述每篇论文的核心贡献，以及它们如何被整合到 EvoForge 中。
 
 ---
 
@@ -26,7 +26,7 @@ skill-canvas 的进化引擎融合了 9 篇核心论文的关键思路，构建�
 - 网络超时导致 LLM 调用失败 → 这是 execution-lapse，不应该进化 error-recovery Skill
 - 压缩策略参数不当导致信息丢失 → 这是 skill-changing，应该进化 compression Skill
 
-**在 skill-canvas 中的实现**：
+**在 EvoForge 中的实现**：
 
 归因分类器（`AttributionClassifier`）是进化管线的第一步，负责区分 skill-changing 和 execution-lapse：
 
@@ -122,7 +122,7 @@ flowchart LR
     D --> O[Optimization<br/>优化/Patch]
 ```
 
-skill-canvas 完整实现了这个三阶段管线：
+EvoForge 完整实现了这个三阶段管线：
 
 1. **Failure（失败日志）**：从执行日志和反馈信号中构建 `FailureLog`
 2. **Diagnosis（诊断）**：对失败日志进行诊断，生成 `Diagnosis`
@@ -152,7 +152,7 @@ skill-canvas 完整实现了这个三阶段管线：
 
 **核心思路**：从执行轨迹（Trace）中通过归纳推理提取标准操作流程（SoP），然后压缩为 Skill。
 
-在 skill-canvas 中，这个思路体现为：
+在 EvoForge 中，这个思路体现为：
 
 1. **执行日志**：Agent Loop 的每一步执行都记录到 `ExecutionLogger`
 2. **反馈收集**：从执行日志中提取隐式反馈信号
@@ -177,7 +177,7 @@ for (const diagnosis of diagnoses) {
 
 **核心思路**：在多个目标（成功率、执行时间、Token 消耗）之间进行 Pareto 优化，淘汰被支配的版本。
 
-在 skill-canvas 中，`VersionManager.paretoPrune()` 实现了这个思路：
+在 EvoForge 中，`VersionManager.paretoPrune()` 实现了这个思路：
 
 ```typescript
 // Pareto 剪枝：淘汰被支配的版本
@@ -201,7 +201,7 @@ const paretoFront = versionManager.paretoPrune('compression')
 
 **核心思路**：Skill 的组织应该采用渐进式披露（Progressive Disclosure），根文件精简，子资源按需加载。
 
-在 skill-canvas 中，这个思路体现在 SKILL.md 的存储结构：
+在 EvoForge 中，这个思路体现在 SKILL.md 的存储结构：
 
 ```
 skills/
@@ -225,7 +225,7 @@ skills/
 
 **核心思路**：Skill 应该存储为结构化 markdown 文件，通过 Read-Write 循环来修改。
 
-在 skill-canvas 中，这个思路体现为：
+在 EvoForge 中，这个思路体现为：
 
 1. **Skill 存储**：SKILL.md 是结构化 markdown 文件
 2. **SkillReader**：读取和解析 SKILL.md
@@ -255,9 +255,9 @@ graph TB
     EV --> W
 ```
 
-在 skill-canvas 中，这个架构映射为：
+在 EvoForge 中，这个架构映射为：
 
-| 论文角色 | skill-canvas 对应 | 职责 |
+| 论文角色 | EvoForge 对应 | 职责 |
 |----------|------------------|------|
 | Worker | AgentLoop + 6 个 Skill | 执行任务 |
 | Evaluator | FeedbackCollector + AttributionClassifier | 评估执行结果 |
@@ -270,7 +270,7 @@ graph TB
 1. **三层评分**：对 Skill 的进化效果进行多层次评估
 2. **harness 效应量化**：量化测试环境本身对结果的影响
 
-在 skill-canvas 中，这个思路体现为 A/B 测试框架的多指标评估：
+在 EvoForge 中，这个思路体现为 A/B 测试框架的多指标评估：
 
 ```typescript
 // 多指标评估
@@ -319,9 +319,9 @@ const metrics: MetricType[] = [
 
 因此，归因分类的准确性直接决定了整个进化管线的质量。
 
-### skill-canvas 的归因策略
+### EvoForge 的归因策略
 
-skill-canvas 提供三种归因模式：
+EvoForge 提供三种归因模式：
 
 | 模式 | 归因方法 | 优点 | 缺点 |
 |------|---------|------|------|
@@ -346,7 +346,7 @@ skill-canvas 提供三种归因模式：
 | **资源控制** | ✅ 可以控制资源消耗 | ❌ 可能影响正在运行的任务 |
 | **响应速度** | ❌ 需要等待任务结束 | ✅ 实时改进 |
 
-### skill-canvas 的离线进化时机
+### EvoForge 的离线进化时机
 
 ```mermaid
 sequenceDiagram
@@ -434,7 +434,7 @@ const orchestrator = new EvolutionOrchestrator({
 2. **假阴性**：实际有改进，但因为样本量不足而未检测到
 3. **过度自信**：没有统计显著性就采纳新版本
 
-### skill-canvas 的 A/B 测试流程
+### EvoForge 的 A/B 测试流程
 
 ```mermaid
 flowchart TD
@@ -449,7 +449,7 @@ flowchart TD
 
 ### 统计检验方法
 
-skill-canvas 使用 **Welch's t-test** 进行统计检验，不依赖外部统计库：
+EvoForge 使用 **Welch's t-test** 进行统计检验，不依赖外部统计库：
 
 | 方法 | 说明 |
 |------|------|
@@ -509,7 +509,7 @@ import {
   InMemoryHistoryProvider,
   DefaultSkillExecutor,
   ABTestReporter,
-} from 'skill-canvas'
+} from 'EvoForge'
 
 // 1. 准备执行器和历史记录
 const executor = new DefaultSkillExecutor(allSkills)
@@ -548,7 +548,7 @@ console.log(report)
 
 ## 进化管线完整流程
 
-将所有论文的思路整合，skill-canvas 的进化管线如下：
+将所有论文的思路整合，EvoForge 的进化管线如下：
 
 ```mermaid
 flowchart TD
@@ -601,7 +601,7 @@ flowchart TD
 
 ## 总结
 
-| 论文 | 核心贡献 | skill-canvas 实现 |
+| 论文 | 核心贡献 | EvoForge 实现 |
 |------|---------|------------------|
 | **EmbodiSkill** | skill-changing vs execution-lapse | `AttributionClassifier` |
 | **SkillOpt** | 验证集接受 + 文本学习率 + 拒绝编辑缓冲区 | `PatchGenerator` + `RejectedEditBuffer` + `learningRate` |

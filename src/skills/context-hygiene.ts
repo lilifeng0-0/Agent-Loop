@@ -17,14 +17,15 @@
  * @module skills/context-hygiene
  */
 
-import { MarkdownStrategySkill } from './markdown-strategy-skill'
-import type { StrategySkill, SkillId } from '../types/skill'
-import type { SkillContext, SkillResult, SkillError } from '../types/context'
-import type { Message, MessageContent, ToolResultContent } from '../types/message'
-import type { PreCompactContext, PostCompactContext } from '../hooks/types'
-import { HookExecutor } from '../hooks/executor'
-import { HookRegistry } from '../hooks/registry'
-import { createLogger } from '../utils/logger'
+import { MarkdownStrategySkill } from './markdown-strategy-skill.js'
+import type { StrategySkill, SkillId } from '../types/skill.js'
+import type { SkillContext, SkillResult, SkillError } from '../types/context.js'
+import type { Message, MessageContent, ToolResultContent } from '../types/message.js'
+import type { PreCompactContext, PostCompactContext } from '../hooks/types.js'
+import type { MemoryReadResult } from '../context/memory-reader.js'
+import { HookExecutor } from '../hooks/executor.js'
+import { HookRegistry } from '../hooks/registry.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('ContextHygiene')
 
@@ -74,6 +75,32 @@ interface PhaseResult {
   errors: string[]
   /** 阶段统计信息 */
   stats?: Record<string, number>
+}
+
+// ─── 预取结果 ─────────────────────────────────────────────
+
+/** 单项预取操作的结果 */
+export interface PrefetchEntryResult {
+  /** 预取类别 */
+  category: 'memory' | 'config' | 'skill-discovery'
+  /** 是否成功 */
+  success: boolean
+  /** 失败时的错误信息 */
+  error?: string
+  /** 预取耗时（毫秒） */
+  duration: number
+}
+
+/** 预取阶段整体结果（存储在实例变量中，供后续阶段消费） */
+export interface PrefetchResults {
+  /** 各项预取操作的结果 */
+  entries: PrefetchEntryResult[]
+  /** 预取的记忆数据（供后续阶段消费） */
+  memoryData?: MemoryReadResult
+  /** 预取的压缩配置（供后续阶段消费） */
+  compressionConfig?: Record<string, unknown>
+  /** 预取的技能缓存列表（供后续阶段消费） */
+  cachedSkills?: string[]
 }
 
 // ─── 可压缩工具集合 ────────────────────────────────────────
@@ -191,6 +218,9 @@ export class ContextHygieneSkill implements StrategySkill {
   /** 暂存的错误列表（延迟暴露） */
   private withheldErrors: string[] = []
 
+  /** 预取结果（由 prefetch 阶段填充，供后续阶段消费） */
+  private prefetchResults: PrefetchResults = { entries: [] }
+
   /** Hook 执行器（C15: Pre/Post Compact Hooks） */
   private hookExecutor: HookExecutor | null = null
 
@@ -227,6 +257,30 @@ export class ContextHygieneSkill implements StrategySkill {
   }
 
   /**
+   * 按需执行：只在上下文接近或超过阈值时才执行
+   *
+   * 当 token 使用量较低且非定期检查轮次时，跳过执行以减少开销。
+   * 保守策略：宁可多执行一次，也不要漏掉需要压缩的场景。
+   */
+  shouldExecute(context: SkillContext): boolean {
+    const usage = context.tokenUsage
+    if (!usage) return true // 无 token 信息时默认执行
+
+    const maxTokens = context.modelConfig.maxTokens
+    if (maxTokens <= 0) return true // 无模型配置时默认执行
+
+    const usagePercent = (usage.totalTokens / maxTokens) * 100
+
+    // 使用量低于 50% 时不需要执行上下文卫生
+    // 但每 10 轮迭代强制执行一次，确保上下文质量
+    if (usagePercent < 50 && context.turnIndex % 10 !== 0) {
+      return false
+    }
+
+    return true
+  }
+
+  /**
    * 核心执行入口
    *
    * 按顺序执行 8 个阶段，每个阶段都是可选的（根据预算状态决定）。
@@ -253,7 +307,7 @@ export class ContextHygieneSkill implements StrategySkill {
       let compacted = false
 
       // ── 阶段 1: 预取（prefetch）────────────────────────
-      const prefetchResult = this.executePrefetch(context, currentMessages, budget)
+      const prefetchResult = await this.executePrefetch(context, currentMessages, budget)
       currentMessages = prefetchResult.messages
       if (prefetchResult.applied) {
         compactedSections.push(prefetchResult.phase)
@@ -345,14 +399,19 @@ export class ContextHygieneSkill implements StrategySkill {
         success: true,
         output,
         duration: Date.now() - startTime,
+        // 当没有执行实际压缩且没有恢复错误时，标记为无意义
+        meaningful: compacted || recoveredErrors.length > 0,
       }
     } catch (err) {
-      const error = err as Error
+      logger.warn('操作失败，返回降级结果', { error: err instanceof Error ? err.message : String(err) })
+      // P1-B 同类修复：安全处理非 Error 类型异常
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      const errorStack = err instanceof Error ? err.stack : undefined
       const skillError: SkillError = {
         code: 'CONTEXT_HYGIENE_EXECUTION_ERROR',
-        message: error.message,
+        message: errorMessage,
         recoverable: true,
-        details: { stack: error.stack },
+        details: { stack: errorStack },
       }
 
       return {
@@ -391,42 +450,357 @@ export class ContextHygieneSkill implements StrategySkill {
   // ─── 阶段 1: 预取 ────────────────────────────────────────
 
   /**
-   * 预取阶段
+   * 预取阶段（异步）
    *
-   * 预判上下文需求，标记可预取的资源。
-   * 此阶段不修改消息，仅记录预取意图。
+   * 预判上下文需求，启动异步 I/O 预加载操作：
+   * - 内存预取：通过 MemoryReader 预加载 MEMORY.md 文件
+   * - 微压缩配置预取：从 context.params 预加载压缩阈值配置
+   * - 技能发现预取：通过 SkillDiscovery 预加载可用技能缓存列表
+   *
+   * 使用 Promise.allSettled 并行启动所有预取，预取失败不阻塞管道。
+   * 预取结果存储在 this.prefetchResults 中，供后续阶段消费。
    */
-  private executePrefetch(
-    _context: SkillContext,
+  private async executePrefetch(
+    context: SkillContext,
     messages: Message[],
-    _budget: ContextBudget,
-  ): PhaseResult {
-    // 预取是纯 I/O 优化，不修改消息内容
-    // 在实际实现中，这里会启动异步预取（内存、微压缩配置、技能发现）
+    budget: ContextBudget,
+  ): Promise<PhaseResult> {
+    // 分类预取候选项
+    const candidates = this.categorizePrefetchCandidates(messages, context)
+
+    // 重置预取结果
+    this.prefetchResults = { entries: [] }
+
+    // 当存在候选项时，启动异步预取 I/O
+    const hasCandidates = candidates.memoryToolCount > 0
+      || candidates.configToolCount > 0
+      || candidates.skillDiscoveryCount > 0
+
+    if (!hasCandidates) {
+      logger.info('prefetch: no candidates found, skipping I/O')
+      return {
+        phase: 'prefetch',
+        messages,
+        applied: false,
+        errors: [],
+        stats: {
+          prefetchCandidates: 0,
+          prefetchSuccessCount: 0,
+          prefetchFailureCount: 0,
+        },
+      }
+    }
+
+    // ── 构建预取任务列表 ──────────────────────────────────
+    const prefetchTasks: Array<Promise<PrefetchEntryResult>> = []
+
+    // 1. 内存预取：如果 context.params 中提供了 memoryReader，预加载记忆文件
+    if (candidates.memoryToolCount > 0) {
+      const memoryReader = context.params.memoryReader as
+        | { read(cwd: string): Promise<MemoryReadResult> }
+        | undefined
+      if (memoryReader && typeof memoryReader.read === 'function') {
+        prefetchTasks.push(
+          this.prefetchMemory(memoryReader, context.workingDirectory),
+        )
+      } else {
+        // 无 memoryReader 服务，记录跳过
+        this.prefetchResults.entries.push({
+          category: 'memory',
+          success: false,
+          error: 'memoryReader not available in context.params',
+          duration: 0,
+        })
+      }
+    }
+
+    // 2. 压缩配置预取：从 context.params 预加载压缩阈值配置
+    if (candidates.configToolCount > 0) {
+      prefetchTasks.push(
+        this.prefetchCompressionConfig(context.params),
+      )
+    }
+
+    // 3. 技能发现预取：如果 context.params 中提供了 skillDiscovery，预加载技能缓存
+    if (candidates.skillDiscoveryCount > 0) {
+      const skillDiscovery = context.params.skillDiscovery as
+        | { getCachedSkills(): Promise<string[]> }
+        | undefined
+      if (skillDiscovery && typeof skillDiscovery.getCachedSkills === 'function') {
+        prefetchTasks.push(
+          this.prefetchSkillDiscovery(skillDiscovery),
+        )
+      } else {
+        // 无 skillDiscovery 服务，记录跳过
+        this.prefetchResults.entries.push({
+          category: 'skill-discovery',
+          success: false,
+          error: 'skillDiscovery not available in context.params',
+          duration: 0,
+        })
+      }
+    }
+
+    // ── 并行执行所有预取 ──────────────────────────────────
+    const settledResults = await Promise.allSettled(prefetchTasks)
+
+    // 收集预取结果
+    let prefetchSuccessCount = 0
+    let prefetchFailureCount = 0
+
+    for (const result of settledResults) {
+      if (result.status === 'fulfilled') {
+        this.prefetchResults.entries.push(result.value)
+        if (result.value.success) {
+          prefetchSuccessCount++
+        } else {
+          prefetchFailureCount++
+        }
+      } else {
+        // Promise rejected — 不应发生（内部已 catch），但做防御性处理
+        prefetchFailureCount++
+        this.prefetchResults.entries.push({
+          category: 'memory',
+          success: false,
+          error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+          duration: 0,
+        })
+      }
+    }
+
+    // 统计跳过的预取（无可用服务）
+    const skippedCount = this.prefetchResults.entries.filter(
+      e => !e.success && e.duration === 0,
+    ).length
+
+    logger.info(
+      `prefetch: ${prefetchSuccessCount} succeeded, `
+      + `${prefetchFailureCount} failed, `
+      + `${skippedCount} skipped `
+      + `(${candidates.memoryToolCount} memory, `
+      + `${candidates.configToolCount} config, `
+      + `${candidates.skillDiscoveryCount} skill-discovery candidates, `
+      + `budget: ${Math.round(budget.usagePercent)}%)`,
+    )
+
+    const applied = prefetchSuccessCount > 0
+
     return {
       phase: 'prefetch',
       messages,
-      applied: false,
+      applied,
       errors: [],
       stats: {
-        prefetchCandidates: this.countPrefetchCandidates(messages),
+        prefetchCandidates: candidates.totalCount,
+        memoryPrefetchCandidates: candidates.memoryToolCount,
+        configPrefetchCandidates: candidates.configToolCount,
+        skillDiscoveryCandidates: candidates.skillDiscoveryCount,
+        availableTools: context.tools.length,
+        budgetUsagePercent: Math.round(budget.usagePercent),
+        prefetchSuccessCount,
+        prefetchFailureCount,
+        prefetchSkippedCount: skippedCount,
       },
     }
   }
 
   /**
-   * 统计可预取的候选项数量
+   * 预取记忆文件
+   *
+   * 通过 MemoryReader 预加载 MEMORY.md 文件，结果存储在 prefetchResults 中。
+   * 预取失败不阻塞管道，静默处理错误。
    */
-  private countPrefetchCandidates(messages: Message[]): number {
-    let count = 0
+  private async prefetchMemory(
+    memoryReader: { read(cwd: string): Promise<MemoryReadResult> },
+    workingDirectory: string,
+  ): Promise<PrefetchEntryResult> {
+    const startTime = Date.now()
+    try {
+      const memoryData = await memoryReader.read(workingDirectory)
+      this.prefetchResults.memoryData = memoryData
+      const duration = Date.now() - startTime
+      logger.debug(
+        `prefetch memory: loaded ${memoryData.memories.length} memory files in ${duration}ms`,
+      )
+      return {
+        category: 'memory',
+        success: true,
+        duration,
+      }
+    } catch (error) {
+      const duration = Date.now() - startTime
+      const message = error instanceof Error ? error.message : String(error)
+      logger.warn(`prefetch memory: failed — ${message}`)
+      return {
+        category: 'memory',
+        success: false,
+        error: message,
+        duration,
+      }
+    }
+  }
+
+  /**
+   * 预取压缩配置
+   *
+   * 从 context.params 中预加载压缩阈值配置，结果存储在 prefetchResults 中。
+   * 预取失败不阻塞管道，静默处理错误。
+   */
+  private async prefetchCompressionConfig(
+    params: Record<string, unknown>,
+  ): Promise<PrefetchEntryResult> {
+    const startTime = Date.now()
+    try {
+      // 从 params 中提取压缩相关配置
+      const configKeys = [
+        'compactionThreshold',
+        'emergencyThreshold',
+        'budgetThreshold',
+        'autoCompactThreshold',
+        'microKeepRecent',
+        'gapThresholdMinutes',
+        'maxMcpDescriptionLength',
+        'postCompactMaxFilesToRestore',
+        'postCompactMaxTokensPerFile',
+        'postCompactTokenBudget',
+      ]
+
+      const compressionConfig: Record<string, unknown> = {}
+      for (const key of configKeys) {
+        if (key in params) {
+          compressionConfig[key] = params[key]
+        }
+      }
+
+      // 即使没有找到任何配置键，也视为成功（只是无额外配置可预取）
+      this.prefetchResults.compressionConfig = compressionConfig
+      const duration = Date.now() - startTime
+
+      const foundKeys = Object.keys(compressionConfig).length
+      logger.debug(
+        `prefetch config: found ${foundKeys} compression config keys in ${duration}ms`,
+      )
+
+      return {
+        category: 'config',
+        success: true,
+        duration,
+      }
+    } catch (error) {
+      const duration = Date.now() - startTime
+      const message = error instanceof Error ? error.message : String(error)
+      logger.warn(`prefetch config: failed — ${message}`)
+      return {
+        category: 'config',
+        success: false,
+        error: message,
+        duration,
+      }
+    }
+  }
+
+  /**
+   * 预取技能发现缓存
+   *
+   * 通过 SkillDiscovery 预加载可用技能缓存列表，结果存储在 prefetchResults 中。
+   * 预取失败不阻塞管道，静默处理错误。
+   */
+  private async prefetchSkillDiscovery(
+    skillDiscovery: { getCachedSkills(): Promise<string[]> },
+  ): Promise<PrefetchEntryResult> {
+    const startTime = Date.now()
+    try {
+      const cachedSkills = await skillDiscovery.getCachedSkills()
+      this.prefetchResults.cachedSkills = cachedSkills
+      const duration = Date.now() - startTime
+      logger.debug(
+        `prefetch skill-discovery: found ${cachedSkills.length} cached skills in ${duration}ms`,
+      )
+      return {
+        category: 'skill-discovery',
+        success: true,
+        duration,
+      }
+    } catch (error) {
+      const duration = Date.now() - startTime
+      const message = error instanceof Error ? error.message : String(error)
+      logger.warn(`prefetch skill-discovery: failed — ${message}`)
+      return {
+        category: 'skill-discovery',
+        success: false,
+        error: message,
+        duration,
+      }
+    }
+  }
+
+  /**
+   * 分类统计可预取的候选项
+   *
+   * 将 tool_use 按功能分为三类：
+   * - 内存预取：Read/Glob/Grep 等文件读取类工具，可能触发记忆文件加载
+   * - 微压缩配置：Bash/Shell 等工具的执行结果可能需要压缩阈值配置
+   * - 技能发现：WebSearch/WebFetch 等搜索类工具可能需要可用 Skill 列表
+   *
+   * 同时从上下文工具列表中识别技能发现相关的候选项。
+   */
+  private categorizePrefetchCandidates(
+    messages: Message[],
+    context: SkillContext,
+  ): {
+    totalCount: number
+    memoryToolCount: number
+    configToolCount: number
+    skillDiscoveryCount: number
+  } {
+    let memoryToolCount = 0
+    let configToolCount = 0
+    let skillDiscoveryCount = 0
+
+    // 内存预取相关工具：文件读取类操作可能触发记忆加载
+    const MEMORY_TOOLS: ReadonlySet<string> = new Set([
+      'Read', 'FileRead', 'Glob', 'Grep', 'SearchFiles',
+    ])
+    // 微压缩配置相关工具：工具执行结果可能需要压缩阈值配置
+    const CONFIG_TOOLS: ReadonlySet<string> = new Set([
+      'Bash', 'Shell', 'LS', 'ListFiles',
+    ])
+    // 技能发现相关工具：搜索和发现类操作可能需要技能列表
+    const SKILL_DISCOVERY_TOOLS: ReadonlySet<string> = new Set([
+      'WebSearch', 'WebFetch', 'Fetch',
+    ])
+
     for (const msg of messages) {
       for (const block of msg.content) {
         if (block.type === 'tool_use') {
-          count++
+          const toolName = block.name
+          if (MEMORY_TOOLS.has(toolName)) {
+            memoryToolCount++
+          } else if (CONFIG_TOOLS.has(toolName)) {
+            configToolCount++
+          } else if (SKILL_DISCOVERY_TOOLS.has(toolName)) {
+            skillDiscoveryCount++
+          }
         }
       }
     }
-    return count
+
+    // 从上下文工具列表中补充技能发现候选项
+    for (const tool of context.tools) {
+      const nameLower = tool.name.toLowerCase()
+      if (nameLower.includes('skill') || nameLower.includes('mcp')) {
+        skillDiscoveryCount++
+      }
+    }
+
+    const totalCount = memoryToolCount + configToolCount + skillDiscoveryCount
+
+    return {
+      totalCount,
+      memoryToolCount,
+      configToolCount,
+      skillDiscoveryCount,
+    }
   }
 
   // ─── 阶段 2: 预算控制 ────────────────────────────────────
@@ -499,6 +873,42 @@ export class ContextHygieneSkill implements StrategySkill {
     const errors: string[] = []
     const stats: Record<string, number> = {}
 
+    // ── 消费预取结果 ──────────────────────────────────────
+    // 如果 prefetch 阶段预加载了压缩配置，应用覆盖参数
+    if (this.prefetchResults.compressionConfig) {
+      const config = this.prefetchResults.compressionConfig
+      const overriddenKeys = this.applyPrefetchedConfig(config)
+      if (overriddenKeys.length > 0) {
+        appliedPhases.push('prefetch-config-apply')
+        stats.prefetchConfigOverrides = overriddenKeys.length
+        logger.debug(
+          `compact-pipeline: applied ${overriddenKeys.length} prefetched config overrides: ${overriddenKeys.join(', ')}`,
+        )
+      }
+    }
+
+    // 如果 prefetch 阶段预加载了记忆数据，注入压缩边界上下文
+    if (this.prefetchResults.memoryData) {
+      const memoryData = this.prefetchResults.memoryData
+      if (memoryData.memories.length > 0) {
+        stats.prefetchMemoryFiles = memoryData.memories.length
+        logger.debug(
+          `compact-pipeline: prefetch loaded ${memoryData.memories.length} memory files, available for context recovery`,
+        )
+      }
+    }
+
+    // 如果 prefetch 阶段预加载了技能缓存，记录可用性
+    if (this.prefetchResults.cachedSkills) {
+      const cachedSkills = this.prefetchResults.cachedSkills
+      if (cachedSkills.length > 0) {
+        stats.prefetchCachedSkills = cachedSkills.length
+        logger.debug(
+          `compact-pipeline: prefetch found ${cachedSkills.length} cached skills for tool pool refresh`,
+        )
+      }
+    }
+
     // ── C15: PreCompact Hook ──────────────────────────────
     let customInstructions: string | undefined
     const preCompactResult = await this.executePreCompactHook(context, budget)
@@ -526,7 +936,7 @@ export class ContextHygieneSkill implements StrategySkill {
     currentMessages = snipResult.messages
     if (snipResult.applied) {
       appliedPhases.push('snip')
-      stats.snippedMessages = snipResult.stats!.snippedCount
+      stats.snippedMessages = snipResult.stats!.snippedCount ?? 0
     }
 
     // micro-compact: 微压缩
@@ -534,7 +944,7 @@ export class ContextHygieneSkill implements StrategySkill {
     currentMessages = microResult.messages
     if (microResult.applied) {
       appliedPhases.push('micro-compact')
-      stats.microCompacted = microResult.stats!.compactedCount
+      stats.microCompacted = microResult.stats!.compactedCount ?? 0
     }
 
     // auto-compact: 标记需要自动压缩（需要 LLM 调用，由上层执行）
@@ -565,6 +975,9 @@ export class ContextHygieneSkill implements StrategySkill {
             text: `[PostCompact hook 恢复的上下文]\n${postCompactResult.restoredContext}`,
           }],
           timestamp: Date.now(),
+          // P1-9 修复：PostCompact 恢复的上下文（如 CLAUDE.md）标记为不可压缩
+          // 防止在后续压缩中被再次裁剪，导致关键上下文丢失
+          nonCompressible: true,
         }
         currentMessages = [...currentMessages, restoreMessage]
       }
@@ -592,7 +1005,7 @@ export class ContextHygieneSkill implements StrategySkill {
   private async executePreCompactHook(
     context: SkillContext,
     budget: ContextBudget,
-  ): Promise<import('../hooks/types').PreCompactHookResult | null> {
+  ): Promise<import('../hooks/types.js').PreCompactHookResult | null> {
     if (!this.hookExecutor) return null
 
     try {
@@ -630,7 +1043,7 @@ export class ContextHygieneSkill implements StrategySkill {
     budget: ContextBudget,
     compressedMessages: Message[],
     customInstructions?: string,
-  ): Promise<import('../hooks/types').PostCompactHookResult | null> {
+  ): Promise<import('../hooks/types.js').PostCompactHookResult | null> {
     if (!this.hookExecutor) return null
 
     try {
@@ -709,9 +1122,13 @@ export class ContextHygieneSkill implements StrategySkill {
       ? Math.max(Math.floor(this.params.snipKeepTail / 2), minTail)
       : Math.max(this.params.snipKeepTail, minTail)
 
-    // 分离 system 消息和对话消息
-    const systemMessages = messages.filter(m => m.role === 'system')
-    const conversationMessages = messages.filter(m => m.role !== 'system')
+    // P1-9 修复：分离不可压缩消息，它们始终保留
+    const nonCompressibleMessages = messages.filter(m => m.nonCompressible === true)
+    const compressibleMessages = messages.filter(m => m.nonCompressible !== true)
+
+    // 分离 system 消息和对话消息（在可压缩消息中）
+    const systemMessages = compressibleMessages.filter(m => m.role === 'system')
+    const conversationMessages = compressibleMessages.filter(m => m.role !== 'system')
 
     // 如果消息总数不超过保留范围，不需要裁剪
     const keepTotal = keepHead + keepTail
@@ -739,7 +1156,8 @@ export class ContextHygieneSkill implements StrategySkill {
       timestamp: Date.now(),
     }
 
-    const result = [...systemMessages, ...headMessages, snipMarker, ...tailMessages]
+    // P1-9 修复：不可压缩消息始终在最前面
+    const result = [...nonCompressibleMessages, ...systemMessages, ...headMessages, snipMarker, ...tailMessages]
     return {
       phase: 'snip',
       messages: result,
@@ -785,13 +1203,15 @@ export class ContextHygieneSkill implements StrategySkill {
     }> = []
 
     // 第一遍：收集所有 tool_result，标记是否可压缩
+    // P1-9 修复：不可压缩消息中的 tool_result 也不可压缩
     messages.forEach((msg, msgIdx) => {
       msg.content.forEach((block, blockIdx) => {
         if (block.type === 'tool_result') {
           const toolResult = block as ToolResultContent
           // 查找对应的 tool_use 以获取工具名称
           const toolName = this.findToolNameForResult(messages, toolResult.toolUseId)
-          const isCompactable = this.isToolResultCompactable(toolName)
+          // P1-9 修复：不可压缩消息中的 tool_result 也不可压缩
+          const isCompactable = msg.nonCompressible !== true && this.isToolResultCompactable(toolName)
 
           toolResultPositions.push({
             msgIdx,
@@ -1116,6 +1536,9 @@ export class ContextHygieneSkill implements StrategySkill {
           text: `[压缩后附件恢复]\n${attachmentInfo.join('\n')}`,
         }],
         timestamp: Date.now(),
+        // P1-9 修复：压缩后恢复的附件信息（可用工具列表等）标记为不可压缩
+        // 防止在后续压缩中被再次裁剪，导致工具引用失效
+        nonCompressible: true,
       }
       messages = [...messages, attachmentMessage]
     }
@@ -1180,6 +1603,29 @@ export class ContextHygieneSkill implements StrategySkill {
   }
 
   /**
+   * 应用预取的压缩配置覆盖
+   *
+   * 将 prefetch 阶段预加载的压缩配置应用到运行时参数中。
+   * 仅覆盖 DEFAULTS 中定义的数值型参数，忽略无效值。
+   *
+   * @param config - 预取的压缩配置
+   * @returns 被覆盖的参数键名列表
+   */
+  private applyPrefetchedConfig(config: Record<string, unknown>): string[] {
+    const overriddenKeys: string[] = []
+    const defaultKeys = Object.keys(DEFAULTS) as Array<keyof typeof DEFAULTS>
+
+    for (const key of defaultKeys) {
+      if (key in config && typeof config[key] === 'number') {
+        (this.params as Record<string, unknown>)[key] = config[key]
+        overriddenKeys.push(key)
+      }
+    }
+
+    return overriddenKeys
+  }
+
+  /**
    * 估算压缩后的 token 数
    *
    * 基于消息内容长度的变化比例来估算 token 变化。
@@ -1241,5 +1687,12 @@ export class ContextHygieneSkill implements StrategySkill {
    */
   getParams(): Readonly<typeof DEFAULTS> {
     return { ...this.params }
+  }
+
+  /**
+   * 获取预取结果（用于调试和测试，以及后续阶段消费）
+   */
+  getPrefetchResults(): Readonly<PrefetchResults> {
+    return this.prefetchResults
   }
 }

@@ -1,6 +1,10 @@
 /**
  * 验证脚本 — 用 agnes-1.5-flash API 验证 AgentLoop 新管道
  *
+ * CLI output: intentionally using console.log for user-facing pipeline
+ * verification output. This file is a standalone CLI tool, not a library
+ * module — console.log is the correct output mechanism here.
+ *
  * 验证步骤：
  * 1. 测试 API 连通性（直接 fetch）
  * 2. 创建 LLM 客户端（OpenAIClient）
@@ -11,10 +15,12 @@
  * @module verify-pipeline
  */
 
-import { OpenAIClient } from './engine/llm/openai-client'
-import { AgentLoop } from './engine/agent-loop'
-import type { Message } from './types/message'
-import { getConfig } from './config/loader'
+import { OpenAIClient } from './engine/llm/openai-client.js'
+import { AgentLoop } from './engine/agent-loop.js'
+import type { Message } from './types/message.js'
+import { getConfig } from './config/loader.js'
+import { createLogger } from './utils/logger.js'
+const logger = createLogger('VerifyPipeline')
 
 // ─── 配置 ───────────────────────────────────────────────────
 
@@ -83,6 +89,7 @@ async function testAPIConnectivity(): Promise<boolean> {
     })
     return true
   } catch (error) {
+    logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
     recordResult('API 连通性', 'fail', `连接失败: ${error instanceof Error ? error.message : String(error)}`)
     return false
   }
@@ -129,6 +136,7 @@ async function testLLMClient(): Promise<OpenAIClient | null> {
 
     return client
   } catch (error) {
+    logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
     recordResult('LLM 客户端', 'fail', `创建或调用失败: ${error instanceof Error ? error.message : String(error)}`)
     return null
   }
@@ -161,6 +169,7 @@ async function testAgentLoopNewPipeline(llmClient: OpenAIClient): Promise<AgentL
     recordResult('AgentLoop 创建', 'pass', 'AgentLoop 创建成功（新管道模式）')
     return agentLoop
   } catch (error) {
+    logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
     recordResult('AgentLoop 创建', 'fail', `创建失败: ${error instanceof Error ? error.message : String(error)}`, {
       errorStack: error instanceof Error ? error.stack : undefined,
     })
@@ -225,6 +234,7 @@ async function testAgentLoopRun(agentLoop: AgentLoop): Promise<void> {
     }
 
   } catch (error) {
+    logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
     recordResult('AgentLoop 运行', 'fail', `运行失败: ${error instanceof Error ? error.message : String(error)}`, {
       errorStack: error instanceof Error ? error.stack : undefined,
     })
@@ -275,6 +285,7 @@ async function testLLMStream(llmClient: OpenAIClient): Promise<void> {
       usage: totalUsage,
     })
   } catch (error) {
+    logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
     recordResult('LLM 流式调用', 'fail', `流式调用失败: ${error instanceof Error ? error.message : String(error)}`, {
       errorStack: error instanceof Error ? error.stack : undefined,
     })
@@ -329,6 +340,7 @@ async function testAgentLoopStream(llmClient: OpenAIClient): Promise<void> {
       lastMessageText: lastText.slice(0, 200),
     })
   } catch (error) {
+    logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
     recordResult('AgentLoop 流式模式', 'fail', `流式模式运行失败: ${error instanceof Error ? error.message : String(error)}`, {
       errorStack: error instanceof Error ? error.stack : undefined,
     })
@@ -383,6 +395,7 @@ async function testAgentLoopOldPipeline(llmClient: OpenAIClient): Promise<void> 
       lastMessageText: lastText.slice(0, 200),
     })
   } catch (error) {
+    logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
     recordResult('旧管道运行', 'fail', `运行失败: ${error instanceof Error ? error.message : String(error)}`, {
       errorStack: error instanceof Error ? error.stack : undefined,
     })

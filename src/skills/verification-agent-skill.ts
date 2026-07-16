@@ -26,15 +26,17 @@
 
 import { exec } from 'node:child_process'
 import { promisify } from 'node:util'
-import type { SkillId, StrategySkill } from '../types/skill'
-import type { SkillContext, SkillResult, SkillError } from '../types/context'
-import type { FailureLog } from '../types/diagnosis'
-import type { Diagnosis } from '../types/diagnosis'
-import type { MarkdownStrategySkill, RuleEntry, RulesStrategyOutput } from './markdown-strategy-skill'
+import type { SkillId, StrategySkill } from '../types/skill.js'
+import type { SkillContext, SkillResult, SkillError } from '../types/context.js'
+import type { FailureLog } from '../types/diagnosis.js'
+import type { Diagnosis } from '../types/diagnosis.js'
+import type { MarkdownStrategySkill, RuleEntry, RulesStrategyOutput } from './markdown-strategy-skill.js'
 
 const execAsync = promisify(exec)
 
-import { getConfig } from '../config/loader'
+import { getConfig } from '../config/loader.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('VerificationAgentSkill')
 
 const DEFAULT_COMMAND_TIMEOUT = getConfig().skills.verificationCommandTimeout
 
@@ -367,10 +369,12 @@ export class VerificationAgentSkill implements StrategySkill {
         startTime,
       )
     } catch (err) {
-      const error = err as Error
+      logger.warn('操作失败', { error: err instanceof Error ? err.message : String(err) })
+      // P1-B 同类修复：安全处理非 Error 类型异常
+      const errorMessage = err instanceof Error ? err.message : String(err)
       return this.createErrorResult(
         'VERIFICATION_EXECUTION_ERROR',
-        `验证执行异常：${error.message}`,
+        `验证执行异常：${errorMessage}`,
         startTime,
       )
     }
@@ -1039,6 +1043,7 @@ export class VerificationAgentSkill implements StrategySkill {
         timedOut: false,
       }
     } catch (err: unknown) {
+      logger.warn('操作失败，返回降级结果', { error: err instanceof Error ? err.message : String(err) })
       const execErr = err as Error & { code?: string; killed?: boolean; stdout?: string; stderr?: string }
 
       // 超时

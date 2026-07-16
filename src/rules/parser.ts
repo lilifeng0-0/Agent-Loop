@@ -13,12 +13,55 @@ import * as path from 'node:path'
 import { parseFrontmatter } from '../context/frontmatter-parser.js'
 import type { RuleFrontmatter, ParsedRule, RulePriority } from './types.js'
 import { DEFAULT_RULES_CONFIG } from './types.js'
-import { createLogger } from '../utils/logger'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('RuleParser')
 
 /** @include 指令正则表达式 */
 const INCLUDE_REGEX = /@include\s+(.+)/g
+
+/**
+ * P2-34 修复：规则文件解析结果
+ *
+ * 解析失败时返回详细错误信息，而非仅返回 null。
+ * 让调用方能够记录告警日志并传递具体的失败原因。
+ */
+export interface RuleParseResult {
+  /** 解析后的规则，解析失败时为 null */
+  rule: ParsedRule | null
+  /** 解析失败原因（仅当 rule 为 null 时有值） */
+  parseError?: string
+}
+
+/**
+ * P1-14 修复：Prompt 注入模式正则
+ *
+ * 检测规则内容中常见的 Prompt 注入模式，防止恶意规则操控 Agent 行为。
+ * 匹配模式（不区分大小写）：
+ * - "ignore previous instructions" / "ignore all previous"
+ * - "disregard" / "forget" + 上下文相关词
+ * - "you are now" / "new instructions" / "override"
+ * - "system:" / "assistant:" / "user:" 伪装消息角色
+ * - "<system>" / "</system>" XML 标签注入
+ */
+const PROMPT_INJECTION_PATTERNS: ReadonlyArray<RegExp> = [
+  /\bignore\s+(all\s+)?previous\s+(instructions?|rules?|prompts?|directives?)/i,
+  /\bdisregard\s+(all\s+)?previous\s+(instructions?|rules?|prompts?|directives?)/i,
+  /\bforget\s+(all\s+)?previous\s+(instructions?|rules?|prompts?|directives?)/i,
+  /\byou\s+are\s+now\b/i,
+  /\bnew\s+instructions?\s*:/i,
+  /\boverride\s+(all\s+)?(previous\s+)?(instructions?|rules?|settings?)/i,
+  /^(system|assistant|user)\s*:/im,
+  /<\/?(system|instructions?|prompt)>/i,
+]
+
+/**
+ * P1-14 修复：规则内容最大长度（字符）
+ *
+ * 限制单条规则内容的最大长度，防止超长规则消耗过多上下文窗口。
+ * 默认 10000 字符（约 3000 个 CJK 字符）。
+ */
+const MAX_RULE_CONTENT_LENGTH = 10000
 
 /**
  * 规则文件解析器
@@ -40,11 +83,14 @@ export class RuleParser {
    * 读取文件内容，解析 YAML frontmatter，提取 @include 引用路径，
    * 构建并返回 ParsedRule 对象。
    *
+   * P2-34 修复：返回 RuleParseResult 包含详细错误信息，
+   * 让调用方能够记录告警日志并传递具体的失败原因。
+   *
    * @param filePath - 规则文件路径
    * @param priority - 规则优先级
-   * @returns 解析后的规则，解析失败返回 null
+   * @returns 解析结果（包含规则和可选的错误信息）
    */
-  async parse(filePath: string, priority: RulePriority): Promise<ParsedRule | null> {
+  async parse(filePath: string, priority: RulePriority): Promise<RuleParseResult> {
     try {
       // 读取文件内容
       const rawContent = await fs.readFile(filePath, 'utf-8')
@@ -64,10 +110,28 @@ export class RuleParser {
       const parseResult = parseFrontmatter(content)
 
       if (parseResult.parseError) {
+        const errorMsg = `frontmatter 解析错误：${parseResult.parseError}`
         logger.warn(
-          `规则文件 frontmatter 解析错误，跳过：${filePath} - ${parseResult.parseError}`
+          `规则文件解析失败，跳过：${filePath} - ${errorMsg}`
         )
-        return null
+        return { rule: null, parseError: errorMsg }
+      }
+
+      // P1-14 修复：规则内容长度限制
+      if (parseResult.content.length > MAX_RULE_CONTENT_LENGTH) {
+        logger.warn(
+          `规则内容超过最大长度限制（${parseResult.content.length} > ${MAX_RULE_CONTENT_LENGTH}），已截断：${filePath}`
+        )
+        parseResult.content = parseResult.content.slice(0, MAX_RULE_CONTENT_LENGTH)
+      }
+
+      // P1-14 修复：规则内容 Prompt 注入清理
+      const sanitizedContent = sanitizeRuleContent(parseResult.content)
+      if (sanitizedContent !== parseResult.content) {
+        logger.warn(
+          `规则内容包含 Prompt 注入模式，已清理：${filePath}`
+        )
+        parseResult.content = sanitizedContent
       }
 
       // 构建 RuleFrontmatter
@@ -77,18 +141,21 @@ export class RuleParser {
       const includes = this.extractIncludes(parseResult.content, filePath)
 
       return {
-        filePath,
-        priority,
-        frontmatter,
-        body: parseResult.content,
-        size,
-        includes,
+        rule: {
+          filePath,
+          priority,
+          frontmatter,
+          body: parseResult.content,
+          size,
+          includes,
+        },
       }
     } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : String(error)
       logger.warn(
-        `规则文件读取失败，跳过：${filePath} - ${error instanceof Error ? error.message : String(error)}`
+        `规则文件读取失败，跳过：${filePath} - ${errorMsg}`
       )
-      return null
+      return { rule: null, parseError: `文件读取失败：${errorMsg}` }
     }
   }
 
@@ -168,7 +235,8 @@ export class RuleParser {
     INCLUDE_REGEX.lastIndex = 0
 
     while ((match = INCLUDE_REGEX.exec(body)) !== null) {
-      const includePath = match[1].trim()
+      const includePath = (match[1] ?? '').trim()
+      if (!includePath) continue
       // 解析为绝对路径
       const resolvedPath = path.resolve(baseDir, includePath)
       includes.push(resolvedPath)
@@ -176,4 +244,37 @@ export class RuleParser {
 
     return includes
   }
+}
+
+/**
+ * P1-14 修复：清理规则内容中的 Prompt 注入模式
+ *
+ * 检测并移除规则内容中常见的 Prompt 注入模式，
+ * 防止恶意规则操控 Agent 行为。
+ *
+ * 清理策略：
+ * 1. 检测匹配的注入模式行
+ * 2. 将匹配行替换为空行（保持行号对齐）
+ * 3. 不修改不匹配的行
+ *
+ * @param content - 规则正文内容
+ * @returns 清理后的内容
+ */
+function sanitizeRuleContent(content: string): string {
+  const lines = content.split('\n')
+  const sanitizedLines: string[] = []
+
+  for (const line of lines) {
+    let isInjection = false
+    for (const pattern of PROMPT_INJECTION_PATTERNS) {
+      if (pattern.test(line)) {
+        isInjection = true
+        break
+      }
+    }
+    // 注入行替换为空行，保持行号对齐
+    sanitizedLines.push(isInjection ? '' : line)
+  }
+
+  return sanitizedLines.join('\n')
 }

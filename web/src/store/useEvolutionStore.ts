@@ -20,6 +20,7 @@ import type {
   VersionHistoryItem,
   SkillListItem,
   EvidenceBundle,
+  EvolutionCheckResult,
 } from '../types/evolution'
 
 // ===== 初始状态常量 =====
@@ -42,6 +43,10 @@ const INITIAL_STATE = {
   evolvedContent: '' as string,
   /** Self-Harness Weakness Mining：证据包（聚类后的失败模式） */
   evidenceBundle: null as EvidenceBundle | null,
+  /** 进化检查结果 */
+  evolutionCheckResult: null as EvolutionCheckResult | null,
+  /** 是否正在检查进化就绪状态 */
+  isCheckingEvolution: false,
 }
 
 // ===== Store 接口 =====
@@ -76,6 +81,10 @@ export interface EvolutionStoreState {
   evolvedContent: string
   /** Self-Harness Weakness Mining：证据包（聚类后的失败模式） */
   evidenceBundle: EvidenceBundle | null
+  /** 进化检查结果 */
+  evolutionCheckResult: EvolutionCheckResult | null
+  /** 是否正在检查进化就绪状态 */
+  isCheckingEvolution: boolean
 
   // Actions
   /** 设置选中的 Skill ID */
@@ -106,6 +115,10 @@ export interface EvolutionStoreState {
   setEvolvedContent: (content: string) => void
   /** 设置证据包（聚类分析结果） */
   setEvidenceBundle: (bundle: EvidenceBundle | null) => void
+  /** 设置进化检查结果 */
+  setEvolutionCheckResult: (result: EvolutionCheckResult | null) => void
+  /** 设置是否正在检查进化就绪状态 */
+  setIsCheckingEvolution: (checking: boolean) => void
   /** 重置进化相关状态到初始值（保留 selectedSkillId 和 skillList） */
   resetEvolution: () => void
 }
@@ -131,6 +144,8 @@ export const useEvolutionStore = create<EvolutionStoreState>()(
       originalContent: INITIAL_STATE.originalContent,
       evolvedContent: INITIAL_STATE.evolvedContent,
       evidenceBundle: INITIAL_STATE.evidenceBundle,
+      evolutionCheckResult: INITIAL_STATE.evolutionCheckResult,
+      isCheckingEvolution: INITIAL_STATE.isCheckingEvolution,
 
       // Actions
       setSelectedSkillId: (id) => set({ selectedSkillId: id }),
@@ -147,6 +162,8 @@ export const useEvolutionStore = create<EvolutionStoreState>()(
       setOriginalContent: (content) => set({ originalContent: content }),
       setEvolvedContent: (content) => set({ evolvedContent: content }),
       setEvidenceBundle: (bundle) => set({ evidenceBundle: bundle }),
+      setEvolutionCheckResult: (result) => set({ evolutionCheckResult: result }),
+      setIsCheckingEvolution: (checking) => set({ isCheckingEvolution: checking }),
 
       /**
        * 重置进化相关状态到初始值。
@@ -168,10 +185,12 @@ export const useEvolutionStore = create<EvolutionStoreState>()(
           originalContent: INITIAL_STATE.originalContent,
           evolvedContent: INITIAL_STATE.evolvedContent,
           evidenceBundle: INITIAL_STATE.evidenceBundle,
+          evolutionCheckResult: INITIAL_STATE.evolutionCheckResult,
+          isCheckingEvolution: INITIAL_STATE.isCheckingEvolution,
         }),
     }),
     {
-      name: 'skill-canvas-evolution-store',
+      name: 'evo-forge-evolution-store',
       // 只持久化部分状态（不持久化 isRunning 等运行时状态）
       partialize: (state) => ({
         selectedSkillId: state.selectedSkillId,
@@ -187,6 +206,7 @@ export const useEvolutionStore = create<EvolutionStoreState>()(
         originalContent: state.originalContent,
         evolvedContent: state.evolvedContent,
         evidenceBundle: state.evidenceBundle,
+        evolutionCheckResult: state.evolutionCheckResult,
       }),
     },
   ),

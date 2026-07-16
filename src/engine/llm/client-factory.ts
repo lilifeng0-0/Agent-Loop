@@ -7,9 +7,9 @@
  * @module engine/llm/client-factory
  */
 
-import type { LLMProvider, LLMClient } from './types'
-import { AnthropicClient } from './anthropic-client'
-import { OpenAIClient } from './openai-client'
+import type { LLMProvider, LLMClient } from './types.js'
+import { AnthropicClient } from './anthropic-client.js'
+import { OpenAIClient } from './openai-client.js'
 
 /**
  * 创建 LLM 客户端

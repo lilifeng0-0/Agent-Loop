@@ -1,8 +1,9 @@
 {
-  "name": "skill-canvas",
+  "name": "evo-forge",
   "version": "0.1.0",
   "description": "画布工作流 + Skill 离线进化系统",
-  "main": "dist/index.js",
+  "type": "module",
+  "main": "electron/main.cjs",
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc",
@@ -10,7 +11,14 @@
     "server": "npx tsx src/server/index.ts",
     "test": "node --import tsx --test tests/*.test.ts",
     "lint": "eslint src/",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "snapshot:sync": "npx tsx src/cli.ts snapshot sync",
+    "snapshot:validate": "npx tsx src/cli.ts snapshot validate",
+    "electron:dev": "cross-env EVO_FORGE_DEV=true electron electron/main.cjs",
+    "electron:build": "npm run build:frontend && electron-builder",
+    "build:frontend": "cd web && npx vite build",
+    "build:backend": "tsc",
+    "build:all": "npm run build:backend && npm run build:frontend"
   },
   "keywords": [
     "skill",
@@ -21,19 +29,21 @@
   ],
   "license": "MIT",
   "devDependencies": {
-    "@tailwindcss/vite": "^4.3.1",
-    "@types/better-sqlite3": "^7.6.13",
-    "@types/cors": "^2.8.19",
-    "@types/express": "^5.0.6",
-    "@types/minimatch": "^5.1.2",
-    "@types/node": "^20.12.0",
-    "@types/ws": "^8.18.1",
-    "@typescript-eslint/eslint-plugin": "^7.0.0",
-    "@typescript-eslint/parser": "^7.0.0",
-    "eslint": "^8.57.0",
-    "tailwindcss": "^4.3.1",
-    "tsx": "^4.22.4",
-    "typescript": "^5.4.0"
+    "@electron/rebuild": "^4.2.0",
+    "@tailwindcss/vite": "4.3.1",
+    "@types/better-sqlite3": "7.6.13",
+    "@types/cors": "2.8.19",
+    "@types/express": "5.0.6",
+    "@types/minimatch": "5.1.2",
+    "@types/node": "20.12.0",
+    "@types/ws": "8.18.1",
+    "@typescript-eslint/eslint-plugin": "7.0.0",
+    "@typescript-eslint/parser": "7.0.0",
+    "cross-env": "^10.1.0",
+    "electron": "^30.5.1",
+    "electron-builder": "^25.1.8",
+    "eslint": "8.57.0",
+    "tailwindcss": "4.3.1"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "0.39.0",
@@ -41,14 +51,62 @@
     "@xyflow/react": "12.11.1",
     "better-sqlite3": "11.9.1",
     "cors": "2.8.6",
-    "dotenv": "^17.4.2",
+    "dotenv": "17.4.2",
     "express": "5.2.1",
     "minimatch": "10.2.5",
     "openai": "4.78.0",
+    "tsx": "4.22.4",
+    "typescript": "^5.4.0",
     "ws": "8.21.0",
     "zustand": "5.0.14"
   },
   "engines": {
     "node": ">=18.0.0"
+  },
+  "build": {
+    "appId": "com.evo-forge.app",
+    "productName": "EvoForge",
+    "directories": {
+      "output": "release"
+    },
+    "asar": false,
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "web/dist/**/*",
+      "config.json",
+      ".env.example",
+      "tsconfig.json",
+      "package.json",
+      "node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "skills",
+        "to": "skills",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": null
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "EvoForge"
+    }
   }
 }

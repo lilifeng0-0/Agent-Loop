@@ -13,10 +13,12 @@
  */
 
 import { lookup } from 'node:dns/promises'
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
 import { truncateOutput } from '../utils/truncate.js'
 import { stripHtmlTags } from '../utils/html-utils.js'
-import { getConfig } from '../config/loader'
+import { getConfig } from '../config/loader.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('WebFetch')
 
 const DEFAULT_TIMEOUT = getConfig().tools.webFetchTimeout
 
@@ -67,7 +69,7 @@ function isPrivateIP(ip: string): boolean {
     // 10.0.0.0/8 — A 类私有
     if (a === 10) return true
     // 172.16.0.0/12 — B 类私有
-    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 172 && b !== undefined && b >= 16 && b <= 31) return true
     // 192.168.0.0/16 — C 类私有
     if (a === 192 && b === 168) return true
     // 169.254.0.0/16 — 链路本地
@@ -75,9 +77,9 @@ function isPrivateIP(ip: string): boolean {
     // 0.0.0.0 — 不可路由
     if (a === 0) return true
     // 224.0.0.0/4 — 组播地址
-    if (a >= 224 && a <= 239) return true
+    if (a !== undefined && a >= 224 && a <= 239) return true
     // 240.0.0.0/4 — 保留地址
-    if (a >= 240) return true
+    if (a !== undefined && a >= 240) return true
   }
 
   return false
@@ -318,6 +320,7 @@ export class WebFetchTool implements ToolExecutor {
       }
     } catch (error: unknown) {
       // 超时错误
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       if (error instanceof DOMException && error.name === 'AbortError') {
         return {
           success: false,

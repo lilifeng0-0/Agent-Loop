@@ -24,16 +24,17 @@
  * @module skills/blast-radius-permission
  */
 
-import { MarkdownStrategySkill } from './markdown-strategy-skill'
-import type { StrategySkill, SkillId } from '../types/skill'
-import type { SkillContext, SkillResult, SkillError } from '../types/context'
-import { SECURITY_PARAM_KEYS } from '../types/context'
-import type { ToolUseContent, ToolDefinition } from '../types/message'
-import type { RulesStrategyOutput, RuleEntry } from './markdown-strategy-skill'
-import { FineGrainedPermission, type PermissionRule, type PermissionDecision } from './fine-grained-permission'
-import { BashClassifier, type ApprovalMode } from './bash-classifier'
-import { PermissionPersistence, type PermissionScope, type PermissionUpdate } from './permission-persistence'
-import { createLogger } from '../utils/logger'
+import { MarkdownStrategySkill } from './markdown-strategy-skill.js'
+import type { StrategySkill, SkillId } from '../types/skill.js'
+import type { SkillContext, SkillResult, SkillError } from '../types/context.js'
+import { SECURITY_PARAM_KEYS } from '../types/context.js'
+import type { ToolUseContent, ToolDefinition } from '../types/message.js'
+import type { RulesStrategyOutput, RuleEntry } from './markdown-strategy-skill.js'
+import { FineGrainedPermission, type PermissionRule, type PermissionDecision } from './fine-grained-permission.js'
+import { BashClassifier, type ApprovalMode } from './bash-classifier.js'
+import { PermissionPersistence, type PermissionScope, type PermissionUpdate } from './permission-persistence.js'
+import { SandboxableCommandJudge } from '../sandbox/sandboxable-judge.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('BlastRadiusPermission')
 
@@ -314,6 +315,12 @@ export class BlastRadiusPermissionSkill implements StrategySkill {
   /** Bash 命令安全分类器 — 支持 static/classifier/manual 三种审批模式 */
   private bashClassifier: BashClassifier
 
+  /** 命令可沙箱化判断器 — 判断命令是否可在 WebContainer 中执行 */
+  private sandboxableJudge: SandboxableCommandJudge | null = null
+
+  /** Hook 运行模式 — sandbox 表示命令在沙箱中执行，可降低权限检查级别 */
+  private hookRunMode: 'sandbox' | 'local' = 'local'
+
   /** 权限决策持久化管理器 — 支持 session/project/user 三级作用域 */
   private permissionPersistence: PermissionPersistence | null = null
 
@@ -433,19 +440,31 @@ export class BlastRadiusPermissionSkill implements StrategySkill {
       // 应用模式行为
       this.applyModeBehavior(assessments)
 
+      // 应用沙箱快速路径策略（sandbox-fast-path）
+      // 必须在 applyModeBehavior 之后执行，确保黑名单检查（DANGEROUS_BASH_PATTERNS）
+      // 已在 assessBlastRadius → refineBashProfile 中完成，不会被绕过
+      this.applySandboxFastPath(assessments, toolCalls)
+
       // 诊断日志：模式应用后
       logger.info(`blast-radius-permission 模式应用后: ${assessments.map(a => `${a.toolName}→${a.recommendation}`).join(', ')}`)
 
-      // 分类结果
-      const allowed = assessments
-        .filter(assessment => assessment.recommendation === 'allow')
-        .map((_assessment, i) => toolCalls[i].id)
-      const confirmRequired = assessments
-        .filter(assessment => assessment.recommendation === 'confirm')
-        .map((_assessment, i) => toolCalls[i].id)
-      const denied = assessments
-        .filter(assessment => assessment.recommendation === 'deny')
-        .map((_assessment, i) => toolCalls[i].id)
+      // 分类结果（assessments 和 toolCalls 索引对齐，逐项分类）
+      const allowed: string[] = []
+      const confirmRequired: string[] = []
+      const denied: string[] = []
+
+      for (let i = 0; i < assessments.length; i++) {
+        const call = toolCalls[i]
+        const assessment = assessments[i]
+        if (!call || !assessment) continue
+        if (assessment.recommendation === 'allow') {
+          allowed.push(call.id)
+        } else if (assessment.recommendation === 'confirm') {
+          confirmRequired.push(call.id)
+        } else if (assessment.recommendation === 'deny') {
+          denied.push(call.id)
+        }
+      }
 
       // 更新拒绝跟踪
       this.updateDenialTracking(denied.length > 0)
@@ -465,12 +484,15 @@ export class BlastRadiusPermissionSkill implements StrategySkill {
         duration: Date.now() - startTime,
       }
     } catch (err) {
-      const error = err as Error
+      logger.warn('操作失败，返回降级结果', { error: err instanceof Error ? err.message : String(err) })
+      // P1-B 同类修复：安全处理非 Error 类型异常
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      const errorStack = err instanceof Error ? err.stack : undefined
       const skillError: SkillError = {
         code: 'BLAST_RADIUS_PERMISSION_ERROR',
-        message: error.message,
+        message: errorMessage,
         recoverable: true,
-        details: { stack: error.stack },
+        details: { stack: errorStack },
       }
 
       return {
@@ -490,16 +512,46 @@ export class BlastRadiusPermissionSkill implements StrategySkill {
    *
    * 综合考虑：
    * 1. 工具类型（内置风险配置）
-   * 2. 工具输入参数（如 Bash 命令内容）
-   * 3. MCP 工具特殊处理
-   * 4. 用户记忆决策
-   * 5. 细粒度权限评估（permission + pattern 二维匹配）
+   * 2. 细粒度权限评估（permission + pattern 二维匹配）— deny 优先于记忆
+   * 3. 工具输入参数（如 Bash 命令内容）
+   * 4. MCP 工具特殊处理
+   * 5. 用户记忆决策（仅在未被 deny 时检查）
    * 6. Bash 分类器路径（static/classifier/manual 三种审批模式）
    */
   private assessBlastRadius(call: ToolUseContent): BlastRadiusAssessment {
     const toolName = call.name
 
+    // P0-3 修复：细粒度权限 deny 检查移到记忆之前
+    // 记忆不能覆盖 deny 决策，防止通过记忆绕过权限限制
+    // 2. 细粒度权限评估（permission + pattern 二维匹配）
+    const targetPath = this.extractTargetPath(call)
+    const command = this.isBashLikeTool(toolName) ? this.extractCommand(call.input) : undefined
+    const fineGrainedDecision = this.fineGrainedPermission.evaluateSync(toolName, targetPath)
+    if (fineGrainedDecision.action === 'deny') {
+      const profile = this.getToolRiskProfile(toolName, call)
+      // P0-3 修复：如果记忆中存在与 deny 决策冲突的 allow 记录，清除它
+      if (this.memory.has(toolName)) {
+        const staleEntry = this.memory.get(toolName)!
+        if (staleEntry.decision === 'allow') {
+          this.memory.delete(toolName)
+          logger.warn(
+            `P0-3 安全告警：清除与细粒度 deny 冲突的记忆条目 — ` +
+            `工具 ${toolName} 被细粒度权限拒绝，但记忆中存在 allow 决策，已清除。`
+          )
+        }
+      }
+      return {
+        toolName,
+        riskLevel: profile.riskLevel,
+        blastRadius: profile.blastRadius,
+        reversibility: profile.reversibility,
+        recommendation: 'deny',
+        reasoning: `细粒度权限拒绝：${fineGrainedDecision.reason ?? `permission="${toolName}"`}`,
+      }
+    }
+
     // 1. 检查用户记忆（来自 persistence 策略）
+    // P0-3 修复：记忆检查移到 deny 检查之后，且记忆中的 deny 不能覆盖 allow
     if (this.rememberDecisions) {
       const memoryEntry = this.memory.get(toolName)
       if (memoryEntry && this.isMemoryValid(memoryEntry)) {
@@ -515,21 +567,6 @@ export class BlastRadiusPermissionSkill implements StrategySkill {
       }
     }
 
-    // 2. 细粒度权限评估（permission + pattern 二维匹配）
-    const targetPath = this.extractTargetPath(call)
-    const command = this.isBashLikeTool(toolName) ? this.extractCommand(call.input) : undefined
-    const fineGrainedDecision = this.fineGrainedPermission.evaluateSync(toolName, targetPath)
-    if (fineGrainedDecision.action === 'deny') {
-      const profile = this.getToolRiskProfile(toolName, call)
-      return {
-        toolName,
-        riskLevel: profile.riskLevel,
-        blastRadius: profile.blastRadius,
-        reversibility: profile.reversibility,
-        recommendation: 'deny',
-        reasoning: `细粒度权限拒绝：${fineGrainedDecision.reason ?? `permission="${toolName}"`}`,
-      }
-    }
     if (fineGrainedDecision.action === 'allow') {
       const profile = this.getToolRiskProfile(toolName, call)
       return {
@@ -697,7 +734,7 @@ export class BlastRadiusPermissionSkill implements StrategySkill {
 
     // 检查只读命令
     const readOnlyCommands = ['ls', 'cat', 'echo', 'pwd', 'which', 'where', 'type', 'env', 'printenv', 'whoami', 'date', 'uname']
-    const firstWord = command.trim().split(/\s+/)[0]
+    const firstWord = command.trim().split(/\s+/)[0] ?? ''
     if (readOnlyCommands.includes(firstWord)) {
       return {
         riskLevel: 'low',
@@ -1053,6 +1090,89 @@ export class BlastRadiusPermissionSkill implements StrategySkill {
     return ['write', 'edit', 'Write', 'Edit', 'write_file', 'edit_file'].includes(toolName)
   }
 
+  // ─── 沙箱快速路径 ────────────────────────────────────────
+
+  /**
+   * 应用沙箱快速路径策略（sandbox-fast-path）
+   *
+   * 当 hookRunMode='sandbox' 且命令可沙箱化时，降低权限检查级别。
+   *
+   * 核心安全约束：
+   * 1. 仅在 hookRunMode='sandbox' 时生效（local 模式下行为不变）
+   * 2. 仅对 Bash 类工具生效（需要提取命令进行判断）
+   * 3. 仅降低 confirm → allow，不得降低 deny（黑名单检查不被绕过）
+   * 4. 不得降低 riskLevel='high' 的评估结果（黑名单命中的命令已是高风险）
+   * 5. 需要注入 SandboxableCommandJudge 实例才能生效
+   *
+   * 黑名单检查安全性说明：
+   * - DANGEROUS_BASH_PATTERNS 检查在 assessBlastRadius → refineBashProfile 中完成
+   * - 命中黑名单的命令会被标记为 riskLevel='high' + recommendation='deny'
+   * - 本方法在 applyModeBehavior 之后执行，不会覆盖已有的 deny 决策
+   * - 即使其他逻辑将 deny 改为 confirm，riskLevel='high' 也会阻止本方法降级
+   *
+   * @param assessments - 评估结果数组
+   * @param toolCalls - 工具调用数组（与 assessments 索引对齐）
+   */
+  private applySandboxFastPath(
+    assessments: BlastRadiusAssessment[],
+    toolCalls: ToolUseContent[],
+  ): void {
+    // 前置条件：hookRunMode 必须为 'sandbox'
+    if (this.hookRunMode !== 'sandbox') {
+      return
+    }
+
+    // 前置条件：必须注入 SandboxableCommandJudge
+    if (!this.sandboxableJudge) {
+      logger.debug('sandbox-fast-path: SandboxableCommandJudge 未注入，跳过沙箱快速路径')
+      return
+    }
+
+    for (let i = 0; i < assessments.length; i++) {
+      const assessment = assessments[i]
+      const call = toolCalls[i]
+      if (!assessment || !call) continue
+
+      // 仅对 Bash 类工具生效
+      if (!this.isBashLikeTool(assessment.toolName)) {
+        continue
+      }
+
+      // 安全约束 1：不得降低 deny 决策（黑名单检查结果不可绕过）
+      if (assessment.recommendation === 'deny') {
+        continue
+      }
+
+      // 安全约束 2：不得降低高风险评估（黑名单命中的命令）
+      if (assessment.riskLevel === 'high') {
+        continue
+      }
+
+      // 仅降低 confirm → allow（allow 保持不变）
+      if (assessment.recommendation !== 'confirm') {
+        continue
+      }
+
+      // 提取命令并判断是否可沙箱化
+      const command = this.extractCommand(call.input)
+      if (!command) {
+        continue
+      }
+
+      if (this.sandboxableJudge.isSandboxable(command)) {
+        const originalRecommendation = assessment.recommendation
+        assessment.recommendation = 'allow'
+        assessment.reasoning =
+          `sandbox-fast-path: hookRunMode=sandbox 且命令可沙箱化执行，` +
+          `${originalRecommendation}→allow — ${assessment.reasoning}`
+        logger.info(
+          `sandbox-fast-path: 命令 "${command.substring(0, 50)}" 可沙箱化，` +
+          `权限级别从 ${originalRecommendation} 降为 allow`
+        )
+      }
+    }
+  }
+
   // ─── 拒绝跟踪 ────────────────────────────────────────────
 
   /**
@@ -1177,6 +1297,18 @@ export class BlastRadiusPermissionSkill implements StrategySkill {
         this.memory.set(entry.toolName, entry)
       }
     }
+
+    // Hook 运行模式（安全敏感，不从 params 读取）
+    // hookRunMode 只能通过 setHookRunMode() 由系统框架设置，
+    // 禁止从 context.params 读取，防止 LLM 注入 hookRunMode='sandbox' 降低权限检查级别。
+    // 如果 params 中包含 hookRunMode，输出警告但不使用
+    if ('hookRunMode' in params) {
+      logger.warn(
+        '安全警告：context.params 中包含 hookRunMode 参数，已被忽略。' +
+        'hookRunMode 只能通过 setHookRunMode() 由系统框架设置。'
+      )
+    }
+    // this.hookRunMode 保持当前值（默认 'local'，或由 setHookRunMode() 设置的值）
 
     // 加载细粒度权限规则（安全敏感，只从 securityParams 读取）
     if (Array.isArray(securityParams.permissionRules)) {
@@ -1373,6 +1505,48 @@ export class BlastRadiusPermissionSkill implements StrategySkill {
     this.bashClassifier.setMode(mode)
   }
 
+  /**
+   * 设置命令可沙箱化判断器
+   *
+   * 注入 SandboxableCommandJudge 实例，用于 sandbox-fast-path 策略
+   * 判断命令是否可在 WebContainer 沙箱环境中执行。
+   *
+   * @param judge - SandboxableCommandJudge 实例
+   */
+  setSandboxableJudge(judge: SandboxableCommandJudge): void {
+    this.sandboxableJudge = judge
+  }
+
+  /**
+   * 获取命令可沙箱化判断器实例
+   *
+   * @returns SandboxableCommandJudge 实例或 null
+   */
+  getSandboxableJudge(): SandboxableCommandJudge | null {
+    return this.sandboxableJudge
+  }
+
+  /**
+   * 设置 Hook 运行模式
+   *
+   * 当 hookRunMode='sandbox' 时，sandbox-fast-path 策略生效：
+   * 可沙箱化的命令将降低权限检查级别（如从 confirm 降为 allow）。
+   *
+   * @param mode - Hook 运行模式：sandbox / local
+   */
+  setHookRunMode(mode: 'sandbox' | 'local'): void {
+    this.hookRunMode = mode
+  }
+
+  /**
+   * 获取当前 Hook 运行模式
+   *
+   * @returns 当前 hookRunMode
+   */
+  getHookRunMode(): 'sandbox' | 'local' {
+    return this.hookRunMode
+  }
+
   // ─── 权限决策持久化 ────────────────────────────────────────
 
   /**
@@ -1460,7 +1634,7 @@ export class BlastRadiusPermissionSkill implements StrategySkill {
    * @param tool - 工具名称
    * @param targetPath - 目标路径（可选）
    */
-  lookupPersistedDecision(tool: string, targetPath?: string): import('./permission-persistence').PersistedPermissionEntry | null {
+  lookupPersistedDecision(tool: string, targetPath?: string): import('./permission-persistence.js').PersistedPermissionEntry | null {
     return this.permissionPersistence?.lookup(tool, targetPath) ?? null
   }
 }

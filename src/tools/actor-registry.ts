@@ -240,7 +240,7 @@ export interface ActorSnapshot {
 }
 
 /** 默认最大并发数 */
-import { getConfig } from '../config/loader'
+import { getConfig } from '../config/loader.js'
 
 const _toolsConfig = getConfig().tools
 

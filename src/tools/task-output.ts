@@ -15,8 +15,10 @@
  * @module tools/task-output
  */
 
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
-import type { ForkAgentManager } from '../fork/agent-manager'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
+import type { ForkAgentManager } from '../fork/agent-manager.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('TaskOutput')
 
 /**
  * 后台任务输出查询工具
@@ -194,6 +196,7 @@ export class TaskOutputTool implements ToolExecutor {
         duration: Date.now() - startTime,
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       return {
         success: false,
         output: `等待后台任务失败：${error instanceof Error ? error.message : String(error)}`,

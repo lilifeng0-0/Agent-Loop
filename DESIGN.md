@@ -1,5 +1,7 @@
-# Tailark Pro — Style Reference
+# EvoForge — UI Style Reference
 > white gallery wall with violet sparks — a curated component museum
+
+<!-- P3-35: 此文件是前端 UI 样式参考，非架构设计文档。项目架构详见 CLAUDE.md -->
 
 **Theme:** light
 

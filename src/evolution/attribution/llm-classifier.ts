@@ -16,14 +16,14 @@ import type {
   AttributionResult,
   AttributionEvidence,
   AttributionClassifier as IAttributionClassifier,
-} from '../../types/attribution'
-import type { FeedbackSignal } from '../../types/feedback'
-import type { ExecutionEvent } from '../../types/context'
-import type { SkillId } from '../../types/skill'
-import type { LLMClient, LLMCallConfig } from '../../engine/llm/types'
-import { AttributionClassifier } from './classifier'
-import { createLogger } from '../../utils/logger'
-import { LLM_DEFAULTS } from '../../config'
+} from '../../types/attribution.js'
+import type { FeedbackSignal } from '../../types/feedback.js'
+import type { ExecutionEvent } from '../../types/context.js'
+import type { SkillId } from '../../types/skill.js'
+import type { LLMClient, LLMCallConfig } from '../../engine/llm/types.js'
+import { AttributionClassifier } from './classifier.js'
+import { createLogger } from '../../utils/logger.js'
+import { LLM_DEFAULTS } from '../../config/index.js'
 
 const logger = createLogger('LLMClassifier')
 

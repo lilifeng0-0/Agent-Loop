@@ -9,9 +9,11 @@
 
 import { readdir, stat, readFile } from 'node:fs/promises'
 import { isAbsolute, resolve, join } from 'node:path'
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
-import { validateFilePath } from './path-validator'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
+import { validateFilePath } from './path-validator.js'
 import { truncateOutput } from '../utils/truncate.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('Grep')
 
 /** 最大返回结果数量 */
 const MAX_RESULTS = 200
@@ -129,6 +131,7 @@ export class GrepTool implements ToolExecutor {
         duration: Date.now() - startTime,
       }
     } catch (error: unknown) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const nodeError = error as NodeJS.ErrnoException
 
       // 路径不存在
@@ -256,8 +259,9 @@ export class GrepTool implements ToolExecutor {
       const lines = content.split('\n')
 
       for (let i = 0; i < lines.length; i++) {
-        if (regex.test(lines[i])) {
-          matches.push(`${filePath.replace(/\\/g, '/')}:${i + 1}:${lines[i]}`)
+        const line = lines[i]
+        if (line !== undefined && regex.test(line)) {
+          matches.push(`${filePath.replace(/\\/g, '/')}:${i + 1}:${line}`)
 
           // 单文件匹配数限制
           if (matches.length >= MAX_RESULTS) {
@@ -290,9 +294,9 @@ export class GrepTool implements ToolExecutor {
         regexStr += '.*'
       } else if (char === '?') {
         regexStr += '.'
-      } else if ('.+^${}()|[]\\'.includes(char)) {
+      } else if (char !== undefined && '.+^${}()|[]\\'.includes(char)) {
         regexStr += '\\' + char
-      } else {
+      } else if (char !== undefined) {
         regexStr += char
       }
     }

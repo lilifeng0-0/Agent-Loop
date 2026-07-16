@@ -8,7 +8,7 @@
  */
 
 import { create } from 'zustand'
-import { DEFAULT_PIPELINE_BASE_URL, DEFAULT_PIPELINE_MODEL } from '../config/env'
+import { API_BASE_URL, DEFAULT_PIPELINE_BASE_URL, DEFAULT_PIPELINE_MODEL } from '../config/env'
 import type {
   MCPServerInfo,
   MCPToolDef,
@@ -22,6 +22,7 @@ import type {
   CheckpointError,
   CheckpointArtifacts,
   ContextGroupStatus,
+  SandboxStatusState,
 } from '../types/v2'
 
 // ===== Store 类型定义 =====
@@ -42,6 +43,10 @@ interface V2Store {
   mcpEnabled: boolean
   /** 当前正在编辑的 MCP 服务器名称（null 表示无编辑） */
   mcpEditingServer: string | null
+  /** 是否导入 Claude 用户级 MCP 配置 */
+  importClaudeMcp: boolean
+  /** 是否导入项目级 MCP 配置 */
+  importProjectMcp: boolean
 
   // MCP 操作
   setMcpServers: (servers: MCPServerInfo[]) => void
@@ -54,6 +59,8 @@ interface V2Store {
   setMcpExpandedServer: (serverName: string | null) => void
   setMcpEnabled: (enabled: boolean) => void
   setMcpEditingServer: (serverName: string | null) => void
+  setImportClaudeMcp: (enabled: boolean) => void
+  setImportProjectMcp: (enabled: boolean) => void
 
   // ─── Rules 状态 ──────────────────────────────────────
   /** 已加载的规则列表 */
@@ -64,6 +71,22 @@ interface V2Store {
   rulesLoading: boolean
   /** 当前展开的规则文件路径 */
   rulesExpandedPath: string | null
+  /** Rules - 全局 scope：是否包含 CLAUDE.md */
+  rulesGlobalIncludeClaudeMd: boolean
+  /** Rules - 全局 scope：是否包含 DESIGN.md */
+  rulesGlobalIncludeDesignMd: boolean
+  /** Rules - 全局 scope：是否包含 DEVELOP.md */
+  rulesGlobalIncludeDevelopMd: boolean
+  /** Rules - 全局 scope：是否包含 Snapshot.md */
+  rulesGlobalIncludeSnapshotMd: boolean
+  /** Rules - 项目 scope：是否包含 CLAUDE.md */
+  rulesProjectIncludeClaudeMd: boolean
+  /** Rules - 项目 scope：是否包含 DESIGN.md */
+  rulesProjectIncludeDesignMd: boolean
+  /** Rules - 项目 scope：是否包含 DEVELOP.md */
+  rulesProjectIncludeDevelopMd: boolean
+  /** Rules - 项目 scope：是否包含 Snapshot.md */
+  rulesProjectIncludeSnapshotMd: boolean
 
   // Rules 操作
   setRulesLoaded: (rules: ParsedRule[]) => void
@@ -71,6 +94,14 @@ interface V2Store {
   setRulesLoading: (loading: boolean) => void
   setRulesExpandedPath: (path: string | null) => void
   addRule: (rule: ParsedRule) => void
+  setRulesGlobalIncludeClaudeMd: (enabled: boolean) => void
+  setRulesGlobalIncludeDesignMd: (enabled: boolean) => void
+  setRulesGlobalIncludeDevelopMd: (enabled: boolean) => void
+  setRulesGlobalIncludeSnapshotMd: (enabled: boolean) => void
+  setRulesProjectIncludeClaudeMd: (enabled: boolean) => void
+  setRulesProjectIncludeDesignMd: (enabled: boolean) => void
+  setRulesProjectIncludeDevelopMd: (enabled: boolean) => void
+  setRulesProjectIncludeSnapshotMd: (enabled: boolean) => void
 
   // ─── Hooks 状态 ──────────────────────────────────────
   /** Hook 配置列表 */
@@ -85,15 +116,29 @@ interface V2Store {
   hookRunMode: 'sandbox' | 'local'
   /** Hooks 功能是否可用（后端 501 后设为 false） */
   hooksAvailable: boolean
+  /** Hooks - 全局 scope：是否导入 Claude 用户级 Hooks 配置 */
+  hooksGlobalImportClaude: boolean
+  /** Hooks - 全局 scope：是否启用 */
+  hooksGlobalEnabled: boolean
+  /** Hooks - 项目 scope：是否导入 Claude 用户级 Hooks 配置 */
+  hooksProjectImportClaude: boolean
+  /** Hooks - 项目 scope：是否启用 */
+  hooksProjectEnabled: boolean
 
   // Hooks 操作
   setHookConfigs: (configs: HookConfig[]) => void
   addHookConfig: (config: HookConfig) => void
   addHookLog: (log: HookExecutionLog) => void
+  /** D-008 修复：批量设置 Hook 执行日志（从后端获取） */
+  setHookLogs: (logs: HookExecutionLog[]) => void
   setHooksLoading: (loading: boolean) => void
   setHooksExpandedIndex: (index: number | null) => void
   setHookRunMode: (mode: 'sandbox' | 'local') => void
   setHooksAvailable: (available: boolean) => void
+  setHooksGlobalImportClaude: (enabled: boolean) => void
+  setHooksGlobalEnabled: (enabled: boolean) => void
+  setHooksProjectImportClaude: (enabled: boolean) => void
+  setHooksProjectEnabled: (enabled: boolean) => void
 
   // ─── Checkpoint 状态 ─────────────────────────────────
   /** 当前进度 */
@@ -110,6 +155,8 @@ interface V2Store {
   checkpointExpandedSessionId: string | null
   /** Checkpoint 功能是否可用（后端 501 后设为 false） */
   checkpointAvailable: boolean
+  /** Checkpoint 诊断信息（初始化失败原因等） */
+  checkpointDiagnostic: string
 
   // Checkpoint 操作
   setCheckpointProgress: (progress: CheckpointProgress | null) => void
@@ -138,6 +185,13 @@ interface V2Store {
   setContextGroups: (groups: ContextGroupStatus[]) => void
   setContextLoading: (loading: boolean) => void
 
+  // ─── Sandbox 状态 ────────────────────────────────────
+  /** 沙箱实例状态 */
+  sandboxStatus: SandboxStatusState | null
+
+  // Sandbox 操作
+  updateSandboxStatus: (status: SandboxStatusState) => void
+
   // ─── Pipeline 状态 ────────────────────────────────────
   /** Pipeline API Base URL */
   pipelineBaseUrl: string
@@ -150,6 +204,21 @@ interface V2Store {
   setPipelineBaseUrl: (url: string) => void
   setPipelineApiKey: (key: string) => void
   setPipelineModelName: (name: string) => void
+
+  // ─── Animation 状态 ──────────────────────────────────
+  /** 动效是否启用（对应 CSS --animation-enabled 变量） */
+  animationEnabled: boolean
+
+  // Animation 操作
+  setAnimationEnabled: (enabled: boolean) => void
+
+  // ─── User Settings 操作 ──────────────────────────────
+  /** 用户设置是否已加载（防止重复请求） */
+  userSettingsLoaded: boolean
+  /** 从后端加载用户设置 */
+  fetchUserSettings: () => Promise<void>
+  /** 保存指定分组的设置到后端（支持嵌套路径如 "hooks.global"） */
+  saveUserSettings: (section: string, values: Record<string, boolean>) => Promise<void>
 }
 
 // ===== 创建 Store =====
@@ -163,6 +232,8 @@ export const useV2Store = create<V2Store>((set, get) => ({
   mcpExpandedServer: null,
   mcpEnabled: true,
   mcpEditingServer: null,
+  importClaudeMcp: true,
+  importProjectMcp: true,
 
   setMcpServers: (servers) => set({ mcpServers: servers }),
 
@@ -205,18 +276,36 @@ export const useV2Store = create<V2Store>((set, get) => ({
   setMcpExpandedServer: (serverName) => set({ mcpExpandedServer: serverName }),
   setMcpEnabled: (enabled) => set({ mcpEnabled: enabled }),
   setMcpEditingServer: (serverName) => set({ mcpEditingServer: serverName }),
+  setImportClaudeMcp: (enabled) => set({ importClaudeMcp: enabled }),
+  setImportProjectMcp: (enabled) => set({ importProjectMcp: enabled }),
 
   // ─── Rules 初始状态 ──────────────────────────────────
   rulesLoaded: [],
   rulesSkipped: [],
   rulesLoading: true,
   rulesExpandedPath: null,
+  rulesGlobalIncludeClaudeMd: true,
+  rulesGlobalIncludeDesignMd: true,
+  rulesGlobalIncludeDevelopMd: true,
+  rulesGlobalIncludeSnapshotMd: true,
+  rulesProjectIncludeClaudeMd: true,
+  rulesProjectIncludeDesignMd: true,
+  rulesProjectIncludeDevelopMd: true,
+  rulesProjectIncludeSnapshotMd: true,
 
   setRulesLoaded: (rules) => set({ rulesLoaded: rules }),
   setRulesSkipped: (rules) => set({ rulesSkipped: rules }),
   setRulesLoading: (loading) => set({ rulesLoading: loading }),
   setRulesExpandedPath: (path) => set({ rulesExpandedPath: path }),
   addRule: (rule) => set((state) => ({ rulesLoaded: [...state.rulesLoaded, rule] })),
+  setRulesGlobalIncludeClaudeMd: (enabled) => set({ rulesGlobalIncludeClaudeMd: enabled }),
+  setRulesGlobalIncludeDesignMd: (enabled) => set({ rulesGlobalIncludeDesignMd: enabled }),
+  setRulesGlobalIncludeDevelopMd: (enabled) => set({ rulesGlobalIncludeDevelopMd: enabled }),
+  setRulesGlobalIncludeSnapshotMd: (enabled) => set({ rulesGlobalIncludeSnapshotMd: enabled }),
+  setRulesProjectIncludeClaudeMd: (enabled) => set({ rulesProjectIncludeClaudeMd: enabled }),
+  setRulesProjectIncludeDesignMd: (enabled) => set({ rulesProjectIncludeDesignMd: enabled }),
+  setRulesProjectIncludeDevelopMd: (enabled) => set({ rulesProjectIncludeDevelopMd: enabled }),
+  setRulesProjectIncludeSnapshotMd: (enabled) => set({ rulesProjectIncludeSnapshotMd: enabled }),
 
   // ─── Hooks 初始状态 ──────────────────────────────────
   hookConfigs: [],
@@ -225,14 +314,28 @@ export const useV2Store = create<V2Store>((set, get) => ({
   hooksExpandedIndex: null,
   hookRunMode: 'sandbox',
   hooksAvailable: false,
+  hooksGlobalImportClaude: true,
+  hooksGlobalEnabled: true,
+  hooksProjectImportClaude: true,
+  hooksProjectEnabled: true,
 
   setHookConfigs: (configs) => set({ hookConfigs: configs }),
   addHookConfig: (config) => set((state) => ({ hookConfigs: [...state.hookConfigs, config] })),
-  addHookLog: (log) => set((state) => ({ hookLogs: [...state.hookLogs, log] })),
+  // P2-45: 日志上限 500 条，超出时丢弃最旧的
+  addHookLog: (log) => set((state) => {
+    const MAX_HOOK_LOGS = 500
+    const newLogs = [...state.hookLogs, log]
+    return { hookLogs: newLogs.length > MAX_HOOK_LOGS ? newLogs.slice(-MAX_HOOK_LOGS) : newLogs }
+  }),
+  setHookLogs: (logs) => set({ hookLogs: logs }),
   setHooksLoading: (loading) => set({ hooksLoading: loading }),
   setHooksExpandedIndex: (index) => set({ hooksExpandedIndex: index }),
   setHookRunMode: (mode) => set({ hookRunMode: mode }),
   setHooksAvailable: (available) => set({ hooksAvailable: available }),
+  setHooksGlobalImportClaude: (enabled) => set({ hooksGlobalImportClaude: enabled }),
+  setHooksGlobalEnabled: (enabled) => set({ hooksGlobalEnabled: enabled }),
+  setHooksProjectImportClaude: (enabled) => set({ hooksProjectImportClaude: enabled }),
+  setHooksProjectEnabled: (enabled) => set({ hooksProjectEnabled: enabled }),
 
   // ─── Checkpoint 初始状态 ─────────────────────────────
   checkpointProgress: null,
@@ -242,20 +345,31 @@ export const useV2Store = create<V2Store>((set, get) => ({
   checkpointLoading: true,
   checkpointExpandedSessionId: null,
   checkpointAvailable: false,
+  checkpointDiagnostic: '',
 
   setCheckpointProgress: (progress) => set({ checkpointProgress: progress }),
+  // P2-45 同类修复：checkpointRecords 上限 200 条
   addCheckpointRecord: (record) =>
-    set((state) => ({
-      checkpointRecords: [...state.checkpointRecords, record],
-      checkpointWriting: false,
-      checkpointProgress: null,
-    })),
+    set((state) => {
+      const MAX_CHECKPOINT_RECORDS = 200
+      const newRecords = [...state.checkpointRecords, record]
+      return {
+        checkpointRecords: newRecords.length > MAX_CHECKPOINT_RECORDS ? newRecords.slice(-MAX_CHECKPOINT_RECORDS) : newRecords,
+        checkpointWriting: false,
+        checkpointProgress: null,
+      }
+    }),
+  // P2-45 同类修复：checkpointErrors 上限 100 条
   addCheckpointError: (error) =>
-    set((state) => ({
-      checkpointErrors: [...state.checkpointErrors, error],
-      checkpointWriting: false,
-      checkpointProgress: null,
-    })),
+    set((state) => {
+      const MAX_CHECKPOINT_ERRORS = 100
+      const newErrors = [...state.checkpointErrors, error]
+      return {
+        checkpointErrors: newErrors.length > MAX_CHECKPOINT_ERRORS ? newErrors.slice(-MAX_CHECKPOINT_ERRORS) : newErrors,
+        checkpointWriting: false,
+        checkpointProgress: null,
+      }
+    }),
   setCheckpointWriting: (writing) => set({ checkpointWriting: writing }),
   setCheckpointLoading: (loading) => set({ checkpointLoading: loading }),
   setCheckpointExpandedSessionId: (sessionId) => set({ checkpointExpandedSessionId: sessionId }),
@@ -275,6 +389,7 @@ export const useV2Store = create<V2Store>((set, get) => ({
         set({
           hooksAvailable: data.hooks === true,
           checkpointAvailable: data.checkpoint === true,
+          checkpointDiagnostic: data.diagnostics?.checkpoint ?? '',
           capabilitiesLoaded: true,
         })
       } else {
@@ -296,6 +411,11 @@ export const useV2Store = create<V2Store>((set, get) => ({
   setContextGroups: (groups) => set({ contextGroups: groups }),
   setContextLoading: (loading) => set({ contextLoading: loading }),
 
+  // ─── Sandbox 初始状态 ────────────────────────────────
+  sandboxStatus: null,
+
+  updateSandboxStatus: (status) => set({ sandboxStatus: status }),
+
   // ─── Pipeline 初始状态 ────────────────────────────────
   pipelineBaseUrl: DEFAULT_PIPELINE_BASE_URL,
   pipelineApiKey: '',
@@ -304,4 +424,82 @@ export const useV2Store = create<V2Store>((set, get) => ({
   setPipelineBaseUrl: (url) => set({ pipelineBaseUrl: url }),
   setPipelineApiKey: (key) => set({ pipelineApiKey: key }),
   setPipelineModelName: (name) => set({ pipelineModelName: name }),
+
+  // ─── Animation 初始状态 ──────────────────────────────
+  animationEnabled: true,
+
+  setAnimationEnabled: (enabled) => {
+    set({ animationEnabled: enabled })
+    // 同步更新 CSS 变量
+    document.documentElement.style.setProperty('--animation-enabled', enabled ? '1' : '0')
+  },
+
+  // ─── User Settings 操作 ──────────────────────────────
+  userSettingsLoaded: false,
+
+  fetchUserSettings: async () => {
+    if (get().userSettingsLoaded) return
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/settings`)
+      if (res.ok) {
+        const data = await res.json()
+        // MCP 设置
+        if (data.mcp) {
+          if (typeof data.mcp.importClaude === 'boolean') set({ importClaudeMcp: data.mcp.importClaude })
+          if (typeof data.mcp.importProject === 'boolean') set({ importProjectMcp: data.mcp.importProject })
+        }
+        // Hooks 设置（scope-aware）
+        if (data.hooks) {
+          if (data.hooks.global) {
+            if (typeof data.hooks.global.importClaude === 'boolean') set({ hooksGlobalImportClaude: data.hooks.global.importClaude })
+            if (typeof data.hooks.global.enabled === 'boolean') set({ hooksGlobalEnabled: data.hooks.global.enabled })
+          }
+          if (data.hooks.project) {
+            if (typeof data.hooks.project.importClaude === 'boolean') set({ hooksProjectImportClaude: data.hooks.project.importClaude })
+            if (typeof data.hooks.project.enabled === 'boolean') set({ hooksProjectEnabled: data.hooks.project.enabled })
+          }
+          // D-007 修复：从后端加载 hookRunMode
+          if (typeof data.hooks.runMode === 'string' && (data.hooks.runMode === 'sandbox' || data.hooks.runMode === 'local')) {
+            set({ hookRunMode: data.hooks.runMode })
+          }
+        }
+        // Rules 设置（scope-aware）
+        if (data.rules) {
+          if (data.rules.global) {
+            if (typeof data.rules.global.includeClaudeMd === 'boolean') set({ rulesGlobalIncludeClaudeMd: data.rules.global.includeClaudeMd })
+            if (typeof data.rules.global.includeDesignMd === 'boolean') set({ rulesGlobalIncludeDesignMd: data.rules.global.includeDesignMd })
+            if (typeof data.rules.global.includeDevelopMd === 'boolean') set({ rulesGlobalIncludeDevelopMd: data.rules.global.includeDevelopMd })
+            if (typeof data.rules.global.includeSnapshotMd === 'boolean') set({ rulesGlobalIncludeSnapshotMd: data.rules.global.includeSnapshotMd })
+          }
+          if (data.rules.project) {
+            if (typeof data.rules.project.includeClaudeMd === 'boolean') set({ rulesProjectIncludeClaudeMd: data.rules.project.includeClaudeMd })
+            if (typeof data.rules.project.includeDesignMd === 'boolean') set({ rulesProjectIncludeDesignMd: data.rules.project.includeDesignMd })
+            if (typeof data.rules.project.includeDevelopMd === 'boolean') set({ rulesProjectIncludeDevelopMd: data.rules.project.includeDevelopMd })
+            if (typeof data.rules.project.includeSnapshotMd === 'boolean') set({ rulesProjectIncludeSnapshotMd: data.rules.project.includeSnapshotMd })
+          }
+        }
+        set({ userSettingsLoaded: true })
+      } else {
+        console.warn('[V2Store] 获取用户设置失败: HTTP', res.status)
+      }
+    } catch (err) {
+      console.warn('[V2Store] 获取用户设置失败:', err)
+    }
+  },
+
+  saveUserSettings: async (section, values) => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ section, values }),
+      })
+      if (!res.ok) {
+        console.warn('[V2Store] 保存用户设置失败: HTTP', res.status)
+      }
+    } catch (err) {
+      console.warn('[V2Store] 保存用户设置失败:', err)
+    }
+  },
 }))

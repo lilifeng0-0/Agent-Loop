@@ -3,6 +3,9 @@
  *
  * 替代 PatchGenerator 中的关键词匹配验证（wouldPatchFixFailure），
  * 实现真正的回放验证：将 Patch 应用到 Skill 后，用原始输入重新执行，
+ *
+ * TODO(P3-21): applyPatchToSkill 在此类和 EvolutionOrchestrator 中独立实现，
+ * 逻辑重叠。建议抽取为共享的 PatchApplier 工具类，统一维护。
  * 对比输出是否改善。
  *
  * 核心流程：
@@ -19,13 +22,13 @@
  * @module evolution/patch/replay-validator
  */
 
-import type { SkillPatch } from '../../types/patch'
-import type { FailureLog, DiagnosisCategory } from '../../types/diagnosis'
-import type { StrategySkill, SkillRegistry } from '../../types/skill'
-import type { SkillContext, SkillResult } from '../../types/context'
-import { createLogger } from '../../utils/logger'
-import { EVOLUTION_THRESHOLDS } from '../../config'
-import { getConfig } from '../../config/loader'
+import type { SkillPatch } from '../../types/patch.js'
+import type { FailureLog, DiagnosisCategory } from '../../types/diagnosis.js'
+import type { StrategySkill, SkillRegistry } from '../../types/skill.js'
+import type { SkillContext, SkillResult, ExecutionLogger, ExecutionEvent } from '../../types/context.js'
+import { createLogger } from '../../utils/logger.js'
+import { EVOLUTION_THRESHOLDS } from '../../config/index.js'
+import { getConfig } from '../../config/loader.js'
 
 const logger = createLogger('ReplayValidator')
 
@@ -84,21 +87,53 @@ export interface ReplayValidatorConfig {
   /** 是否允许降级到模拟验证（默认 true） */
   allowFallback?: boolean
   /** 输出质量评估器（可选，用于评估回放输出质量） */
-  outputEvaluator?: import('../evaluation/output-evaluator').OutputEvaluator
+  outputEvaluator?: import('../evaluation/output-evaluator.js').OutputEvaluator
 }
 
-// ─── 空日志收集器 ─────────────────────────────────────────────
+// ─── 缓冲回放日志记录器 ─────────────────────────────────────
 
-/** 创建空日志收集器（不记录回放日志到主日志流） */
-function createNoOpLogger(): import('../../types/context').ExecutionLogger {
-  return {
-    log(): void {
-      // 回放执行不记录到主日志流
-    },
-    getEvents(): import('../../types/context').ExecutionEvent[] {
-      return []
-    },
+/**
+ * 缓冲回放日志记录器
+ *
+ * 在回放验证期间将日志事件缓冲到内存中（限制最大条数防止内存溢出），
+ * 支持回放结束后通过 getEvents() 一次性导出用于诊断。
+ * 与 NoOp Logger 不同，BufferedReplayLogger 保留了事件记录，
+ * 使得回放验证失败时可以追溯具体的执行过程。
+ */
+class BufferedReplayLogger implements ExecutionLogger {
+  private buffer: ExecutionEvent[] = []
+  private readonly maxBufferSize: number
+
+  constructor(maxBufferSize = 500) {
+    this.maxBufferSize = maxBufferSize
   }
+
+  log(event: ExecutionEvent): void {
+    if (this.buffer.length >= this.maxBufferSize) {
+      // 缓冲区满时，丢弃最旧的事件（FIFO）
+      this.buffer.shift()
+    }
+    this.buffer.push(event)
+  }
+
+  getEvents(): ExecutionEvent[] {
+    return [...this.buffer]
+  }
+
+  /** 清空缓冲区 */
+  clear(): void {
+    this.buffer = []
+  }
+
+  /** 获取缓冲区使用率 */
+  get utilization(): number {
+    return this.buffer.length / this.maxBufferSize
+  }
+}
+
+/** 创建回放日志记录器（缓冲事件到内存，支持回放后导出诊断） */
+function createReplayLogger(maxBufferSize = 500): ExecutionLogger {
+  return new BufferedReplayLogger(maxBufferSize)
 }
 
 // ─── ReplayValidator 类 ───────────────────────────────────────
@@ -117,7 +152,7 @@ export class ReplayValidator {
   /** 是否允许降级到模拟验证 */
   private readonly allowFallback: boolean
   /** 输出质量评估器（可选） */
-  private readonly outputEvaluator?: import('../evaluation/output-evaluator').OutputEvaluator
+  private readonly outputEvaluator?: import('../evaluation/output-evaluator.js').OutputEvaluator
 
   constructor(config?: ReplayValidatorConfig) {
     this.executionTimeout = config?.executionTimeout ?? DEFAULT_EXECUTION_TIMEOUT
@@ -129,7 +164,7 @@ export class ReplayValidator {
   /**
    * 获取输出质量评估器实例
    */
-  getOutputEvaluator(): import('../evaluation/output-evaluator').OutputEvaluator | undefined {
+  getOutputEvaluator(): import('../evaluation/output-evaluator.js').OutputEvaluator | undefined {
     return this.outputEvaluator
   }
 
@@ -214,10 +249,10 @@ export class ReplayValidator {
       return this.simulatedReplay(patch, log)
     }
 
-    try {
-      // 构建回放上下文
-      const replayContext = this.buildReplayContext(log)
+    // 构建回放上下文（提到 try 外部，以便 catch 中也能访问 logger）
+    const replayContext = this.buildReplayContext(log)
 
+    try {
       // 带超时的真实执行
       const startTime = Date.now()
       const result = await this.executeWithTimeout(patchedSkill, replayContext)
@@ -227,6 +262,23 @@ export class ReplayValidator {
       const originalSuccess = this.isOriginalSuccess(log)
       const replaySuccess = result.success
       const delta = this.computeDelta(originalSuccess, replaySuccess, log, result)
+
+      // 回放验证失败时，从 logger 导出事件用于诊断
+      if (!replaySuccess || delta < 0) {
+        const replayEvents = replayContext.logger.getEvents()
+        if (replayEvents.length > 0) {
+          logger.debug(
+            `回放验证诊断 (${log.sessionId}): 缓冲了 ${replayEvents.length} 条事件，` +
+            `delta=${delta}, replaySuccess=${replaySuccess}`,
+          )
+          for (const event of replayEvents) {
+            logger.debug(
+              `  事件: skillId=${event.skillId}, type=${event.eventType}, ` +
+              `duration=${event.duration ?? 'N/A'}ms`,
+            )
+          }
+        }
+      }
 
       return {
         logId: log.sessionId,
@@ -238,6 +290,20 @@ export class ReplayValidator {
         method: 'real',
       }
     } catch (error) {
+      // 从 logger 导出事件用于诊断
+      const replayEvents = replayContext.logger.getEvents()
+      if (replayEvents.length > 0) {
+        logger.debug(
+          `回放执行异常诊断 (${log.sessionId}): 缓冲了 ${replayEvents.length} 条事件`,
+        )
+        for (const event of replayEvents) {
+          logger.debug(
+            `  事件: skillId=${event.skillId}, type=${event.eventType}, ` +
+            `duration=${event.duration ?? 'N/A'}ms`,
+          )
+        }
+      }
+
       // 执行失败或超时，降级到模拟验证
       if (this.allowFallback) {
         logger.warn(
@@ -293,11 +359,11 @@ export class ReplayValidator {
     const output = log.output
 
     // 构建最小化的 SkillContext
-    const messages: import('../../types/message').Message[] = []
+    const messages: import('../../types/message.js').Message[] = []
 
     // 如果输入是消息格式，直接使用；否则构造用户消息
     if (Array.isArray(input) && input.length > 0 && typeof input[0] === 'object' && 'role' in (input[0] as Record<string, unknown>)) {
-      messages.push(...(input as import('../../types/message').Message[]))
+      messages.push(...(input as import('../../types/message.js').Message[]))
     } else if (input !== undefined && input !== null) {
       // 将输入包装为用户消息
       messages.push({
@@ -335,7 +401,7 @@ export class ReplayValidator {
       workingDirectory: '',
       sessionId: `replay-${log.sessionId}`,
       turnIndex: log.turnIndex,
-      logger: createNoOpLogger(),
+      logger: createReplayLogger(),
       params: {},
     }
   }
@@ -629,11 +695,6 @@ export class ReplayValidator {
       reasons.push('修改幅度超出学习率预算')
     }
 
-    // 统计回放方式
-    const realCount = reasons.length > 0
-      ? 0  // 仅在成功时统计
-      : 0
-    void realCount // 避免未使用变量警告
 
     return reasons.join('；')
   }

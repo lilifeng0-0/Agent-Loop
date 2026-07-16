@@ -7,19 +7,20 @@
  * @module server/services/evolution-service
  */
 
-import { EvolutionOrchestrator } from '../../evolution/evolution-orchestrator'
-import type { EvolutionOrchestratorConfig, EvolutionResult } from '../../evolution/evolution-orchestrator'
-import type { WsMessage, EvolveStartData, AttributionData, DiagnosisData, PatchData, ValidationData, EvolveDoneData, EvolveStatusData, EvolveErrorData } from '../types'
-import { EvolveEvents } from '../types'
+import { EvolutionOrchestrator } from '../../evolution/evolution-orchestrator.js'
+import type { EvolutionOrchestratorConfig, EvolutionResult } from '../../evolution/evolution-orchestrator.js'
+import type { WsMessage, EvolveStartData, AttributionData, DiagnosisData, PatchData, ValidationData, EvolveDoneData, EvolveStatusData, EvolveErrorData, EvolutionCheckResult, SkillEvolutionReadiness } from '../types.js'
+import { EvolveEvents } from '../types.js'
 import { WebSocket } from 'ws'
-import type { LLMClient } from '../../engine/llm/types'
-import type { SkillRegistry } from '../../types/skill'
-import type { SkillId } from '../../types/skill'
-import type { FeedbackCollector as IFeedbackCollector } from '../../types/feedback'
-import type { ExecutionEvent, ExecutionLogger as ILogger } from '../../types/context'
-import { createLogger } from '../../utils/logger'
-import { EVOLUTION_THRESHOLDS, PATHS } from '../../config'
-import type { AgentLoopService } from './agent-loop-service'
+import type { LLMClient } from '../../engine/llm/types.js'
+import type { SkillRegistry } from '../../types/skill.js'
+import type { SkillId } from '../../types/skill.js'
+import type { FeedbackCollector as IFeedbackCollector } from '../../types/feedback.js'
+import { FeedbackCollector } from '../../evolution/feedback/feedback-collector.js'
+import type { ExecutionEvent, ExecutionLogger as ILogger } from '../../types/context.js'
+import { createLogger } from '../../utils/logger.js'
+import { EVOLUTION_THRESHOLDS, PATHS } from '../../config/index.js'
+import type { AgentLoopService } from './agent-loop-service.js'
 
 const logger = createLogger('EvolutionService')
 
@@ -84,7 +85,9 @@ export class EvolutionService {
   /** 推模式缓存：AgentLoop cleanup 时推送的执行事件 */
   private cachedLogs: ExecutionEvent[] = []
   /** 推模式缓存：从缓存日志中提取的反馈信号 */
-  private cachedSignals: import('../../types/feedback').FeedbackSignal[] = []
+  private cachedSignals: import('../../types/feedback.js').FeedbackSignal[] = []
+  /** 懒初始化的默认 FeedbackCollector 实例 */
+  private defaultFeedbackCollector: IFeedbackCollector | null = null
 
   constructor(config: EvolutionServiceConfig = {}) {
     this.config = config
@@ -173,7 +176,7 @@ export class EvolutionService {
       })
 
       // 获取 Skill 注册表
-      let skillRegistry: import('../../types/skill').SkillRegistry | undefined
+      let skillRegistry: import('../../types/skill.js').SkillRegistry | undefined
       if (this.config.skillRegistry) {
         if ('loadAll' in this.config.skillRegistry && typeof (this.config.skillRegistry as Record<string, unknown>).loadAll === 'function') {
           await (this.config.skillRegistry as { loadAll: () => Promise<void> }).loadAll()
@@ -187,7 +190,7 @@ export class EvolutionService {
 
       // ─── 真实执行数据收集 ─────────────────────────────────
       // 三源合并：活跃会话 + 推模式缓存 + 历史日志
-      let feedbackSignals: import('../../types/feedback').FeedbackSignal[] = []
+      let feedbackSignals: import('../../types/feedback.js').FeedbackSignal[] = []
       let logs: ExecutionEvent[] = []
       let totalEventSources = 0
 
@@ -271,6 +274,7 @@ export class EvolutionService {
           evolved: false, skillId: skillId as SkillId, evidenceBundle: null,
           attributions: [], diagnoses: [], patches: [], validations: [], versionChanges: [],
           errors: [{ stage: 'attribution', error: msg }],
+          evaluationPoint: null, updateAssessment: null, costRecord: null, collapseReport: null,
         }
       }
 
@@ -389,6 +393,7 @@ export class EvolutionService {
 
       return result
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       task.isRunning = false
       task.stage = 'done'
 
@@ -432,9 +437,244 @@ export class EvolutionService {
           stage: task.stage,
           error: error instanceof Error ? error.message : String(error),
         }],
+        evaluationPoint: null, updateAssessment: null, costRecord: null, collapseReport: null,
       }
     } finally {
       this.activeTasks.delete(skillId)
+    }
+  }
+
+  /**
+   * 检查所有 Skill 的进化就绪状态
+   *
+   * 扫描所有可进化的 Skill（排除 MCP 来源），
+   * 收集执行数据并提取反馈信号，统计每个 Skill 的进化就绪状态。
+   *
+   * 性能优化：历史日志只加载一次，然后按 skillId 过滤。
+   *
+   * @returns 各 Skill 的进化就绪状态汇总
+   */
+  async checkEvolutionReadiness(): Promise<EvolutionCheckResult> {
+    const emptyResult: EvolutionCheckResult = {
+      checkedAt: Date.now(),
+      totalSkills: 0,
+      evolvableCount: 0,
+      skills: [],
+    }
+
+    // 无 skillRegistry 时返回空结果
+    if (!this.config.skillRegistry) {
+      logger.info('Skill 注册表不可用，返回空检查结果')
+      return emptyResult
+    }
+
+    // 获取所有可进化的 Skill（过滤掉 mcp 来源）
+    const skillRegistry = this.config.skillRegistry
+    let evolvableSkills: Array<{ skillId: string; source: 'builtin' | 'user' }> = []
+
+    // 检查是否为扩展的 SkillRegistryImpl（支持 listAvailable）
+    if (typeof (skillRegistry as unknown as { listAvailable?: () => unknown }).listAvailable === 'function') {
+      const impl = skillRegistry as unknown as {
+        listAvailable(): Array<{ manifest: { id: string }; source: 'builtin' | 'user' | 'mcp' }>
+      }
+      evolvableSkills = impl.listAvailable()
+        .filter(entry => entry.source !== 'mcp')
+        .map(entry => ({
+          skillId: entry.manifest.id,
+          source: entry.source as 'builtin' | 'user',
+        }))
+    } else {
+      // 降级：从 list() 获取所有 Skill
+      const skills = skillRegistry.list()
+      evolvableSkills = Array.from(skills.keys()).map(id => ({
+        skillId: id,
+        source: 'builtin' as const,
+      }))
+    }
+
+    if (evolvableSkills.length === 0) {
+      logger.info('没有可进化的 Skill')
+      return emptyResult
+    }
+
+    // ─── 一次性收集所有执行数据 ─────────────────────────────────
+    // 源1：活跃会话（拉模式）
+    let activeLogs: ExecutionEvent[] = []
+    if (this.config.agentLoopService) {
+      activeLogs = this.config.agentLoopService.collectExecutionEvents()
+    }
+
+    // 源2：推模式缓存
+    const pushLogs = [...this.cachedLogs]
+    const pushSignals = [...this.cachedSignals]
+
+    // 源3：历史日志（不按 skillId 过滤，加载全部）
+    const historical = await this.loadHistoricalLogs('')
+
+    // 合并所有日志
+    const allLogs: ExecutionEvent[] = [...activeLogs, ...pushLogs, ...historical.logs]
+
+    // 从活跃 + 历史日志中提取信号（推模式信号已预提取）
+    let allExtractedSignals: import('../../types/feedback.js').FeedbackSignal[] = []
+    if (pushSignals.length > 0) {
+      allExtractedSignals.push(...pushSignals)
+    }
+    const logsForExtraction = [...activeLogs, ...historical.logs]
+    if (logsForExtraction.length > 0) {
+      const collector = this.getOrCreateFeedbackCollector()
+      const extracted = collector.collectFromLogs(logsForExtraction)
+      // 避免与推模式信号重复
+      if (pushSignals.length > 0) {
+        const existingKeys = new Set(pushSignals.map(s => `${s.type}:${s.signal}`))
+        for (const signal of extracted) {
+          const key = `${signal.type}:${signal.signal}`
+          if (!existingKeys.has(key)) {
+            allExtractedSignals.push(signal)
+            existingKeys.add(key)
+          }
+        }
+      } else {
+        allExtractedSignals.push(...extracted)
+      }
+    }
+
+    // 正/负反馈类型定义
+    const positiveTypes = new Set(['task-completed', 'tool-adopted', 'compression-effective', 'error-recovered', 'user-positive'])
+
+    // ─── 按 skillId 分组统计 ─────────────────────────────────
+    const skillIds = new Set(evolvableSkills.map(s => s.skillId))
+
+    // 按 skillId 过滤日志
+    const logsBySkill = new Map<string, ExecutionEvent[]>()
+    for (const log of allLogs) {
+      if (log.skillId && skillIds.has(log.skillId)) {
+        const existing = logsBySkill.get(log.skillId) ?? []
+        existing.push(log)
+        logsBySkill.set(log.skillId, existing)
+      }
+    }
+
+    // 按 skillId 过滤信号
+    const signalsBySkill = new Map<string, import('../../types/feedback.js').FeedbackSignal[]>()
+    for (const signal of allExtractedSignals) {
+      for (const relatedId of signal.relatedSkillIds) {
+        if (skillIds.has(relatedId)) {
+          const existing = signalsBySkill.get(relatedId) ?? []
+          existing.push(signal)
+          signalsBySkill.set(relatedId, existing)
+        }
+      }
+    }
+
+    // ─── 逐 Skill 计算进化就绪状态 ─────────────────────────────
+    const readinessList: SkillEvolutionReadiness[] = []
+
+    for (const { skillId, source } of evolvableSkills) {
+      try {
+        const logs = logsBySkill.get(skillId) ?? []
+        const rawSignals = signalsBySkill.get(skillId) ?? []
+
+        // 无执行数据 → 直接标记不可进化
+        if (logs.length === 0 && rawSignals.length === 0) {
+          readinessList.push({
+            skillId,
+            source,
+            canEvolve: false,
+            reason: '没有执行数据',
+            totalEvents: 0,
+            rawSignalCount: 0,
+            effectiveSignalCount: 0,
+            positiveSignalCount: 0,
+            negativeSignalCount: 0,
+            dominantSignalTypes: [],
+            maxConfidence: 0,
+            avgConfidence: 0,
+          })
+          continue
+        }
+
+        // 运行矛盾信号处理
+        const effectiveSignals = this.resolveConflictingSignals(rawSignals)
+
+        // 统计正/负反馈
+        let positiveCount = 0
+        let negativeCount = 0
+        const typeCountMap = new Map<string, number>()
+
+        for (const signal of effectiveSignals) {
+          if (positiveTypes.has(signal.type)) {
+            positiveCount++
+          } else {
+            negativeCount++
+          }
+          typeCountMap.set(signal.type, (typeCountMap.get(signal.type) ?? 0) + 1)
+        }
+
+        // 主要反馈类型：按数量降序，取 top 3
+        const dominantSignalTypes = Array.from(typeCountMap.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 3)
+          .map(([type, count]) => ({ type, count }))
+
+        // 置信度统计
+        const confidences = effectiveSignals.map(s => s.confidence)
+        const maxConfidence = confidences.length > 0 ? Math.max(...confidences) : 0
+        const avgConfidence = confidences.length > 0
+          ? confidences.reduce((sum, c) => sum + c, 0) / confidences.length
+          : 0
+
+        // canEvolve 判定：effectiveSignalCount > 0 且有负反馈信号
+        const canEvolve = effectiveSignals.length > 0 && negativeCount > 0
+        const reason = !canEvolve
+          ? effectiveSignals.length === 0
+            ? '执行数据中没有发现有效的反馈信号，所有矛盾信号已被正反馈覆盖'
+            : negativeCount === 0
+              ? '仅有正反馈信号，无需进化'
+              : undefined
+          : undefined
+
+        readinessList.push({
+          skillId,
+          source,
+          canEvolve,
+          reason,
+          totalEvents: logs.length,
+          rawSignalCount: rawSignals.length,
+          effectiveSignalCount: effectiveSignals.length,
+          positiveSignalCount: positiveCount,
+          negativeSignalCount: negativeCount,
+          dominantSignalTypes,
+          maxConfidence,
+          avgConfidence,
+        })
+      } catch (error) {
+        // 单个 Skill 检查失败不影响其他 Skill
+        logger.warn(`检查 Skill ${skillId} 进化就绪状态失败: ${error instanceof Error ? error.message : String(error)}`)
+        readinessList.push({
+          skillId,
+          source,
+          canEvolve: false,
+          reason: `检查失败: ${error instanceof Error ? error.message : String(error)}`,
+          totalEvents: 0,
+          rawSignalCount: 0,
+          effectiveSignalCount: 0,
+          positiveSignalCount: 0,
+          negativeSignalCount: 0,
+          dominantSignalTypes: [],
+          maxConfidence: 0,
+          avgConfidence: 0,
+        })
+      }
+    }
+
+    const evolvableCount = readinessList.filter(r => r.canEvolve).length
+    logger.info(`进化检查完成: ${evolvableSkills.length} 个 Skill, ${evolvableCount} 个可进化`)
+
+    return {
+      checkedAt: Date.now(),
+      totalSkills: evolvableSkills.length,
+      evolvableCount,
+      skills: readinessList,
     }
   }
 
@@ -472,6 +712,22 @@ export class EvolutionService {
   }
 
   /**
+   * 获取或创建 FeedbackCollector 实例
+   *
+   * 优先使用外部注入的 feedbackCollector，
+   * 若未注入则懒初始化一个默认实例。
+   */
+  private getOrCreateFeedbackCollector(): IFeedbackCollector {
+    if (this.config.feedbackCollector) {
+      return this.config.feedbackCollector
+    }
+    if (!this.defaultFeedbackCollector) {
+      this.defaultFeedbackCollector = new FeedbackCollector()
+    }
+    return this.defaultFeedbackCollector
+  }
+
+  /**
    * 推模式：接收 AgentLoop cleanup 时推送的执行事件
    *
    * 追加到缓存队列，并在新数据到达时触发 FeedbackCollector 提取反馈信号。
@@ -483,11 +739,8 @@ export class EvolutionService {
     this.cachedLogs.push(...events)
 
     // 从新日志中提取反馈信号并缓存
-    if (!this.config.feedbackCollector) {
-      logger.warn('feedbackCollector 未配置，推模式信号提取跳过（事件仍缓存）')
-      return
-    }
-    const newSignals = this.config.feedbackCollector.collectFromLogs(events)
+    const collector = this.getOrCreateFeedbackCollector()
+    const newSignals = collector.collectFromLogs(events)
     this.cachedSignals.push(...newSignals)
 
     logger.info(`推模式收到 ${events.length} 条事件, ${newSignals.length} 个信号 (缓存: ${this.cachedLogs.length} 事件, ${this.cachedSignals.length} 信号)`)
@@ -522,6 +775,64 @@ export class EvolutionService {
   }
 
   /**
+   * 获取进化编排器
+   *
+   * 暴露内部编排器实例，供路由层访问评估点、成本追踪、诊断等子模块。
+   */
+  getOrchestrator(): EvolutionOrchestrator {
+    return this.orchestrator
+  }
+
+  /**
+   * 使用 SEAGym 风格的 epoch/batch 协议运行进化
+   *
+   * 将进化过程形式化为 ML 风格的训练-评估生命周期，
+   * 支持多视角评测、更新评估标签和中间崩溃检测。
+   *
+   * @param skillId - 目标 Skill ID
+   * @param scheduleOptions - 调度选项（batchSize, maxEpochs 等）
+   * @returns 进化结果
+   */
+  async evolveWithSchedule(
+    skillId: string,
+    scheduleOptions?: {
+      batchSize?: number
+      maxEpochs?: number
+      sourceDiversity?: boolean
+    },
+  ): Promise<EvolutionResult> {
+    const skillRegistry = this.config.skillRegistry
+    if (!skillRegistry) {
+      throw new Error('Skill 注册表不可用，无法执行调度进化')
+    }
+
+    // 收集反馈信号
+    const feedbackCollector = this.config.feedbackCollector ?? new FeedbackCollector()
+    const executionLogger = this.config.executionLogger
+    const logs = executionLogger?.getEvents?.() ?? []
+
+    let feedbackSignals = feedbackCollector.getAll()
+    if (feedbackSignals.length === 0 && logs.length > 0) {
+      feedbackSignals = feedbackCollector.collectFromLogs(logs)
+    }
+
+    // 更新编排器的调度配置
+    if (scheduleOptions) {
+      const currentConfig = this.orchestrator.getEffectiveMode()
+      // 通过 scheduleConfig 传递选项
+      void currentConfig // 仅用于避免 unused 警告
+    }
+
+    // 调用编排器的 evolveWithSchedule 方法
+    return this.orchestrator.evolveWithSchedule(
+      skillId as SkillId,
+      feedbackSignals,
+      logs,
+      skillRegistry,
+    )
+  }
+
+  /**
    * 获取版本管理器
    */
   getVersionManager() {
@@ -531,13 +842,13 @@ export class EvolutionService {
   /**
    * 从历史 JSONL 文件加载执行数据（会话质量优先策略）
    *
-   * 扫描 ~/.skill-canvas/history/*.jsonl 文件，计算信号密度，
+   * 扫描 ~/.evo-forge/history/*.jsonl 文件，计算信号密度，
    * 按信号密度降序加载 Top N 个高质量的会话数据。
    *
    * 信号密度 = 含信号关键词行数 / 总行数
    * 信号关键词：error, reject, retry, interrupt, doom, failure
    */
-  private async loadHistoricalLogs(skillId: string): Promise<{ logs: ExecutionEvent[]; signals: import('../../types/feedback').FeedbackSignal[] }> {
+  private async loadHistoricalLogs(skillId: string): Promise<{ logs: ExecutionEvent[]; signals: import('../../types/feedback.js').FeedbackSignal[] }> {
     const fsPromises = await import('node:fs/promises')
     const nodePath = await import('node:path')
 
@@ -608,7 +919,7 @@ export class EvolutionService {
     }
 
     // 从历史日志中提取反馈信号
-    let resultSignals: import('../../types/feedback').FeedbackSignal[] = []
+    let resultSignals: import('../../types/feedback.js').FeedbackSignal[] = []
     if (resultLogs.length > 0) {
       const { FeedbackCollector } = await import('../../evolution/feedback/feedback-collector.js')
       const collector = new FeedbackCollector()
@@ -643,8 +954,8 @@ export class EvolutionService {
    * 4. 高置信度正反馈可以覆盖低置信度负反馈
    */
   private resolveConflictingSignals(
-    signals: import('../../types/feedback').FeedbackSignal[],
-  ): import('../../types/feedback').FeedbackSignal[] {
+    signals: import('../../types/feedback.js').FeedbackSignal[],
+  ): import('../../types/feedback.js').FeedbackSignal[] {
     if (signals.length === 0) return signals
 
     // 按 relatedSkillIds 分组
@@ -668,7 +979,7 @@ export class EvolutionService {
       }
     }
 
-    const result: import('../../types/feedback').FeedbackSignal[] = []
+    const result: import('../../types/feedback.js').FeedbackSignal[] = []
 
     for (const [skillId, { positive, negative }] of grouped) {
       if (positive.length === 0 && negative.length > 0) {

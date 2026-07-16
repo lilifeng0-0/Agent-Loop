@@ -172,7 +172,7 @@ export interface EvolveDoneData {
   /** 是否有验证结果 */
   hasValidations?: boolean
   /** Self-Harness 聚类分析证据包 */
-  evidenceBundle?: import('../evolution/mining/failure-clusterer').EvidenceBundle | null
+  evidenceBundle?: import('../evolution/mining/failure-clusterer.js').EvidenceBundle | null
 }
 
 /** 进化错误数据 */
@@ -195,6 +195,46 @@ export interface EvolveStatusData {
   isRunning: boolean
   /** 进度百分比 */
   progress: number
+}
+
+/** 单个 Skill 的进化就绪状态 */
+export interface SkillEvolutionReadiness {
+  /** Skill ID */
+  skillId: string
+  /** Skill 来源 */
+  source: 'builtin' | 'user'
+  /** 是否有有效反馈信号（可进化） */
+  canEvolve: boolean
+  /** 不可进化原因 */
+  reason?: string
+  /** 执行事件总数 */
+  totalEvents: number
+  /** 原始反馈信号数量 */
+  rawSignalCount: number
+  /** 矛盾处理后的有效信号数量 */
+  effectiveSignalCount: number
+  /** 正反馈数量 */
+  positiveSignalCount: number
+  /** 负反馈数量 */
+  negativeSignalCount: number
+  /** 主要反馈类型（按数量降序排列，最多 3 个） */
+  dominantSignalTypes: Array<{ type: string; count: number }>
+  /** 最高置信度 */
+  maxConfidence: number
+  /** 平均置信度 */
+  avgConfidence: number
+}
+
+/** 进化检查结果 */
+export interface EvolutionCheckResult {
+  /** 检查时间戳 */
+  checkedAt: number
+  /** 总 Skill 数量 */
+  totalSkills: number
+  /** 可进化的 Skill 数量 */
+  evolvableCount: number
+  /** 各 Skill 的进化就绪状态 */
+  skills: SkillEvolutionReadiness[]
 }
 
 // ===== Dream 相关 =====
@@ -390,6 +430,10 @@ export const ChatEvents = {
   TOOL_CALL: 'chat:tool_call',
   SKILL_STATUS: 'chat:skill_status',
   DONE: 'chat:done',
+  /** 请求上下文压缩 */
+  COMPACT: 'chat:compact',
+  /** 上下文压缩结果 */
+  COMPACT_RESULT: 'chat:compact_result',
 } as const
 
 /** Evolution 相关事件 */
@@ -428,6 +472,12 @@ export const ABTestEvents = {
   RESULT: 'abtest:result',
 } as const
 
+/** Sandbox 相关事件 */
+export const SandboxEvents = {
+  /** 沙箱状态变更 */
+  STATUS: 'sandbox:status',
+} as const
+
 // ===== V2 WebSocket 事件 =====
 
 /** V2 WebSocket 事件常量 */
@@ -452,6 +502,8 @@ export const V2_WS_EVENTS = {
   BACKGROUND_COMPLETE: 'background:complete',
   /** 后台任务失败 */
   BACKGROUND_ERROR: 'background:error',
+  /** 沙箱状态变更 */
+  SANDBOX_STATUS: 'sandbox:status',
 } as const
 
 // ===== Agent Loop 步骤事件 =====
@@ -667,6 +719,22 @@ export interface BackgroundErrorEventData {
   error: string
 }
 
+/** 沙箱状态变更事件数据 */
+export interface SandboxStatusEventData {
+  /** 沙箱实例状态 */
+  status: import('../sandbox/types.js').SandboxInstanceStatus
+  /** 沙箱实例 ID（无实例时为 null） */
+  instanceId: string | null
+  /** 运行时间（毫秒） */
+  uptime: number
+  /** 已执行命令数 */
+  commandCount: number
+  /** 内存使用量 */
+  memoryUsage: number
+  /** 事件时间戳 */
+  timestamp: string
+}
+
 // ===== 交互式确认相关 =====
 
 /** 请求确认事件数据 */
@@ -703,4 +771,32 @@ export interface ConfirmTimeoutData {
   toolName: string
   /** 超时提示消息 */
   message: string
+}
+
+// ===== 上下文压缩相关 =====
+
+/** 上下文压缩请求数据 */
+export interface ChatCompactRequestData {
+  /** 会话 ID */
+  sessionId: string
+  /** 保留最近 N 轮不压缩（默认 20） */
+  tailKeepCount?: number
+}
+
+/** 上下文压缩结果数据 */
+export interface ChatCompactResultData {
+  /** 压缩批次 ID */
+  batchId: string
+  /** 压缩摘要 */
+  summary: string
+  /** 被压缩的消息数 */
+  compactedCount: number
+  /** 压缩前 token 数 */
+  tokensBefore: number
+  /** 压缩后 token 数 */
+  tokensAfter: number
+  /** 是否跳过压缩 */
+  skipped?: boolean
+  /** 跳过原因 */
+  skipReason?: string
 }

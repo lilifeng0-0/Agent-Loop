@@ -1,4 +1,4 @@
-# DEVELOP.md — Skill Canvas 开发实践指南
+# DEVELOP.md — EvoForge 开发实践指南
 
 > 本文档在用户消息包含编码/开发关键词时条件加载（如 `代码`、`code`、`实现`、`debug`、`修复`、`重构`、`API`、`test`、`build` 等），聚焦于**开发实践**内容。
 
@@ -18,8 +18,8 @@
 
 ```bash
 # 1. 克隆仓库
-git clone <repo-url> skill-canvas
-cd skill-canvas
+git clone <repo-url> evo-forge
+cd evo-forge
 
 # 2. 安装后端依赖
 npm install
@@ -1107,8 +1107,8 @@ GET /api/skills/{skillId}/versions
 
 ```bash
 # .env（生产环境）
-SKILL_CANVAS_API_KEY=<strong-api-key>        # API 认证密钥
-SKILL_CANVAS_ENCRYPTION_KEY=<encryption-key>  # 凭证加密密钥
+EVO_FORGE_API_KEY=<strong-api-key>        # API 认证密钥
+EVO_FORGE_ENCRYPTION_KEY=<encryption-key>  # 凭证加密密钥
 LLM_API_KEY=<your-llm-api-key>               # LLM API 密钥
 ```
 
@@ -1145,7 +1145,7 @@ NODE_ENV=production node dist/server/index.js
 
 1. **API Key 保护**：
    - 所有 API Key 必须通过 `.env` 配置，不提交到 Git
-   - 生产环境必须设置 `SKILL_CANVAS_API_KEY`
+   - 生产环境必须设置 `EVO_FORGE_API_KEY`
    - `.gitignore` 已包含 `.env`
 
 2. **速率限制**：

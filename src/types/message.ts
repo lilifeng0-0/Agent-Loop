@@ -5,7 +5,7 @@
  * 支持文本、工具调用、工具结果和思考内容。
  */
 
-import type { TokenUsage } from './context'
+import type { TokenUsage } from './context.js'
 
 /** 消息角色 */
 export type MessageRole = 'user' | 'assistant' | 'system'
@@ -15,6 +15,10 @@ export type MessageRole = 'user' | 'assistant' | 'system'
  *
  * 对话中的单条消息，包含角色和内容块列表。
  * 一条消息可以包含多种类型的内容块。
+ *
+ * P1-9 修复：新增 nonCompressible 标记，
+ * 标记为不可压缩的消息在压缩/裁剪时会被保留，
+ * 确保系统提示、权限策略、安全规则等关键上下文不被丢失。
  */
 export interface Message {
   /** 消息角色 */
@@ -27,6 +31,19 @@ export interface Message {
   usage?: TokenUsage
   /** 停止原因 */
   stopReason?: string
+  /**
+   * P1-9 修复：不可压缩标记
+   *
+   * 标记为 true 的消息在压缩/裁剪时会被保留，
+   * 不会被 snip/micro-compact/auto-compact 等策略丢弃。
+   *
+   * 适用场景：
+   * - 系统提示（包含 Agent 角色定义和行为规则）
+   * - 权限策略（包含安全规则和 deny list 定义）
+   * - 安全规则（包含操作限制和合规要求）
+   * - CLAUDE.md / DESIGN.md 等项目级上下文
+   */
+  nonCompressible?: boolean
 }
 
 /**

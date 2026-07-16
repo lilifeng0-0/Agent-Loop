@@ -4,6 +4,9 @@
  * 管理 Skill 的版本生命周期，包括创建、查询、回滚和 Pareto 选择。
  * 来自 SkillHone 的核心洞察：决策历史比最终结果更重要。
  *
+ * P1 修复：retryPendingPersists 延迟到版本数据加载后执行，
+ * 避免在空 Map 上执行无效操作。
+ *
  * @module evolution/version/manager
  */
 
@@ -13,11 +16,11 @@ import type {
   DecisionHistory,
   DecisionEntry,
   VersionManager as IVersionManager,
-} from '../../types/version'
-import type { SkillId } from '../../types/skill'
-import type { SkillPatch, PatchValidation } from '../../types/patch'
-import type { VersionStore } from '../../storage/version-store'
-import { createLogger } from '../../utils/logger'
+} from '../../types/version.js'
+import type { SkillId } from '../../types/skill.js'
+import type { SkillPatch, PatchValidation } from '../../types/patch.js'
+import type { VersionStore } from '../../storage/version-store.js'
+import { createLogger } from '../../utils/logger.js'
 
 const logger = createLogger('VersionManager')
 
@@ -41,15 +44,85 @@ export class VersionManager implements IVersionManager {
   /** 版本持久化存储（可选，可用时同步到磁盘） */
   private readonly versionStore?: VersionStore
 
+  /** P1 修复：是否已执行延迟重试 */
+  private retryPendingPersistsExecuted = false
+
   /**
    * @param versionStore - 版本持久化存储（可选，注入后版本操作会同步到磁盘）
    */
   constructor(versionStore?: VersionStore) {
     this.versionStore = versionStore
+    // P1 修复：不再在构造函数中调用 retryPendingPersists()
+    // 改为延迟执行，在首次访问版本数据时触发
+  }
 
-    // P1-4 修复：启动时重试未持久化的版本
-    if (this.versionStore) {
-      this.retryPendingPersists()
+  /**
+   * P1 修复：确保延迟重试已执行
+   *
+   * 在首次访问版本数据时触发，确保版本数据已从磁盘加载。
+   * 如果 VersionStore 可用，从磁盘加载版本数据后重试未持久化的版本。
+   */
+  private async ensureRetryPendingPersists(): Promise<void> {
+    if (this.retryPendingPersistsExecuted || !this.versionStore) return
+    this.retryPendingPersistsExecuted = true
+
+    // 从磁盘加载版本数据
+    await this.loadFromDisk()
+
+    // 然后重试未持久化的版本
+    await this.retryPendingPersists()
+  }
+
+  /**
+   * P1 修复：从磁盘加载版本数据
+   *
+   * 如果 VersionStore 可用，从磁盘加载所有 Skill 的版本数据到内存。
+   * 通过扫描版本存储目录获取所有 skillId 列表。
+   */
+  private async loadFromDisk(): Promise<void> {
+    if (!this.versionStore) return
+
+    try {
+      // 尝试通过 VersionStore 的内部存储目录获取 skillId 列表
+      // VersionStore 的目录结构: .versions/{skillId}/versions.json
+      const storeDir = (this.versionStore as unknown as { storeDir: string }).storeDir
+      if (!storeDir) return
+
+      const fs = await import('node:fs/promises')
+      let entries: string[]
+      try {
+        entries = await fs.readdir(storeDir)
+      } catch {
+        // 目录不存在，无版本数据
+        return
+      }
+
+      for (const skillId of entries) {
+        try {
+          const versions = await this.versionStore.getVersions(skillId as SkillId)
+          if (versions.length > 0) {
+            this.versions.set(skillId as SkillId, versions)
+
+            // 恢复活跃版本号
+            const activeVersion = await this.versionStore.getActiveVersion(skillId as SkillId)
+            if (activeVersion !== undefined) {
+              this.activeVersions.set(skillId as SkillId, activeVersion)
+            }
+          }
+        } catch (error) {
+          logger.warn(
+            `加载 Skill "${skillId}" 版本数据失败: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          )
+        }
+      }
+    } catch (error) {
+      logger.warn(
+        `从磁盘加载版本数据失败: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
     }
   }
 
@@ -166,6 +239,8 @@ export class VersionManager implements IVersionManager {
         lastUpdated: Date.now(),
       },
       status: validation.passed ? 'active' : 'rejected',
+      crossBackendStatus: 'unverified',
+      llmBackend: undefined, // 由 EvolutionOrchestrator 在调用后补充
     }
 
     // 添加到版本列表
@@ -180,7 +255,8 @@ export class VersionManager implements IVersionManager {
       this.addDecisionEntry(skillId, newSkillVersion, patch)
     }
 
-    // 持久化到磁盘（如果有 VersionStore）
+    // P1-11 修复：先持久化到磁盘，再确认内存状态
+    // 如果持久化失败，回滚内存状态到写入前的值
     if (this.versionStore) {
       try {
         await this.persistWithRetry(async () => {
@@ -191,12 +267,35 @@ export class VersionManager implements IVersionManager {
         })
       } catch (error) {
         logger.warn(
-          `版本持久化失败（已重试），内存已更新但磁盘未同步: ${
+          `版本持久化失败（已重试），回滚内存状态: ${
             error instanceof Error ? error.message : String(error)
           }`,
         )
-        // 标记不一致状态
+
+        // P1-11 修复：回滚内存状态 — 移除刚添加的版本
+        const versionsAfterFailure = this.versions.get(skillId) ?? []
+        const rollbackVersions = versionsAfterFailure.filter(v => v.version !== newVersion)
+        this.versions.set(skillId, rollbackVersions)
+
+        // 回滚活跃版本号
+        if (validation.passed) {
+          // 恢复之前的活跃版本号
+          this.activeVersions.set(skillId, activeVersion)
+          // 恢复之前活跃版本的状态
+          const previousActive = rollbackVersions.find(v => v.version === activeVersion)
+          if (previousActive && previousActive.status === 'superseded') {
+            previousActive.status = 'active'
+          }
+        }
+
+        // 标记不一致状态，供启动时重试
         newSkillVersion._persistPending = true
+
+        throw new Error(
+          `版本持久化失败，内存已回滚: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        )
       }
     }
 
@@ -206,10 +305,14 @@ export class VersionManager implements IVersionManager {
   /**
    * 获取当前活跃版本
    *
+   * P1 修复：首次访问时触发延迟重试，确保版本数据已从磁盘加载。
+   *
    * @param skillId - Skill ID
    * @returns 当前活跃版本，如果没有活跃版本则返回 undefined
    */
-  getActiveVersion(skillId: SkillId): SkillVersion | undefined {
+  async getActiveVersion(skillId: SkillId): Promise<SkillVersion | undefined> {
+    await this.ensureRetryPendingPersists()
+
     const versions = this.versions.get(skillId) ?? []
     const activeVersionNum = this.activeVersions.get(skillId)
 
@@ -229,10 +332,14 @@ export class VersionManager implements IVersionManager {
   /**
    * 获取所有版本
    *
+   * P1 修复：首次访问时触发延迟重试，确保版本数据已从磁盘加载。
+   *
    * @param skillId - Skill ID
    * @returns 版本列表（按版本号排序）
    */
-  getVersions(skillId: SkillId): SkillVersion[] {
+  async getVersions(skillId: SkillId): Promise<SkillVersion[]> {
+    await this.ensureRetryPendingPersists()
+
     const versions = this.versions.get(skillId) ?? []
     return [...versions].sort((a, b) => a.version - b.version)
   }
@@ -241,6 +348,8 @@ export class VersionManager implements IVersionManager {
    * 回滚到指定版本
    *
    * 将指定版本设为活跃版本，当前活跃版本标记为 superseded。
+   *
+   * P1-11 修复：先持久化再更新内存。持久化失败时内存不变。
    *
    * @param skillId - Skill ID
    * @param version - 目标版本号
@@ -253,6 +362,28 @@ export class VersionManager implements IVersionManager {
       throw new Error(`Skill "${skillId}" 不存在版本 ${version}`)
     }
 
+    // P1-11 修复：先持久化到磁盘，再更新内存
+    // 如果持久化失败，内存状态不变
+    if (this.versionStore) {
+      try {
+        await this.persistWithRetry(async () => {
+          await this.versionStore!.rollback(skillId, version)
+        })
+      } catch (error) {
+        logger.warn(
+          `回滚持久化失败（已重试），内存未更新: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        )
+        throw new Error(
+          `回滚持久化失败，内存未更新: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        )
+      }
+    }
+
+    // 持久化成功，更新内存状态
     // 将当前活跃版本标记为 superseded
     const currentActive = this.activeVersions.get(skillId)
     if (currentActive !== undefined) {
@@ -265,21 +396,6 @@ export class VersionManager implements IVersionManager {
     // 将目标版本设为活跃
     targetVersion.status = 'active'
     this.activeVersions.set(skillId, version)
-
-    // 持久化到磁盘（如果有 VersionStore）
-    if (this.versionStore) {
-      try {
-        await this.persistWithRetry(async () => {
-          await this.versionStore!.rollback(skillId, version)
-        })
-      } catch (error) {
-        logger.warn(
-          `回滚持久化失败（已重试），内存已更新但磁盘未同步: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        )
-      }
-    }
   }
 
   /**
@@ -411,6 +527,93 @@ export class VersionManager implements IVersionManager {
   private static readonly PERSIST_RETRY_DELAY = 500
 
   /**
+   * P1-11 修复：一致性校验 — 检查内存与磁盘状态是否一致
+   *
+   * 在启动时调用，检测内存中的版本数据与磁盘上的版本数据是否一致。
+   * 如果发现不一致，以磁盘数据为准重建内存状态。
+   *
+   * @returns 不一致的 Skill ID 列表（空数组表示全部一致）
+   */
+  async verifyConsistency(): Promise<SkillId[]> {
+    if (!this.versionStore) return []
+
+    await this.ensureRetryPendingPersists()
+
+    const inconsistencies: SkillId[] = []
+
+    for (const [skillId, memoryVersions] of this.versions) {
+      try {
+        const diskVersions = await this.versionStore.getVersions(skillId)
+        const diskActiveVersion = await this.versionStore.getActiveVersion(skillId)
+        const memoryActiveVersion = this.activeVersions.get(skillId)
+
+        // 检查版本数量是否一致
+        if (diskVersions.length !== memoryVersions.length) {
+          logger.warn(
+            `P1-11: Skill "${skillId}" 版本数量不一致 — 内存: ${memoryVersions.length}, 磁盘: ${diskVersions.length}。以磁盘为准。`
+          )
+          inconsistencies.push(skillId)
+          // 以磁盘为准重建内存
+          this.versions.set(skillId, diskVersions)
+          if (diskActiveVersion !== undefined) {
+            this.activeVersions.set(skillId, diskActiveVersion)
+          } else {
+            this.activeVersions.delete(skillId)
+          }
+          continue
+        }
+
+        // 检查活跃版本号是否一致
+        if (diskActiveVersion !== memoryActiveVersion) {
+          logger.warn(
+            `P1-11: Skill "${skillId}" 活跃版本不一致 — 内存: ${memoryActiveVersion}, 磁盘: ${diskActiveVersion}。以磁盘为准。`
+          )
+          inconsistencies.push(skillId)
+          if (diskActiveVersion !== undefined) {
+            this.activeVersions.set(skillId, diskActiveVersion)
+          } else {
+            this.activeVersions.delete(skillId)
+          }
+        }
+
+        // 检查每个版本的状态是否一致
+        for (const memoryVersion of memoryVersions) {
+          const diskVersion = diskVersions.find(v => v.version === memoryVersion.version)
+          if (!diskVersion) {
+            logger.warn(
+              `P1-11: Skill "${skillId}" 版本 v${memoryVersion.version} 在内存中存在但磁盘不存在。以磁盘为准。`
+            )
+            inconsistencies.push(skillId)
+            this.versions.set(skillId, diskVersions)
+            break
+          }
+          if (memoryVersion.status !== diskVersion.status) {
+            logger.warn(
+              `P1-11: Skill "${skillId}" 版本 v${memoryVersion.version} 状态不一致 — 内存: ${memoryVersion.status}, 磁盘: ${diskVersion.status}。以磁盘为准。`
+            )
+            memoryVersion.status = diskVersion.status
+            if (!inconsistencies.includes(skillId)) {
+              inconsistencies.push(skillId)
+            }
+          }
+        }
+      } catch (error) {
+        logger.warn(
+          `P1-11: Skill "${skillId}" 一致性校验失败: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        )
+      }
+    }
+
+    if (inconsistencies.length > 0) {
+      logger.info(`P1-11: 一致性校验完成，发现 ${inconsistencies.length} 个不一致的 Skill: ${inconsistencies.join(', ')}`)
+    }
+
+    return inconsistencies
+  }
+
+  /**
    * 带重试的持久化操作
    *
    * 对持久化操作进行最多 3 次重试，每次间隔 500ms。
@@ -425,6 +628,7 @@ export class VersionManager implements IVersionManager {
         await operation()
         return
       } catch (error) {
+        logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
         lastError = error instanceof Error ? error : new Error(String(error))
         if (attempt < VersionManager.PERSIST_MAX_RETRIES) {
           await new Promise(resolve => setTimeout(resolve, VersionManager.PERSIST_RETRY_DELAY * attempt))

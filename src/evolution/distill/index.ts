@@ -4,11 +4,11 @@
  * @module evolution/distill
  */
 
-export { DistillAgent } from './distill-agent'
+export { DistillAgent } from './distill-agent.js'
 export type {
   DistillConfig,
   DistillResult,
   DistillHistoricalPatterns,
   Pattern,
   PendingSkill,
-} from './distill-agent'
+} from './distill-agent.js'

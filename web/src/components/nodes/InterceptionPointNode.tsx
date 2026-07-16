@@ -13,12 +13,13 @@
  *   - 判定拦截点条件分支（decide 循环条件 + 迭代状态）
  */
 
-import { memo, useState, useEffect, type ReactNode, type CSSProperties } from 'react'
+import { memo, useState, useEffect, useCallback, type ReactNode, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import { Handle, Position, type NodeProps } from '@xyflow/react'
+import { Handle, Position, useReactFlow, type NodeProps } from '@xyflow/react'
 import {
   Funnel, Brain, Wrench, Sparkle, GitBranch, Users, ArrowClockwise,
   Plus, CaretDown, CaretRight, X, Scroll, PencilSimple, Robot,
+  ShieldCheck,
 } from '@phosphor-icons/react'
 import { colorToRgb } from '../../utils/colorUtils'
 import type { InterceptionPointNodeData, InterceptionPointRuntimeState, InterceptionPointLogEntry } from '../../types'
@@ -29,7 +30,7 @@ import { SkillSelectorModal } from '../SkillSelectorModal'
 import { InterceptionPointLogPanel } from '../InterceptionPointLogPanel'
 import { MultiAgentPanel } from '../MultiAgentPanel'
 
-/** 拦截点图标映射表 */
+/** 拦截点图标映射表（与 shared-icon-map.tsx 独立，因 key 命名和语义不同） */
 const interceptionPointIconMap: Record<string, ReactNode> = {
   filter: <Funnel size={20} />,
   brain: <Brain size={20} />,
@@ -38,6 +39,7 @@ const interceptionPointIconMap: Record<string, ReactNode> = {
   fork: <GitBranch size={20} />,
   users: <Users size={20} />,
   'arrow-clockwise': <ArrowClockwise size={20} />,
+  shield: <ShieldCheck size={20} />,
 }
 
 /** 节点状态 → 颜色映射 */
@@ -76,33 +78,6 @@ const forkAgentStatusConfig: Record<string, { text: string; color: string; anima
 /** 空日志数组常量（稳定引用，避免 getSnapshot 无限循环） */
 const EMPTY_LOGS: InterceptionPointLogEntry[] = []
 
-/** 脉冲动画 keyframes 样式 ID（全局只注入一次） */
-let pulseStyleInjected = false
-
-/** 注入脉冲动画 keyframes 到 document head */
-function injectPulseAnimation() {
-  if (pulseStyleInjected || typeof document === 'undefined') return
-  const style = document.createElement('style')
-  style.id = 'interception-point-pulse-animation'
-  style.textContent = `
-    @keyframes ip-pulse {
-      0% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.4); }
-      70% { box-shadow: 0 0 0 8px rgba(59, 130, 246, 0); }
-      100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
-    }
-    @keyframes ip-dot-pulse {
-      0% { transform: scale(1); opacity: 1; }
-      50% { transform: scale(1.6); opacity: 0.6; }
-      100% { transform: scale(1); opacity: 1; }
-    }
-    @keyframes ip-blink {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.4; }
-    }
-  `
-  document.head.appendChild(style)
-  pulseStyleInjected = true
-}
 
 /** 根据 skill ID（kebab-case）查找显示标签 */
 function getSkillLabel(skillId: string): string {
@@ -118,12 +93,28 @@ function InterceptionPointNodeComponent({ data, selected, id }: NodeProps) {
   const isEnabled = d.enabled !== false
   const [isExpanded, setIsExpanded] = useState(d.isExpanded ?? false)
 
+  // React Flow viewport（用于计算节点屏幕坐标）
+  const { getViewport } = useReactFlow()
+
   // 正在编辑参数的 Skill ID（用于打开 SkillParamEditor）
   const [editingSkillId, setEditingSkillId] = useState<string | null>(null)
   const [editingSkillName, setEditingSkillName] = useState<string>('')
 
   // 是否显示 Skill 选择器弹窗
   const [showSkillSelector, setShowSkillSelector] = useState(false)
+
+  // 计算 SkillSelectorModal 的位置（节点屏幕坐标）
+  const getSelectorPosition = useCallback(() => {
+    const viewport = getViewport()
+    const node = useFlowStore.getState().nodes.find(n => n.id === id)
+    if (!node) return { x: 100, y: 100 }
+
+    // 转换为屏幕坐标
+    const screenX = node.position.x * viewport.zoom + viewport.x
+    const screenY = node.position.y * viewport.zoom + viewport.y
+
+    return { x: screenX, y: screenY }
+  }, [id, getViewport])
 
   // 是否显示日志面板
   const [showLogPanel, setShowLogPanel] = useState(false)
@@ -134,10 +125,11 @@ function InterceptionPointNodeComponent({ data, selected, id }: NodeProps) {
   // 从 store 获取 Agent 列表
   const agents = useFlowStore((s) => s.agents)
 
-  // 注入动画样式
+
+  // 同步 store 中的 isExpanded 到本地 state
   useEffect(() => {
-    injectPulseAnimation()
-  }, [])
+    setIsExpanded(d.isExpanded ?? false)
+  }, [d.isExpanded])
 
   // 从 store 获取运行时状态
   const runtimeState = useFlowStore(
@@ -179,7 +171,9 @@ function InterceptionPointNodeComponent({ data, selected, id }: NodeProps) {
   /** 点击切换展开/收起 */
   const handleToggleExpand = (e: React.MouseEvent) => {
     e.stopPropagation()
-    setIsExpanded(!isExpanded)
+    const nextExpanded = !isExpanded
+    setIsExpanded(nextExpanded)
+    setNodeData(id, { isExpanded: nextExpanded })
   }
 
   /** 移除 Skill */
@@ -219,6 +213,11 @@ function InterceptionPointNodeComponent({ data, selected, id }: NodeProps) {
 
     try {
       const template = JSON.parse(dataStr)
+      // P2-46: 拖拽数据格式校验
+      if (!template || typeof template !== 'object' || typeof template.subType !== 'string') {
+        console.warn('[InterceptionPointNode] 拖拽数据格式校验失败，缺少 subType 字段')
+        return
+      }
       if (template && template.subType) {
         // subType 是 camelCase，需要查找对应的 manifest.id（kebab-case）
         const entry = useSkillRegistryStore.getState().entries.find(
@@ -242,6 +241,10 @@ function InterceptionPointNodeComponent({ data, selected, id }: NodeProps) {
     const val = parseInt(e.target.value, 10)
     if (!isNaN(val) && val > 0) {
       setNodeData(id, { maxIterations: val })
+    } else {
+      // 拒绝非法值，回滚到当前有效值
+      const currentMaxIter = d.maxIterations ?? 10
+      setNodeData(id, { maxIterations: currentMaxIter })
     }
   }
 
@@ -314,7 +317,7 @@ function InterceptionPointNodeComponent({ data, selected, id }: NodeProps) {
         display: 'flex',
         alignItems: 'center',
         gap: 4,
-        animation: config.animate ? 'ip-blink 1.5s ease-in-out infinite' : undefined,
+            animation: config.animate ? 'ip-blink calc(var(--transition-status-pulse) * var(--animation-enabled)) ease-in-out infinite' : undefined,
       }}>
         {config.text}
       </div>
@@ -343,7 +346,7 @@ function InterceptionPointNodeComponent({ data, selected, id }: NodeProps) {
             display: 'flex',
             alignItems: 'center',
             gap: 4,
-            animation: faConfig.animate ? 'ip-blink 1.5s ease-in-out infinite' : undefined,
+            animation: faConfig.animate ? 'ip-blink calc(var(--transition-status-pulse) * var(--animation-enabled)) ease-in-out infinite' : undefined,
           }}>
             {faConfig.text}
           </div>
@@ -488,8 +491,8 @@ function InterceptionPointNodeComponent({ data, selected, id }: NodeProps) {
   const renderMultiAgentPanel = (): ReactNode => {
     if (d.interceptionPointId !== 'output') return null
 
-    // 过滤出活跃的 fork Agent
-    const forkAgents = agents.filter((a) => a.type === 'fork')
+    // 过滤出活跃的 fork/sub Agent
+    const forkAgents = agents.filter((a) => a.type === 'fork' || a.type === 'sub')
     if (forkAgents.length === 0) return null
 
     return (
@@ -550,7 +553,7 @@ function InterceptionPointNodeComponent({ data, selected, id }: NodeProps) {
                   borderRadius: '50%',
                   background: statusColor,
                   flexShrink: 0,
-                  animation: agent.status === 'running' ? 'ip-dot-pulse 1.5s ease-in-out infinite' : undefined,
+                  animation: agent.status === 'running' ? 'ip-dot-pulse calc(var(--transition-status-pulse) * var(--animation-enabled)) ease-in-out infinite' : undefined,
                 }} />
               </div>
             )
@@ -574,11 +577,14 @@ function InterceptionPointNodeComponent({ data, selected, id }: NodeProps) {
         transform: 'scale(1.03)',
         boxShadow: `0 0 12px ${accentColor}40`,
       }
-    : {}
+    : {
+        transform: 'scale(1)',
+        boxShadow: 'none',
+      }
 
   return (
     <div
-      className={`node-card ${d.isActive ? 'node-active' : ''} ${currentStatus === 'running' ? 'node-breathing' : ''}`}
+      className={`node-card ${d.isActive ? 'node-active' : ''} ${d.status === 'running' ? 'node-breathing' : ''}`}
       style={{
         minWidth: 200,
         maxWidth: 280,
@@ -591,7 +597,7 @@ function InterceptionPointNodeComponent({ data, selected, id }: NodeProps) {
         borderLeftWidth: selected ? 4 : 1,
         position: 'relative',
         opacity: isEnabled ? 1 : 0.5,
-        transition: 'opacity 300ms ease, border-color 150ms ease, border-left-width 150ms ease',
+        transition: 'opacity var(--transition-slow), border-color var(--transition-base), border-left-width var(--transition-spring), box-shadow var(--transition-slow)',
         cursor: 'pointer',
         ['--node-accent-rgb' as string]: colorToRgb(accentColor),
         ...dragOverStyle,
@@ -651,7 +657,8 @@ function InterceptionPointNodeComponent({ data, selected, id }: NodeProps) {
           borderRadius: '50%',
           backgroundColor: statusColors[currentStatus] ?? 'var(--color-text-tertiary)',
           border: '1px solid var(--color-canvas)',
-          animation: currentStatus === 'running' ? 'ip-dot-pulse 1.5s ease-in-out infinite' : undefined,
+          transition: 'background-color var(--transition-base)',
+          animation: currentStatus === 'running' ? 'ip-dot-pulse calc(var(--transition-status-pulse) * var(--animation-enabled)) ease-in-out infinite' : undefined,
         }}
       />
 
@@ -776,6 +783,8 @@ function InterceptionPointNodeComponent({ data, selected, id }: NodeProps) {
         <div style={{
           borderTop: '1px solid var(--color-border)',
           padding: '6px 14px 10px',
+          maxHeight: 300,
+          overflowY: 'auto',
         }}>
           {/* 描述 */}
           <div style={{
@@ -1037,7 +1046,8 @@ function InterceptionPointNodeComponent({ data, selected, id }: NodeProps) {
       {showSkillSelector && createPortal(
         <SkillSelectorModal
           placeholderNodeId={id}
-          position={{ x: 100, y: 100 }}
+          position={getSelectorPosition()}
+          anchorAlign="left"
           onClose={() => setShowSkillSelector(false)}
           onSelect={(skillType: string, _modelName: string | null) => {
             // skillType 是 camelCase（如 promptAssembly），需要转换为 kebab-case 的 manifest.id

@@ -13,10 +13,12 @@ import {
   Brain, Hammer, Dna, ArrowDown, ArrowUp, GearSix, MagnifyingGlass,
   FileText, FloppyDisk, Broom, Package, ShieldChevron, ShieldCheck,
   Plugs, FlowArrow, Users, ArrowsClockwise, Plug, CheckCircle,
-  Lightbulb, Funnel, GitBranch,
+  Lightbulb, Funnel, GitBranch, CaretDown, CaretRight, Terminal,
 } from '@phosphor-icons/react'
 import type { NodeTemplate } from '../types'
 import { useSkillRegistryStore, INTERCEPTION_POINTS, INTERCEPTION_POINT_ORDER, type InterceptionPointId, type SkillEntry } from '../store/useSkillRegistryStore'
+import { NodeTooltip } from './NodeTooltip'
+import { INTERCEPTION_POINT_TOOLTIPS, NON_SKILL_NODE_TOOLTIPS, getSkillTooltip } from '../config/node-tooltip-descriptions'
 
 /* ---- 图标映射（动态生成兜底） ---- */
 
@@ -57,6 +59,7 @@ const baseIconMap: Record<string, ReactNode> = {
   mcpIntegration: <Plug size={18} />,
   verificationAgent: <CheckCircle size={18} />,
   promptOptimize: <Lightbulb size={18} />,
+  terminal: <Terminal size={18} />,
 }
 
 /** 获取图标：优先从映射表查找，兜底使用默认图标 */
@@ -101,6 +104,41 @@ interface NodePanelProps {
 
 export function NodePanel({ onOpenSettings }: NodePanelProps) {
   const [search, setSearch] = useState('')
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
+
+  /** 切换拦截点分组的折叠/展开状态 */
+  const toggleGroupCollapse = (groupId: InterceptionPointId) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev)
+      if (next.has(groupId)) {
+        next.delete(groupId)
+      } else {
+        next.add(groupId)
+      }
+      return next
+    })
+  }
+
+  /** 判断分组是否折叠（搜索时自动展开匹配的分组） */
+  const isGroupCollapsed = (groupId: InterceptionPointId): boolean => {
+    // 搜索时，如果该分组出现在过滤结果中，则自动展开
+    if (search) {
+      const ip = INTERCEPTION_POINTS.find((p) => p.id === groupId)
+      if (ip) {
+        const nameMatch = ip.label.toLowerCase().includes(search.toLowerCase()) ||
+          ip.description.toLowerCase().includes(search.toLowerCase())
+        if (nameMatch) return false
+        // 检查分组下是否有匹配的 Skill
+        const group = interceptionPointGroups.get(groupId) ?? []
+        const hasMatchingSkill = group.some((e) =>
+          e.manifest.label.toLowerCase().includes(search.toLowerCase()) ||
+          e.manifest.description.toLowerCase().includes(search.toLowerCase())
+        )
+        if (hasMatchingSkill) return false
+      }
+    }
+    return collapsedGroups.has(groupId)
+  }
 
   // 从 SkillRegistryStore 动态获取
   const initialize = useSkillRegistryStore((s) => s.initialize)
@@ -173,7 +211,16 @@ export function NodePanel({ onOpenSettings }: NodePanelProps) {
         <span style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-medium)' }}>
           Agent Loop
         </span>
-        <button className="icon-btn" onClick={onOpenSettings} title="设置">
+        <button
+          className="icon-btn"
+          onClick={() => onOpenSettings?.()}
+          disabled={!onOpenSettings}
+          title={onOpenSettings ? '设置' : '设置不可用'}
+          style={onOpenSettings ? undefined : {
+            opacity: 0.4,
+            cursor: 'not-allowed',
+          }}
+        >
           <GearSix size={18} />
         </button>
       </div>
@@ -244,134 +291,153 @@ export function NodePanel({ onOpenSettings }: NodePanelProps) {
 
           return (
             <div key={ip.id}>
-              {/* 拦截点标题 */}
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '6px 12px',
-                  cursor: 'default',
-                }}
+              {/* 拦截点标题（可点击折叠/展开） */}
+              <NodeTooltip
+                content={INTERCEPTION_POINT_TOOLTIPS[ip.id] ?? { title: ip.label, purpose: ip.description, usage: '' }}
+                color={ip.color}
               >
-                {/* 拦截点图标 */}
-                <span style={{ color: ip.color, display: 'flex', alignItems: 'center' }}>
-                  {getIcon(ip.icon)}
-                </span>
-                {/* 拦截点名称 */}
-                <span style={{
-                  color: 'var(--color-text)',
-                  fontSize: 'var(--text-sm)',
-                  fontWeight: 600,
-                  flex: 1,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}>
-                  {ip.label}
-                </span>
-                {/* Skill 数量 */}
-                <span style={{
-                  fontSize: 10,
-                  color: ip.color,
-                  background: `${ip.color}20`,
-                  padding: '0 5px',
-                  borderRadius: 6,
-                  flexShrink: 0,
-                }}>
-                  {group.length}
-                </span>
-              </div>
-
-              {/* 拦截点下的 Skill 列表 */}
-              {filteredGroup.map((entry) => {
-                const subType = entry.subType ?? entry.manifest.id
-                const template: NodeTemplate = {
-                  type: 'skillNode',
-                  label: entry.manifest.label || entry.manifest.id,
-                  description: entry.manifest.description || '',
-                  category: entry.manifest.category,
-                  icon: entry.manifest.icon || subType,
-                  color: ip.color,
-                  nodeType: 'skillNode',
-                  subType,
-                  skillKind: entry.manifest.type,
-                }
-
-                return (
-                  <div
-                    key={`${ip.id}-${entry.manifest.id}`}
-                    className="list-item"
-                    draggable
-                    onDragStart={(e) => onDragStart(e, template)}
-                    title={entry.manifest.description}
-                    style={{ paddingLeft: 28 }}
-                  >
-                    {/* Skill 图标 */}
-                    <span style={{ color: ip.color, display: 'flex', alignItems: 'center' }}>
-                      {getIcon(entry.manifest.icon || subType)}
-                    </span>
-                    {/* Skill 标签 */}
-                    <span style={{
-                      color: 'var(--color-text)',
-                      fontSize: 'var(--text-sm)',
-                      flex: 1,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}>
-                      {entry.manifest.label}
-                    </span>
-                    {/* 来源标识 */}
-                    {entry.source === 'mcp' && (
-                      <span style={{
-                        fontSize: 9,
-                        padding: '1px 4px',
-                        borderRadius: 3,
-                        background: 'var(--color-surface)',
-                        color: 'var(--color-text-tertiary)',
-                        flexShrink: 0,
-                      }}>
-                        MCP{entry.mcpServerName ? `:${entry.mcpServerName}` : ''}
-                      </span>
-                    )}
-                    {/* 脚本类型标识 */}
-                    {entry.manifest.type === 'script' && (
-                      <span style={{
-                        fontSize: 9,
-                        padding: '1px 4px',
-                        borderRadius: 3,
-                        background: 'var(--color-success)20',
-                        color: 'var(--color-success)',
-                        flexShrink: 0,
-                      }}>
-                        PY
-                      </span>
-                    )}
-                    {/* 类型色点 */}
-                    <span style={{
-                      width: '8px',
-                      height: '8px',
-                      borderRadius: '50%',
-                      flexShrink: 0,
-                      backgroundColor: ip.color,
-                    }} />
-                  </div>
-                )
-              })}
-
-              {/* 无 Skill 时显示提示 */}
-              {group.length === 0 && (
-                <div style={{
-                  paddingLeft: 28,
-                  paddingRight: 12,
-                  padding: '4px 12px 4px 28px',
-                  fontSize: 11,
-                  color: 'var(--color-text-tertiary)',
-                  fontStyle: 'italic',
-                }}>
-                  {ip.id === 'llm' ? 'LLM 模型调用' : '无挂载 Skill'}
+                <div
+                  onClick={() => toggleGroupCollapse(ip.id)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '6px 12px',
+                    cursor: 'pointer',
+                    userSelect: 'none',
+                  }}
+                >
+                  {/* 折叠/展开图标 */}
+                  <span style={{ color: 'var(--color-text-tertiary)', display: 'flex', alignItems: 'center', width: 14 }}>
+                    {isGroupCollapsed(ip.id) ? <CaretRight size={12} /> : <CaretDown size={12} />}
+                  </span>
+                  {/* 拦截点图标 */}
+                  <span style={{ color: ip.color, display: 'flex', alignItems: 'center' }}>
+                    {getIcon(ip.icon)}
+                  </span>
+                  {/* 拦截点名称 */}
+                  <span style={{
+                    color: 'var(--color-text)',
+                    fontSize: 'var(--text-sm)',
+                    fontWeight: 600,
+                    flex: 1,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}>
+                    {ip.label}
+                  </span>
+                  {/* Skill 数量 */}
+                  <span style={{
+                    fontSize: 10,
+                    color: ip.color,
+                    background: `${ip.color}20`,
+                    padding: '0 5px',
+                    borderRadius: 6,
+                    flexShrink: 0,
+                  }}>
+                    {group.length}
+                  </span>
                 </div>
+              </NodeTooltip>
+
+              {/* 拦截点下的 Skill 列表（折叠时隐藏） */}
+              {!isGroupCollapsed(ip.id) && (
+                <>
+                  {filteredGroup.map((entry) => {
+                    const subType = entry.subType ?? entry.manifest.id
+                    const template: NodeTemplate = {
+                      type: 'skillNode',
+                      label: entry.manifest.label || entry.manifest.id,
+                      description: entry.manifest.description || '',
+                      category: entry.manifest.category,
+                      icon: entry.manifest.icon || subType,
+                      color: ip.color,
+                      nodeType: 'skillNode',
+                      subType,
+                      skillKind: entry.manifest.type,
+                    }
+
+                    return (
+                      <NodeTooltip
+                        key={`${ip.id}-${entry.manifest.id}`}
+                        content={getSkillTooltip(entry.manifest.label, entry.manifest.description, ip.label)}
+                        color={ip.color}
+                      >
+                        <div
+                          className="list-item"
+                          draggable
+                          onDragStart={(e) => onDragStart(e, template)}
+                          style={{ paddingLeft: 44 }}
+                        >
+                          {/* Skill 图标 */}
+                          <span style={{ color: ip.color, display: 'flex', alignItems: 'center' }}>
+                            {getIcon(entry.manifest.icon || subType)}
+                          </span>
+                          {/* Skill 标签 */}
+                          <span style={{
+                            color: 'var(--color-text)',
+                            fontSize: 'var(--text-sm)',
+                            flex: 1,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}>
+                            {entry.manifest.label}
+                          </span>
+                          {/* 来源标识 */}
+                          {entry.source === 'mcp' && (
+                            <span style={{
+                              fontSize: 9,
+                              padding: '1px 4px',
+                              borderRadius: 3,
+                              background: 'var(--color-surface)',
+                              color: 'var(--color-text-tertiary)',
+                              flexShrink: 0,
+                            }}>
+                              MCP{entry.mcpServerName ? `:${entry.mcpServerName}` : ''}
+                            </span>
+                          )}
+                          {/* 脚本类型标识 */}
+                          {entry.manifest.type === 'script' && (
+                            <span style={{
+                              fontSize: 9,
+                              padding: '1px 4px',
+                              borderRadius: 3,
+                              background: 'var(--color-success)20',
+                              color: 'var(--color-success)',
+                              flexShrink: 0,
+                            }}>
+                              PY
+                            </span>
+                          )}
+                          {/* 类型色点 */}
+                          <span style={{
+                            width: '8px',
+                            height: '8px',
+                            borderRadius: '50%',
+                            flexShrink: 0,
+                            backgroundColor: ip.color,
+                          }} />
+                        </div>
+                      </NodeTooltip>
+                    )
+                  })}
+
+                  {/* 无 Skill 时显示提示 */}
+                  {group.length === 0 && (
+                    <div style={{
+                      paddingLeft: 44,
+                      paddingRight: 12,
+                      padding: '4px 12px 4px 44px',
+                      fontSize: 11,
+                      color: 'var(--color-text-tertiary)',
+                      fontStyle: 'italic',
+                    }}>
+                      {ip.id === 'llm' ? 'LLM 模型调用' : '无挂载 Skill'}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )
@@ -384,34 +450,100 @@ export function NodePanel({ onOpenSettings }: NodePanelProps) {
             { type: 'entryNode', label: '入口', description: '接收用户消息', icon: 'entry', color: 'var(--color-warning)', nodeType: 'entryNode' as const, subType: 'entry' },
             { type: 'exitNode', label: '出口', description: '输出到对话框', icon: 'exit', color: 'var(--color-warning)', nodeType: 'exitNode' as const, subType: 'exit' },
           ].map((template) => (
-            <div
+            <NodeTooltip
               key={template.type + '-' + template.subType}
-              className="list-item"
-              draggable
-              onDragStart={(e) => onDragStart(e, template as NodeTemplate)}
-              title={template.description}
+              content={NON_SKILL_NODE_TOOLTIPS[template.subType] ?? { title: template.label, purpose: template.description, usage: '' }}
+              color={template.color}
             >
-              <span style={{ color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center' }}>
-                {getIcon(template.icon)}
-              </span>
-              <span style={{
-                color: 'var(--color-text)',
-                fontSize: 'var(--text-sm)',
-                flex: 1,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}>
-                {template.label}
-              </span>
-              <span style={{
-                width: '8px',
-                height: '8px',
-                borderRadius: '50%',
-                flexShrink: 0,
-                backgroundColor: template.color,
-              }} />
-            </div>
+              <div
+                className="list-item"
+                draggable
+                onDragStart={(e) => onDragStart(e, template as NodeTemplate)}
+              >
+                <span style={{ color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center' }}>
+                  {getIcon(template.icon)}
+                </span>
+                <span style={{
+                  color: 'var(--color-text)',
+                  fontSize: 'var(--text-sm)',
+                  flex: 1,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}>
+                  {template.label}
+                </span>
+                <span style={{
+                  width: '8px',
+                  height: '8px',
+                  borderRadius: '50%',
+                  flexShrink: 0,
+                  backgroundColor: template.color,
+                }} />
+              </div>
+            </NodeTooltip>
+          ))}
+        </div>
+
+        {/* CLI 工具节点 */}
+        <div style={{ marginTop: 8 }}>
+          <div className="panel-section-title" style={{ color: 'var(--color-text-tertiary)', fontSize: 10, letterSpacing: 1 }}>
+            CLI TOOLS
+          </div>
+          {[
+            {
+              type: 'cliNode',
+              label: 'CLI 工具',
+              description: '执行外部 CLI 命令（如 claude code）',
+              icon: 'terminal',
+              color: 'var(--color-success)',
+              nodeType: 'cliNode',
+              subType: 'cli',
+              category: 'function',
+            },
+          ].map((template) => (
+            <NodeTooltip
+              key={template.type + '-' + template.subType}
+              content={NON_SKILL_NODE_TOOLTIPS['cli'] ?? { title: 'CLI 工具', purpose: '执行外部 CLI 命令', usage: '' }}
+              color={template.color}
+            >
+              <div
+                className="list-item"
+                draggable
+                onDragStart={(e) => onDragStart(e, template as NodeTemplate)}
+              >
+                <span style={{ color: template.color, display: 'flex', alignItems: 'center' }}>
+                  {getIcon(template.icon)}
+                </span>
+                <span style={{
+                  color: 'var(--color-text)',
+                  fontSize: 'var(--text-sm)',
+                  flex: 1,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}>
+                  {template.label}
+                </span>
+                <span style={{
+                  fontSize: 9,
+                  padding: '1px 4px',
+                  borderRadius: 3,
+                  background: `${template.color}20`,
+                  color: template.color,
+                  flexShrink: 0,
+                }}>
+                  CLI
+                </span>
+                <span style={{
+                  width: '8px',
+                  height: '8px',
+                  borderRadius: '50%',
+                  flexShrink: 0,
+                  backgroundColor: template.color,
+                }} />
+              </div>
+            </NodeTooltip>
           ))}
         </div>
 
@@ -437,61 +569,65 @@ export function NodePanel({ onOpenSettings }: NodePanelProps) {
             }
 
             return (
-              <div
+              <NodeTooltip
                 key={`user-${entry.manifest.id}`}
-                className="list-item"
-                draggable
-                onDragStart={(e) => onDragStart(e, template)}
-                title={entry.manifest.description}
+                content={getSkillTooltip(entry.manifest.label, entry.manifest.description, '用户自定义')}
+                color="var(--color-orange-bright)"
               >
-                {/* Skill 图标 */}
-                <span style={{ color: 'var(--color-orange-bright)', display: 'flex', alignItems: 'center' }}>
-                  {getIcon(entry.manifest.icon || subType)}
-                </span>
-                {/* Skill 标签 */}
-                <span style={{
-                  color: 'var(--color-text)',
-                  fontSize: 'var(--text-sm)',
-                  flex: 1,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}>
-                  {entry.manifest.label}
-                </span>
-                {/* 用户来源标识 */}
-                <span style={{
-                  fontSize: 9,
-                  padding: '1px 4px',
-                  borderRadius: 3,
-                  background: 'var(--color-orange-bright)', opacity: 0.12,
-                  color: 'var(--color-orange-bright)',
-                  flexShrink: 0,
-                }}>
-                  用户
-                </span>
-                {/* 脚本类型标识 */}
-                {entry.manifest.type === 'script' && (
+                <div
+                  className="list-item"
+                  draggable
+                  onDragStart={(e) => onDragStart(e, template)}
+                >
+                  {/* Skill 图标 */}
+                  <span style={{ color: 'var(--color-orange-bright)', display: 'flex', alignItems: 'center' }}>
+                    {getIcon(entry.manifest.icon || subType)}
+                  </span>
+                  {/* Skill 标签 */}
+                  <span style={{
+                    color: 'var(--color-text)',
+                    fontSize: 'var(--text-sm)',
+                    flex: 1,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}>
+                    {entry.manifest.label}
+                  </span>
+                  {/* 用户来源标识 */}
                   <span style={{
                     fontSize: 9,
                     padding: '1px 4px',
                     borderRadius: 3,
-                    background: 'var(--color-success)20',
-                    color: 'var(--color-success)',
+                    background: 'var(--color-orange-bright)', opacity: 0.12,
+                    color: 'var(--color-orange-bright)',
                     flexShrink: 0,
                   }}>
-                    PY
+                    用户
                   </span>
-                )}
-                {/* 类型色点 */}
-                <span style={{
-                  width: '8px',
-                  height: '8px',
-                  borderRadius: '50%',
-                  flexShrink: 0,
-                  backgroundColor: 'var(--color-orange-bright)',
-                }} />
-              </div>
+                  {/* 脚本类型标识 */}
+                  {entry.manifest.type === 'script' && (
+                    <span style={{
+                      fontSize: 9,
+                      padding: '1px 4px',
+                      borderRadius: 3,
+                      background: 'var(--color-success)20',
+                      color: 'var(--color-success)',
+                      flexShrink: 0,
+                    }}>
+                      PY
+                    </span>
+                  )}
+                  {/* 类型色点 */}
+                  <span style={{
+                    width: '8px',
+                    height: '8px',
+                    borderRadius: '50%',
+                    flexShrink: 0,
+                    backgroundColor: 'var(--color-orange-bright)',
+                  }} />
+                </div>
+              </NodeTooltip>
             )
           })}
 

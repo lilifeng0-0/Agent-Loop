@@ -5,6 +5,10 @@
  * 根据 dataType 不同颜色不同。
  * 标签最多显示 50 字符，超出截断 + "..."
  * 运行时标签有淡入动画。
+ *
+ * 注意：SVG filter/marker 定义已迁移到 SharedSvgDefs（在 FlowCanvas 中全局渲染），
+ * 此组件不再重复渲染 <ElectronGlowFilter />。
+ * dataflow-fadein keyframes 已迁移到 index.css，不再通过 JS 注入。
  */
 
 import { memo } from 'react'
@@ -16,6 +20,7 @@ import {
 } from '@xyflow/react'
 import { useFlowStore } from '../../store/useFlowStore'
 import type { EdgeFlowSummary } from '../../types'
+import { ElectronFlowParticles } from './shared-edge-animations'
 
 /** dataType → 背景色和文字色 */
 const dataTypeColors: Record<string, { bg: string; text: string }> = {
@@ -47,7 +52,7 @@ function DataFlowEdgeComponent({
   animated,
 }: EdgeProps) {
   const isFlowing = (data as { isFlowing?: boolean } | undefined)?.isFlowing ?? false
-  const isInactive = (data as { inactive?: boolean } | undefined)?.inactive ?? false
+  const isInactive = (data as { enabled?: boolean } | undefined)?.enabled === false
 
   // 从 store 获取数据流摘要
   const flowSummary = useFlowStore((s) => s.edgeFlowSummaries[id])
@@ -71,19 +76,6 @@ function DataFlowEdgeComponent({
 
   return (
     <>
-      {/* SVG 电子流辉光滤镜 */}
-      <svg style={{ position: 'absolute', width: 0, height: 0 }}>
-        <defs>
-          <filter id="electron-glow" x="-50%" y="-50%" width="200%" height="200%">
-            <feGaussianBlur in="SourceGraphic" stdDeviation="3" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        </defs>
-      </svg>
-
       {/* 基础连线 */}
       <BaseEdge
         id={id}
@@ -96,36 +88,26 @@ function DataFlowEdgeComponent({
             ? 'var(--color-accent)'
             : (style?.stroke as string ?? 'var(--color-text-tertiary)'),
           opacity: isInactive ? 0.2 : 1,
-          transition: 'opacity 300ms ease',
+          transition: 'opacity var(--transition-slow)',
         }}
       />
 
-      {/* 流动虚线叠加层（更密集的 dasharray） */}
+      {/* 流动虚线叠加层 — dasharray "6 4" 更明显的流动感 */}
       {isFlowing && !isInactive && (
         <path
           d={edgePath}
           fill="none"
           stroke="var(--color-accent)"
           strokeWidth={1.5}
-          strokeDasharray="4 6"
+          strokeDasharray="6 4"
           className="edge-flowing"
-          opacity={0.4}
+          opacity={0.5}
         />
       )}
 
       {/* 电子流粒子 — 3 个粒子错开运动 + 辉光尾迹 */}
       {isFlowing && !isInactive && (
-        <>
-          <circle r={3} fill="#FFD700" opacity={0.9} filter="url(#electron-glow)">
-            <animateMotion dur="1.8s" repeatCount="indefinite" path={edgePath} begin="0s" />
-          </circle>
-          <circle r={2.5} fill="#FFD700" opacity={0.7} filter="url(#electron-glow)">
-            <animateMotion dur="1.8s" repeatCount="indefinite" path={edgePath} begin="0.6s" />
-          </circle>
-          <circle r={2} fill="#FFD700" opacity={0.5} filter="url(#electron-glow)">
-            <animateMotion dur="1.8s" repeatCount="indefinite" path={edgePath} begin="1.2s" />
-          </circle>
-        </>
+        <ElectronFlowParticles edgePath={edgePath} />
       )}
 
       {/* 边标签 */}
@@ -150,7 +132,7 @@ function DataFlowEdgeComponent({
                 : '1px solid var(--color-border)',
               whiteSpace: 'nowrap',
               opacity: isInactive ? 0.3 : 1,
-              transition: 'opacity 300ms ease',
+              transition: 'opacity var(--transition-slow)',
               fontWeight: isDataFlowLabel ? 500 : 400,
               maxWidth: 200,
               overflow: 'hidden',
@@ -166,21 +148,6 @@ function DataFlowEdgeComponent({
       )}
     </>
   )
-}
-
-// 注入淡入动画样式（全局只注入一次）
-let dataFlowStyleInjected = false
-if (typeof document !== 'undefined' && !dataFlowStyleInjected) {
-  const style = document.createElement('style')
-  style.id = 'dataflow-edge-animation'
-  style.textContent = `
-    @keyframes dataflow-fadein {
-      0% { opacity: 0; transform: translate(-50%, -50%) scale(0.9); }
-      100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-    }
-  `
-  document.head.appendChild(style)
-  dataFlowStyleInjected = true
 }
 
 export const DataFlowEdge = memo(DataFlowEdgeComponent)

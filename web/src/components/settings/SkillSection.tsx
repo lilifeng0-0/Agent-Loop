@@ -13,18 +13,48 @@ import {
   DownloadSimple, ShieldCheck, Sparkle, CheckCircle, Warning, X,
   CloudArrowUp, PencilSimple, Trash,
 } from '@phosphor-icons/react'
-import { s, API_BASE } from './shared'
+import { s, API_BASE, safeManagementFetch } from './shared'
+import { slideInDown, useStaggerAnimation, transitions } from './animation-utils'
 import { SkillUploadDialog } from '../SkillUploadDialog'
 import { SkillContentEditor } from '../SkillContentEditor'
 import { useSkillRegistryStore } from '../../store/useSkillRegistryStore'
+import { Toggle } from './Toggle'
 
 /* ---- Skill 数据类型 ---- */
 interface SkillItem {
   id: string
   description: string
   version?: string
-  source: 'builtin' | 'user'
+  source: 'builtin' | 'user' | 'mcp'
+  disabled?: boolean
+  label?: string
+  type?: 'prompt' | 'rules' | 'script'
+  category?: string
+  phase?: string
+  subType?: string
+  icon?: string
+  mcpServerName?: string
 }
+
+/* ---- API 响应类型（与后端 SkillListItemResponse 对齐） ---- */
+interface SkillListItemResponse {
+  id: string
+  version: number
+  type: 'prompt' | 'rules' | 'script'
+  label: string
+  description: string
+  category: 'strategy' | 'function' | 'entry' | 'exit'
+  source: 'builtin' | 'user' | 'mcp'
+  phase: string
+  orderInPhase: number
+  subType: string
+  disabled: boolean
+  icon?: string
+  mcpServerName?: string
+}
+
+/** 加载失败类型 — 区分"无数据"和"加载失败" */
+type LoadErrorType = 'network' | 'rateLimit' | 'server' | 'parse' | null
 
 /* ---- 安装结果类型 ---- */
 interface InstallResult {
@@ -53,6 +83,11 @@ export function SkillSection() {
   const [builtinSkills, setBuiltinSkills] = useState<SkillItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [errorType, setErrorType] = useState<LoadErrorType>(null)
+
+  /* 列表项交错动画 */
+  const getBuiltinSkillStyle = useStaggerAnimation(builtinSkills.length)
+  const getUserSkillStyle = useStaggerAnimation(userSkills.length)
 
   /* Tab 状态 */
   const [activeTab, setActiveTab] = useState<TabId>('builtin')
@@ -74,21 +109,81 @@ export function SkillSection() {
   const updateUserSkillContent = useSkillRegistryStore((s) => s.updateUserSkillContent)
 
   /* ---- 加载 Skill 列表 ---- */
+
+  /**
+   * 将后端 SkillListItemResponse 映射为前端 SkillItem
+   *
+   * 类型安全转换：后端 version 为 number，前端为 string?
+   */
+  const mapToSkillItem = (item: SkillListItemResponse): SkillItem => ({
+    id: item.id,
+    description: item.description,
+    version: item.version != null ? String(item.version) : undefined,
+    source: item.source,
+    disabled: item.disabled,
+    label: item.label,
+    type: item.type,
+    category: item.category,
+    phase: item.phase,
+    subType: item.subType,
+    icon: item.icon,
+    mcpServerName: item.mcpServerName,
+  })
+
+  /**
+   * 安全解析 API 响应
+   *
+   * 兼容两种格式：
+   * 1. 直接数组 [{ id, ... }, ...]
+   * 2. 对象包装 { skills: [{ id, ... }, ...] }
+   *
+   * 同时进行类型安全的字段映射
+   */
+  const parseSkillResponse = (data: unknown): SkillItem[] => {
+    let items: SkillListItemResponse[]
+    if (Array.isArray(data)) {
+      items = data as SkillListItemResponse[]
+    } else if (data && typeof data === 'object' && 'skills' in data) {
+      const skillsArr = (data as { skills: unknown }).skills
+      items = Array.isArray(skillsArr) ? skillsArr as SkillListItemResponse[] : []
+    } else {
+      items = []
+    }
+    return items.map(mapToSkillItem)
+  }
+
   const fetchSkills = useCallback(async () => {
     setLoading(true)
     setError(null)
+    setErrorType(null)
     try {
-      // 并行获取用户 Skill 和全部 Skill
-      const [userRes, allRes] = await Promise.all([
-        fetch(`${API_BASE}/skills?source=user`).catch(() => null),
-        fetch(`${API_BASE}/skills`).catch(() => null),
+      const [userResult, allResult] = await Promise.all([
+        safeManagementFetch<SkillListItemResponse[]>(`${API_BASE}/skills?source=user`),
+        safeManagementFetch<SkillListItemResponse[]>(`${API_BASE}/skills`),
       ])
 
-      const userData = userRes?.ok ? await userRes.json() : []
-      const allData = allRes?.ok ? await allRes.json() : []
+      // 检查是否有失败
+      if (!userResult.ok || !allResult.ok) {
+        const failed = !userResult.ok ? userResult : allResult
+        if (failed.status === 429) {
+          setError('请求过于频繁，请稍后重试')
+          setErrorType('rateLimit')
+        } else if (failed.status === 0) {
+          // status === 0 表示网络异常（fetch 本身抛出错误）
+          setError('无法连接到服务器，请确认后端服务已启动')
+          setErrorType('network')
+        } else {
+          setError(failed.error ?? `加载 Skill 列表失败 (HTTP ${failed.status})`)
+          setErrorType('server')
+        }
+        setUserSkills([])
+        setBuiltinSkills([])
+        setLoading(false)
+        return
+      }
 
-      const userList: SkillItem[] = Array.isArray(userData) ? userData : userData.skills ?? []
-      const allList: SkillItem[] = Array.isArray(allData) ? allData : allData.skills ?? []
+      const userList: SkillItem[] = parseSkillResponse(userResult.data)
+      const allList: SkillItem[] = parseSkillResponse(allResult.data)
 
       setUserSkills(userList)
 
@@ -97,6 +192,7 @@ export function SkillSection() {
       setBuiltinSkills(allList.filter((s: SkillItem) => !userIds.has(s.id)))
     } catch (err: any) {
       setError('加载 Skill 列表失败: ' + (err.message ?? String(err)))
+      setErrorType('network')
       setUserSkills([])
       setBuiltinSkills([])
     }
@@ -153,7 +249,8 @@ export function SkillSection() {
   }
 
   /* ---- 处理上传 Skill ---- */
-  const handleUploadSkill = (skillData: { id: string; label: string; description: string; content: string; fileName: string }) => {
+  const handleUploadSkill = async (skillData: { id: string; label: string; description: string; content: string; fileName: string }) => {
+    // 先注册到前端 store（保持即时响应）
     useSkillRegistryStore.getState().registerSkill({
       manifest: {
         id: skillData.id,
@@ -167,6 +264,28 @@ export function SkillSection() {
       disabled: false,
     })
     useSkillRegistryStore.getState().updateUserSkillContent(skillData.id, skillData.content)
+
+    // 持久化到后端
+    try {
+      const res = await fetch(`${API_BASE}/skills/upload`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: skillData.id,
+          label: skillData.label,
+          description: skillData.description,
+          content: skillData.content,
+        }),
+      })
+
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}))
+        console.warn('[SkillSection] 上传 Skill 到后端失败:', (errBody as Record<string, string>).error ?? `HTTP ${res.status}`)
+      }
+    } catch (err) {
+      console.warn('[SkillSection] 上传 Skill 到后端失败:', err)
+    }
+
     setShowUploadDialog(false)
   }
 
@@ -212,14 +331,36 @@ export function SkillSection() {
           </div>
         </div>
 
-        {/* 错误提示 */}
+        {/* 错误提示 — 区分"加载失败"和"无数据" */}
         {error && (
           <div style={{
-            padding: '8px 12px', borderRadius: 6, fontSize: 13,
+            padding: '10px 12px', borderRadius: 6, fontSize: 13,
             color: 'var(--color-danger)', background: 'rgba(239, 68, 68, 0.1)',
             border: '1px solid rgba(239, 68, 68, 0.2)',
+            display: 'flex', alignItems: 'center', gap: 8,
+            ...slideInDown,
           }}>
-            {error}
+            <Warning size={14} style={{ flexShrink: 0 }} />
+            <span style={{ flex: 1 }}>
+              {errorType === 'rateLimit'
+                ? '请求过于频繁，请稍后重试'
+                : errorType === 'network'
+                ? '无法连接到服务器，请确认后端服务已启动'
+                : error}
+            </span>
+            <button
+              onClick={() => fetchSkills()}
+              style={{
+                padding: '2px 10px', borderRadius: 4, fontSize: 12,
+                border: '1px solid rgba(239, 68, 68, 0.3)',
+                background: 'rgba(239, 68, 68, 0.1)',
+                color: 'var(--color-danger)', cursor: 'pointer',
+                fontFamily: 'var(--font-sans)',
+                whiteSpace: 'nowrap', flexShrink: 0,
+              }}
+            >
+              重试
+            </button>
           </div>
         )}
       </div>
@@ -247,7 +388,7 @@ export function SkillSection() {
             fontSize: 14,
             fontWeight: activeTab === 'builtin' ? 600 : 400,
             fontFamily: 'var(--font-sans)',
-            transition: 'all 0.15s ease',
+            transition: transitions.fast,
           }}
         >
           内置 Skill
@@ -264,7 +405,7 @@ export function SkillSection() {
             fontSize: 14,
             fontWeight: activeTab === 'user' ? 600 : 400,
             fontFamily: 'var(--font-sans)',
-            transition: 'all 0.15s ease',
+            transition: transitions.fast,
           }}
         >
           用户 Skill
@@ -293,12 +434,16 @@ export function SkillSection() {
 
                 {builtinSkills.length === 0 ? (
                   <div style={{ ...s.textSm, ...s.textTertiary, padding: '24px 0', textAlign: 'center' }}>
-                    暂无内置 Skill 数据，请确认后端服务已启动
+                    {error
+                       ? 'Skill 列表加载失败，请尝试上方重试按钮'
+                       : '未找到已注册的 Skill。请确认 skills/ 目录存在且包含有效的 SKILL.md 文件'}
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    {builtinSkills.map((skill) => (
-                      <SkillCard key={skill.id} skill={skill} />
+                    {builtinSkills.map((skill, index) => (
+                      <div key={skill.id} style={getBuiltinSkillStyle(index)}>
+                        <SkillCard skill={skill} />
+                      </div>
                     ))}
                   </div>
                 )}
@@ -361,6 +506,7 @@ export function SkillSection() {
                           ? 'rgba(34, 197, 94, 0.2)'
                           : 'rgba(239, 68, 68, 0.2)'
                       }`,
+                      ...slideInDown,
                     }}>
                       {installResult.success
                         ? <CheckCircle size={14} style={{ color: 'var(--color-success)', flexShrink: 0 }} />
@@ -406,7 +552,7 @@ export function SkillSection() {
                       fontFamily: 'var(--font-sans)',
                       width: '100%',
                       justifyContent: 'center',
-                      transition: 'all 0.15s ease',
+                      transition: transitions.fast,
                     }}
                     onMouseEnter={(e) => {
                       e.currentTarget.style.background = 'var(--color-active)'
@@ -435,16 +581,17 @@ export function SkillSection() {
 
                   {userSkills.length === 0 ? (
                     <div style={{ ...s.textSm, ...s.textTertiary, padding: '16px 0', textAlign: 'center' }}>
-                      暂无用户 Skill，使用上方「从 URL 安装」或「本地上传」添加
+                      暂无用户自定义 Skill。可通过 URL 安装或本地上传添加
                     </div>
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      {userSkills.map((skill) => (
-                         <UserSkillCard
-                           key={skill.id}
-                           skill={skill}
-                           editingLoading={editingLoading}
-                           onEdit={async () => {
+                      {userSkills.map((skill, index) => (
+                         <div key={skill.id} style={getUserSkillStyle(index)}>
+                           <UserSkillCard
+                            key={skill.id}
+                            skill={skill}
+                            editingLoading={editingLoading}
+                            onEdit={async () => {
                             // 快速路径：从 store 读取
                             const cached = getUserSkillContent(skill.id)
                             if (cached !== undefined) {
@@ -484,9 +631,17 @@ export function SkillSection() {
                             }
                             setEditingLoading(false)
                           }}
-                          onDelete={() => handleDeleteUserSkill(skill.id)}
-                        />
-                      ))}
+                           onDelete={() => handleDeleteUserSkill(skill.id)}
+                            onToggle={(enabled) => {
+                               useSkillRegistryStore.getState().toggleSkill(skill.id, enabled)
+                               // 同步更新本地 userSkills 状态，确保 Toggle 视觉即时响应
+                               setUserSkills(prev => prev.map(s =>
+                                 s.id === skill.id ? { ...s, disabled: !enabled } : s
+                               ))
+                            }}
+                          />
+                         </div>
+                       ))}
                     </div>
                   )}
                 </div>
@@ -620,11 +775,12 @@ function SkillCard({ skill }: { skill: SkillItem }) {
 }
 
 /* ---- 用户 Skill 卡片子组件（带编辑/删除按钮） ---- */
-function UserSkillCard({ skill, editingLoading, onEdit, onDelete }: {
+function UserSkillCard({ skill, editingLoading, onEdit, onDelete, onToggle }: {
   skill: SkillItem
   editingLoading: boolean
   onEdit: () => void
   onDelete: () => void
+  onToggle: (enabled: boolean) => void
 }) {
   return (
     <div style={{
@@ -674,6 +830,12 @@ function UserSkillCard({ skill, editingLoading, onEdit, onDelete }: {
         用户
       </span>
 
+      {/* 启用/禁用开关 */}
+      <Toggle
+        checked={!skill.disabled}
+        onChange={(enabled) => onToggle(enabled)}
+      />
+
       {/* 编辑按钮 */}
       <button
         onClick={(e) => {
@@ -690,7 +852,7 @@ function UserSkillCard({ skill, editingLoading, onEdit, onDelete }: {
           color: editingLoading ? 'var(--color-text-tertiary)' : 'var(--color-text-tertiary)',
           opacity: editingLoading ? 0.4 : 1,
           flexShrink: 0, padding: 0,
-          transition: 'all 0.15s ease',
+          transition: transitions.fast,
         }}
         onMouseEnter={(e) => {
           if (!editingLoading) {
@@ -719,7 +881,7 @@ function UserSkillCard({ skill, editingLoading, onEdit, onDelete }: {
           background: 'transparent', border: 'none',
           cursor: 'pointer', color: 'var(--color-text-tertiary)',
           flexShrink: 0, padding: 0,
-          transition: 'all 0.15s ease',
+          transition: transitions.fast,
         }}
         onMouseEnter={(e) => {
           e.currentTarget.style.background = 'rgba(239, 68, 68, 0.1)'

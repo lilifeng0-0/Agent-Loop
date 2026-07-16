@@ -35,8 +35,8 @@ import type {
   RuleFileMetadata,
 } from './types.js'
 import { RULE_PRIORITY, DEFAULT_RULES_CONFIG } from './types.js'
-import { createLogger } from '../utils/logger'
-import { PATHS } from '../config'
+import { createLogger } from '../utils/logger.js'
+import { PATHS } from '../config/index.js'
 
 /** 规则内容最大长度（字符数） */
 const MAX_RULE_CONTENT_LENGTH = 10000
@@ -184,15 +184,22 @@ export class RulesLoader {
 
       for (const fileMetadata of files) {
         // 解析规则文件
-        const parsed = await this.parser.parse(fileMetadata.filePath, priority)
+        const parseResult = await this.parser.parse(fileMetadata.filePath, priority)
 
-        if (!parsed) {
+        // P2-34 修复：解析失败时记录告警日志，包含具体失败原因
+        if (!parseResult.rule) {
+          const reason = parseResult.parseError ?? '文件解析失败'
+          logger.warn(
+            `规则文件解析失败：${fileMetadata.filePath} - ${reason}`
+          )
           skippedRules.push({
             rule: { filePath: fileMetadata.filePath, priority },
-            reason: '文件解析失败',
+            reason,
           })
           continue
         }
+
+        const parsed = parseResult.rule
 
         // 条件匹配检查
         if (!this.matcher.match(parsed, workingDir)) {
@@ -244,12 +251,32 @@ export class RulesLoader {
     // 计算总大小
     const totalSize = loadedRules.reduce((sum, rule) => sum + rule.size, 0)
 
-    // 总大小超限截断
+    // P2-36 修复：总大小超限时按规则边界截断，不截断单条规则
+    // 之前直接 slice(0, maxTotalSize) 可能截断到规则内容中间，破坏规则完整性
     let finalText = mergedText
-    if (Buffer.byteLength(finalText, 'utf-8') > this.config.maxTotalSize) {
-      finalText = finalText.slice(0, this.config.maxTotalSize)
+    const totalBytes = Buffer.byteLength(finalText, 'utf-8')
+    if (totalBytes > this.config.maxTotalSize) {
+      // 按规则边界截断：从高优先级规则开始累加，直到总大小超限
+      const includedRules: ParsedRule[] = []
+      let currentBytes = 0
+
+      for (const rule of loadedRules) {
+        const ruleBytes = Buffer.byteLength(rule.body, 'utf-8')
+        if (currentBytes + ruleBytes <= this.config.maxTotalSize) {
+          includedRules.push(rule)
+          currentBytes += ruleBytes
+        } else {
+          // 超限，跳过此规则及后续规则
+          skippedRules.push({
+            rule,
+            reason: `规则总大小超限（${totalBytes} > ${this.config.maxTotalSize}），按边界截断跳过`,
+          })
+        }
+      }
+
+      finalText = this.merger.merge(includedRules)
       logger.warn(
-        `规则总大小超过限制，已截断至 ${this.config.maxTotalSize} 字节`
+        `规则总大小超过限制（${totalBytes} > ${this.config.maxTotalSize}），按规则边界截断：保留 ${includedRules.length}/${loadedRules.length} 条规则`
       )
     }
 
@@ -396,9 +423,14 @@ export class RulesLoader {
               lastModified: stat.mtimeMs,
             })
           } catch (error) {
-            // 文件状态读取失败，跳过
-            logger.error('file stat failed:', error)
-            logger.warn(`无法读取文件状态，跳过：${filePath}`)
+            // P0 修复：文件状态读取失败时区分 ENOENT 和其他错误
+            const errorCode = (error as NodeJS.ErrnoException).code
+            if (errorCode === 'ENOENT') {
+              logger.debug(`规则文件不存在（可能被并发删除），跳过：${filePath}`)
+            } else {
+              logger.error('file stat failed:', error)
+              logger.warn(`无法读取文件状态，跳过：${filePath}`)
+            }
           }
         }
       }
@@ -418,10 +450,15 @@ export class RulesLoader {
   /**
    * 查找项目根目录
    *
-   * 从 CWD 向上遍历，查找包含 .git 目录、.claude 目录或 .skill-canvas 目录的最近祖先目录。
+   * 从 CWD 向上遍历，查找包含 .git 目录、.claude 目录或 .evo-forge 目录的最近祖先目录。
    * 如果找不到，返回 CWD 本身。
    *
    * P2-19 修复：缓存项目根路径，避免在深层目录下启动时重复逐级 stat。
+   *
+   * P2-37 修复：根目录校验 + 搜索范围限制
+   * - 标记目录必须包含关键文件（如 .git/HEAD, .claude/settings.json, .evo-forge/config.json）
+   *   防止攻击者在任意位置创建空 .git/.claude 目录伪造项目根
+   * - 限制最大向上遍历层数（默认 20），防止从深层目录遍历到文件系统根
    *
    * @param cwd - 当前工作目录
    * @returns 项目根目录路径
@@ -433,8 +470,10 @@ export class RulesLoader {
 
     let current = cwd
     const root = path.parse(cwd).root
+    const maxTraverseDepth = 20
+    let depth = 0
 
-    while (current !== root) {
+    while (current !== root && depth < maxTraverseDepth) {
       const markers = [...PATHS.PROJECT_ROOT_MARKERS]
 
       for (const marker of markers) {
@@ -442,9 +481,18 @@ export class RulesLoader {
         try {
           const stat = await fs.stat(markerPath)
           if (stat.isDirectory()) {
-            // 缓存结果
-            this.projectRootCache.set(cwd, current)
-            return current
+            // P2-37 修复：验证标记目录的合法性
+            // 标记目录必须包含关键文件，防止伪造
+            const isValidProjectRoot = await this.validateProjectRootMarker(current, marker)
+            if (isValidProjectRoot) {
+              // 缓存结果
+              this.projectRootCache.set(cwd, current)
+              return current
+            } else {
+              logger.warn(
+                `P2-37: 项目根标记 ${marker} 存在但未通过合法性校验，跳过：${current}`
+              )
+            }
           }
         } catch (error) {
           // 不存在，继续
@@ -458,10 +506,52 @@ export class RulesLoader {
       }
 
       current = path.dirname(current)
+      depth++
     }
 
     // 缓存结果（CWD 本身）
     this.projectRootCache.set(cwd, cwd)
     return cwd
+  }
+
+  /**
+   * P2-37 修复：验证项目根标记目录的合法性
+   *
+   * 检查标记目录是否包含关键文件，防止攻击者在任意位置创建空标记目录伪造项目根。
+   *
+   * 验证规则：
+   * - .git 目录：必须包含 HEAD 文件
+   * - .claude 目录：必须包含 settings.json 或 rules 子目录
+   * - .evo-forge 目录：必须包含 config.json 或 data 子目录
+   *
+   * @param projectDir - 候选项目根目录
+   * @param marker - 检测到的标记目录名
+   * @returns 是否为合法的项目根标记
+   */
+  private async validateProjectRootMarker(projectDir: string, marker: string): Promise<boolean> {
+    const markerDir = path.join(projectDir, marker)
+
+    try {
+      const entries = await fs.readdir(markerDir)
+      // 空标记目录不合法
+      if (entries.length === 0) return false
+
+      switch (marker) {
+        case '.git':
+          // .git 必须包含 HEAD 文件
+          return entries.includes('HEAD')
+        case '.claude':
+          // .claude 必须包含 settings.json 或 rules 子目录
+          return entries.includes('settings.json') || entries.includes('rules')
+        case '.evo-forge':
+          // .evo-forge 必须包含 config.json 或 data 子目录
+          return entries.includes('config.json') || entries.includes('data')
+        default:
+          // 未知标记，仅检查非空
+          return entries.length > 0
+      }
+    } catch {
+      return false
+    }
   }
 }

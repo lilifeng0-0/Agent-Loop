@@ -16,9 +16,9 @@
 import { spawn } from 'node:child_process'
 import * as path from 'node:path'
 import * as fs from 'node:fs'
-import type { StrategySkill } from '../types/skill'
-import type { SkillContext, SkillResult, SkillError } from '../types/context'
-import { createLogger } from '../utils/logger'
+import type { StrategySkill } from '../types/skill.js'
+import type { SkillContext, SkillResult, SkillError } from '../types/context.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('ScriptSkill')
 
@@ -262,15 +262,17 @@ export class ScriptSkill implements StrategySkill {
         duration: Date.now() - startTime,
       }
     } catch (err) {
-      const error = err as Error
+      // P1-B 同类修复：安全处理非 Error 类型异常
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      const errorStack = err instanceof Error ? err.stack : undefined
       const skillError: SkillError = {
         code: 'SCRIPT_SKILL_EXECUTION_ERROR',
-        message: error.message,
+        message: errorMessage,
         recoverable: true,
         details: { scriptPath: this.scriptPath, runtime: this.runtime },
       }
 
-      logger.warn(`脚本 Skill "${this.id}" 执行失败: ${error.message}`)
+      logger.warn(`脚本 Skill "${this.id}" 执行失败: ${errorMessage}`)
 
       return {
         skillId: this.id,
@@ -409,8 +411,9 @@ export class ScriptSkill implements StrategySkill {
     try {
       return JSON.parse(trimmed)
     } catch (err) {
-      const error = err as Error
-      throw new Error(`脚本输出 JSON 解析失败: ${error.message}`)
+      // P1-B 同类修复：安全处理非 Error 类型异常
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      throw new Error(`脚本输出 JSON 解析失败: ${errorMessage}`)
     }
   }
 }

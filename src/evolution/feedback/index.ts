@@ -4,7 +4,7 @@
  * @module evolution/feedback
  */
 
-export { FeedbackCollector } from './feedback-collector'
+export { FeedbackCollector } from './feedback-collector.js'
 export {
   detectRepeatQuestion,
   detectRepeatedEdit,
@@ -14,4 +14,5 @@ export {
   detectUserInterrupted,
   detectDoomLoop,
   detectPositiveSignals,
-} from './implicit-collector'
+  detectLowQualityOutput,
+} from './implicit-collector.js'

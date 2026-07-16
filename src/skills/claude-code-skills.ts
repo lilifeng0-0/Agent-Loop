@@ -16,7 +16,7 @@
  * @module skills/claude-code-skills
  */
 
-import type { WorkflowConfig } from './workflow-skill'
+import type { WorkflowConfig } from './workflow-skill.js'
 // SkillId 已改为 string 类型，不再需要类型断言
 
 // ─── 1. Agent Lifecycle Management ───────────────────────────

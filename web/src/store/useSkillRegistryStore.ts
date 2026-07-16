@@ -14,6 +14,7 @@ import { create } from 'zustand'
 import type { NodeTemplate } from '../types'
 import type { SkillConfig, ConfigField } from '../config/skill-configs'
 import { DEFAULT_SKILL_IDS } from '../config/interception-point-defaults'
+import { API_BASE_URL } from '../config/env'
 
 // ===== 阶段映射数据模型（T9） =====
 
@@ -67,6 +68,10 @@ export interface InterceptionPointConfig {
   icon: string
   /** 默认挂载的 Skill ID 列表 */
   defaultSkillIds: string[]
+  /** 判定条件（仅 decide 拦截点） */
+  loopCondition?: string
+  /** 最大迭代次数（仅 decide 拦截点） */
+  maxIterations?: number
 }
 
 /** 8 个拦截点固定配置 */
@@ -318,6 +323,8 @@ interface SkillRegistryStore {
   error: string | null
   /** 用户 Skill 内容映射（skillId → markdown 内容） */
   userSkillContents: Record<string, string>
+  /** P3-39: 从后端 API 获取的拦截点配置（null 表示使用硬编码降级） */
+  remoteInterceptionPoints: InterceptionPointConfig[] | null
 
   /** 初始化：从后端 API 加载 Skill 列表 */
   initialize(): Promise<void>
@@ -337,6 +344,8 @@ interface SkillRegistryStore {
   disableSkill(id: string): void
   /** 启用指定 Skill */
   enableSkill(id: string): void
+  /** 切换 Skill 启用/禁用状态（乐观更新 + 后端持久化） */
+  toggleSkill(id: string, enabled: boolean): Promise<void>
   /** 按阶段获取 Skill 列表 */
   getSkillsByPhase(phase: AgentLoopPhase): SkillEntry[]
   /** 获取按阶段分组的 Skill 映射 */
@@ -358,6 +367,7 @@ export const useSkillRegistryStore = create<SkillRegistryStore>((set, get) => ({
   loadingStatus: 'idle',
   error: null,
   userSkillContents: {},
+  remoteInterceptionPoints: null,
 
   initialize: async () => {
     const state = get()
@@ -365,42 +375,71 @@ export const useSkillRegistryStore = create<SkillRegistryStore>((set, get) => ({
 
     set({ loadingStatus: 'loading', error: null })
 
-    try {
-      // 从后端 REST API 动态加载 Skill 列表
-      const response = await fetch('/api/skills')
-      if (!response.ok) throw new Error(`API 返回 ${response.status}`)
+    // P3-45: 指数退避重试（最多 3 次，基础间隔 1s）
+    const MAX_RETRIES = 3
+    const BASE_DELAY_MS = 1000
+    let lastError: string | null = null
 
-      const apiEntries: SkillListItemResponse[] = await response.json()
+    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+      try {
+        // 从后端 REST API 动态加载 Skill 列表
+        const response = await fetch('/api/skills')
+        if (!response.ok) throw new Error(`API 返回 ${response.status}`)
 
-      // 将 API 响应转换为前端 SkillEntry
-      const entries: SkillEntry[] = apiEntries.map((apiEntry) => ({
-        manifest: {
-          id: apiEntry.id,
-          version: apiEntry.version ?? 1,
-          type: apiEntry.type ?? 'prompt',
-          label: apiEntry.label,
-          description: apiEntry.description,
-          category: apiEntry.category ?? 'strategy',
-          icon: apiEntry.icon,
-          phase: apiEntry.phase,
-          orderInPhase: apiEntry.orderInPhase,
-          script: apiEntry.script,
-          runtime: apiEntry.runtime,
-          timeout: apiEntry.timeout,
-        },
-        source: apiEntry.source,
-        disabled: apiEntry.disabled,
-        subType: apiEntry.subType,
-        mcpServerName: apiEntry.mcpServerName,
-      }))
+        const apiEntries: SkillListItemResponse[] = await response.json()
 
-      set({ entries, loadingStatus: 'success' })
-    } catch (err) {
-      const message = err instanceof Error ? err.message : '加载 Skill 列表失败'
-      // 降级：使用空列表，不白屏
-      console.warn(`[useSkillRegistryStore] API 加载失败，降级使用空列表: ${message}`)
-      set({ entries: [], loadingStatus: 'error', error: message })
+        // 将 API 响应转换为前端 SkillEntry
+        const entries: SkillEntry[] = apiEntries.map((apiEntry) => ({
+          manifest: {
+            id: apiEntry.id,
+            version: apiEntry.version ?? 1,
+            type: apiEntry.type ?? 'prompt',
+            label: apiEntry.label,
+            description: apiEntry.description,
+            category: apiEntry.category ?? 'strategy',
+            icon: apiEntry.icon,
+            phase: apiEntry.phase,
+            orderInPhase: apiEntry.orderInPhase,
+            script: apiEntry.script,
+            runtime: apiEntry.runtime,
+            timeout: apiEntry.timeout,
+          },
+          source: apiEntry.source,
+          disabled: apiEntry.disabled,
+          subType: apiEntry.subType,
+          mcpServerName: apiEntry.mcpServerName,
+        }))
+
+        set({ entries, loadingStatus: 'success' })
+
+        // P3-39: 拦截点配置暂使用硬编码 INTERCEPTION_POINTS
+        // 后端 /api/interception-points 路由尚未实现，待后端支持后启用远程加载
+        // try {
+        //   const ipRes = await fetch('/api/interception-points')
+        //   if (ipRes.ok) {
+        //     const ipData = await ipRes.json()
+        //     if (Array.isArray(ipData) && ipData.length > 0) {
+        //       set({ remoteInterceptionPoints: ipData as InterceptionPointConfig[] })
+        //     }
+        //   }
+        // } catch {
+        //   console.warn('[useSkillRegistryStore] 拦截点 API 不可用，使用硬编码配置')
+        // }
+
+        return // 成功，退出重试循环
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : '加载 Skill 列表失败'
+        if (attempt < MAX_RETRIES - 1) {
+          const delay = BASE_DELAY_MS * Math.pow(2, attempt)
+          console.warn(`[useSkillRegistryStore] 加载失败，${delay}ms 后重试 (${attempt + 1}/${MAX_RETRIES}): ${lastError}`)
+          await new Promise((resolve) => setTimeout(resolve, delay))
+        }
+      }
     }
+
+    // 所有重试都失败
+    console.warn(`[useSkillRegistryStore] API 加载失败（已重试 ${MAX_RETRIES} 次），降级使用空列表: ${lastError}`)
+    set({ entries: [], loadingStatus: 'error', error: lastError })
   },
 
   getAvailableSkills: () => {
@@ -461,6 +500,36 @@ export const useSkillRegistryStore = create<SkillRegistryStore>((set, get) => ({
         e.manifest.id === id ? { ...e, disabled: false } : e
       ),
     }))
+  },
+
+  toggleSkill: async (id, enabled) => {
+    const state = get()
+    const prevEntries = [...state.entries]
+
+    // 乐观更新：立即在本地 store 中更新 entries 状态
+    set({
+      entries: state.entries.map((e) =>
+        e.manifest.id === id ? { ...e, disabled: !enabled } : e
+      ),
+    })
+
+    // 持久化到后端
+    try {
+      const res = await fetch(`${API_BASE_URL}/skills/${encodeURIComponent(id)}/toggle`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      })
+      if (!res.ok) {
+        // 回滚本地状态
+        set({ entries: prevEntries })
+        console.warn(`[useSkillRegistryStore] 切换 Skill 状态失败: HTTP ${res.status}`)
+      }
+    } catch (err) {
+      // 回滚本地状态
+      set({ entries: prevEntries })
+      console.warn('[useSkillRegistryStore] 切换 Skill 状态失败:', err)
+    }
   },
 
   getSkillsByPhase: (phase) => {

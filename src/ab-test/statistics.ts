@@ -16,7 +16,7 @@
  * @module ab-test/statistics
  */
 
-import type { StatisticalResult, MetricType, MetricDirection } from './types'
+import type { StatisticalResult, MetricType, MetricDirection } from './types.js'
 
 // ─── 基础统计函数 ─────────────────────────────────────────
 
@@ -606,7 +606,7 @@ function chiSquarePValue(x: number, df: number): number {
  * @returns 数值数组
  */
 export function extractMetricValues(
-  results: import('./types').TaskResult[],
+  results: import('./types.js').TaskResult[],
   metric: MetricType,
 ): number[] {
   switch (metric) {
@@ -654,8 +654,8 @@ export function extractMetricValues(
  * @returns 各指标的统计检验结果
  */
 export function multiMetricTest(
-  resultsA: import('./types').TaskResult[],
-  resultsB: import('./types').TaskResult[],
+  resultsA: import('./types.js').TaskResult[],
+  resultsB: import('./types.js').TaskResult[],
   metrics: MetricType[],
   alpha: number = 0.05,
 ): Map<MetricType, StatisticalResult> {
@@ -699,7 +699,7 @@ export function multiMetricTest(
 export function makeRecommendation(
   metricResults: Map<MetricType, StatisticalResult>,
   metrics: Array<{ type: MetricType; direction: MetricDirection }>,
-): import('./types').TestRecommendation {
+): import('./types.js').TestRecommendation {
   let hasImprovement = false
   let hasRegression = false
 

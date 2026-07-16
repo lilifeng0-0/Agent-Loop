@@ -14,10 +14,10 @@
  * @module hooks/executors/http-hook
  */
 
-import type { HookConfig, HookExecutionContext, HookResult } from '../types'
-import { getConfig } from '../../config/loader'
-import { isUrlAllowed } from '../../utils/ssrf-protection'
-import { createLogger } from '../../utils/logger'
+import type { HookConfig, HookExecutionContext, HookResult } from '../types.js'
+import { getConfig } from '../../config/loader.js'
+import { isUrlAllowed } from '../../utils/ssrf-protection.js'
+import { createLogger } from '../../utils/logger.js'
 
 const logger = createLogger('HttpHook')
 
@@ -112,6 +112,7 @@ export class HttpHookExecutor {
 
       return this.parseResponse(response, Date.now() - startTime)
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const duration = Date.now() - startTime
 
       // 超时错误
@@ -172,6 +173,18 @@ export class HttpHookExecutor {
       }
 
       return await response.json()
+    } catch (err) {
+      // 铁律5 修复：处理 AbortController 超时和 Node.js fetch 网络错误
+      // 根因：Node.js fetch 在 DNS 解析失败、连接拒绝等场景下抛出 TypeError: fetch failed，
+      // 原始错误消息不友好，需要提取 cause.message 提供更详细的错误信息
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new Error(`Hook HTTP 请求超时（${timeout}ms）`)
+      }
+      if (err instanceof TypeError) {
+        const cause = (err as TypeError & { cause?: Error }).cause
+        throw new Error(`Hook HTTP 请求网络失败: ${cause?.message ?? err.message}`)
+      }
+      throw err
     } finally {
       clearTimeout(timeoutId)
     }

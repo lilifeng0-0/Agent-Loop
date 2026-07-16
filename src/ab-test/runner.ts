@@ -14,12 +14,14 @@
  * @module ab-test/runner
  */
 
-import type { ABTestConfig, ABTestResult, VariantResult, TaskResult } from './types'
-import type { StrategySkill, SkillId } from '../types/skill'
-import type { SkillContext, SkillResult, TokenUsage } from '../types/context'
-import type { Message } from '../types/message'
-import { multiMetricTest, makeRecommendation, computeConfidence, mean } from './statistics'
-import { DEFAULT_METRIC_META } from './types'
+import type { ABTestConfig, ABTestResult, VariantResult, TaskResult } from './types.js'
+import type { StrategySkill, SkillId } from '../types/skill.js'
+import type { SkillContext, SkillResult, TokenUsage } from '../types/context.js'
+import type { Message } from '../types/message.js'
+import { multiMetricTest, makeRecommendation, computeConfidence, mean } from './statistics.js'
+import { DEFAULT_METRIC_META } from './types.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('Runner')
 
 /**
  * Skill 执行器接口
@@ -135,6 +137,7 @@ export class DefaultSkillExecutor implements SkillExecutor {
         errorMessages: result.error ? [result.error.message] : [],
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const executionTime = Date.now() - startTime
       const errorMsg = error instanceof Error ? error.message : String(error)
 
@@ -330,7 +333,7 @@ export class ABTestRunner {
   private async runSingleTask(
     skillId: SkillId,
     version: number,
-    task: import('./types').TestTask,
+    task: import('./types.js').TestTask,
   ): Promise<TaskResult> {
     const output = await this.executor.execute(
       skillId,

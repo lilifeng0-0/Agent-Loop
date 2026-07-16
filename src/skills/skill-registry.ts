@@ -14,8 +14,8 @@
  * @module skills/skill-registry
  */
 
-import type { SkillId, StrategySkill, SkillRegistry } from '../types/skill'
-import type { SkillManifest } from './skill-manifest'
+import type { SkillId, StrategySkill, SkillRegistry } from '../types/skill.js'
+import type { SkillManifest } from './skill-manifest.js'
 
 // ─── 注册结果类型 ──────────────────────────────────────────
 
@@ -95,11 +95,30 @@ export class SkillRegistryImpl implements SkillRegistry {
   /**
    * 获取指定 Skill 的当前版本
    *
+   * P2-8 修复：对禁用的 Skill 返回 null 而非抛异常。
+   * 调用方需要区分"不存在"和"已禁用"时，使用 getEntry() 检查。
+   * 需要抛异常行为时，使用 getOrThrow()。
+   *
+   * @param id - Skill 唯一标识
+   * @returns StrategySkill 实例，不存在或已禁用时返回 null
+   */
+  get(id: SkillId): StrategySkill | null {
+    const entry = this.entries.get(id)
+    if (!entry) return null
+    if (entry.disabled) return null
+    return entry.skill
+  }
+
+  /**
+   * 获取指定 Skill 的当前版本（不存在或已禁用时抛出异常）
+   *
+   * P2-8 修复：保留原有抛异常行为，供需要严格检查的调用方使用。
+   *
    * @param id - Skill 唯一标识
    * @returns StrategySkill 实例
    * @throws Skill 不存在或已禁用时抛出错误
    */
-  get(id: SkillId): StrategySkill {
+  getOrThrow(id: SkillId): StrategySkill {
     const entry = this.entries.get(id)
     if (!entry) throw new Error(`Skill not found: ${id}`)
     if (entry.disabled) throw new Error(`Skill is disabled: ${id}`)
@@ -107,18 +126,29 @@ export class SkillRegistryImpl implements SkillRegistry {
   }
 
   /**
-   * 加载 Skill（从 markdown 文件或内存）
+   * 获取指定 Skill 的注册条目（含禁用状态等元数据）
    *
-   * 与 get() 逻辑一致，提供异步接口以保持与 SkillRegistry 接口的兼容性。
+   * P2-8 修复：供调用方区分"不存在"和"已禁用"两种情况。
    *
    * @param id - Skill 唯一标识
-   * @returns StrategySkill 实例的 Promise
-   * @throws Skill 不存在或已禁用时抛出错误
+   * @returns SkillEntry 实例，不存在时返回 null
    */
-  async load(id: SkillId): Promise<StrategySkill> {
+  getEntry(id: SkillId): SkillEntry | null {
+    return this.entries.get(id) ?? null
+  }
+
+  /**
+   * 加载 Skill（从 markdown 文件或内存）
+   *
+   * P2-8 修复：与 get() 行为一致，对禁用的 Skill 返回 null 而非抛异常。
+   *
+   * @param id - Skill 唯一标识
+   * @returns StrategySkill 实例的 Promise，不存在或已禁用时返回 null
+   */
+  async load(id: SkillId): Promise<StrategySkill | null> {
     const entry = this.entries.get(id)
-    if (!entry) throw new Error(`Skill not found: ${id}`)
-    if (entry.disabled) throw new Error(`Skill is disabled: ${id}`)
+    if (!entry) return null
+    if (entry.disabled) return null
     return entry.skill
   }
 
@@ -126,12 +156,13 @@ export class SkillRegistryImpl implements SkillRegistry {
    * 替换 Skill（任务前/后，不在流式中途）
    *
    * 仅替换 Skill 实例，保留 manifest、source 等元数据不变。
+   * P0-C 修复：改为异步方法，与 SkillRegistry 接口保持一致。
    *
    * @param id - Skill 唯一标识
    * @param skill - 新的 StrategySkill 实例
    * @throws Skill 不存在时抛出错误
    */
-  replace(id: SkillId, skill: StrategySkill): void {
+  async replace(id: SkillId, skill: StrategySkill): Promise<void> {
     const entry = this.entries.get(id)
     if (!entry) throw new Error(`Skill not found: ${id}`)
     this.entries.set(id, { ...entry, skill })

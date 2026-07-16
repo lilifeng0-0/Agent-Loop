@@ -1,6 +1,6 @@
 # API 文档
 
-> skill-canvas — 画布工作流 + Skill 离线进化系统
+> EvoForge — 画布工作流 + Skill 离线进化系统
 
 ## 目录
 
@@ -583,8 +583,8 @@ interface WsMessage<T = unknown> {
 ### AgentLoop
 
 ```typescript
-import { AgentLoop } from 'skill-canvas'
-import type { AgentLoopConfig, AgentLoopResult } from 'skill-canvas'
+import { AgentLoop } from 'evo-forge'
+import type { AgentLoopConfig, AgentLoopResult } from 'evo-forge'
 ```
 
 #### 构造函数
@@ -652,7 +652,7 @@ stop(): void
 **使用示例**：
 
 ```typescript
-import { AgentLoop } from 'skill-canvas'
+import { AgentLoop } from 'evo-forge'
 
 // 使用 MockLLM
 const loop = new AgentLoop({
@@ -668,7 +668,7 @@ const result = await loop.run([
 console.log(`完成: ${result.completed}, 迭代: ${result.iterations}`)
 
 // 使用真实 LLM
-import { createLLMClient } from 'skill-canvas'
+import { createLLMClient } from 'evo-forge'
 
 const llmClient = createLLMClient({
   provider: 'anthropic',
@@ -688,8 +688,8 @@ const loop2 = new AgentLoop({
 ### EvolutionOrchestrator
 
 ```typescript
-import { EvolutionOrchestrator } from 'skill-canvas'
-import type { EvolutionOrchestratorConfig, EvolutionMode, EvolutionResult } from 'skill-canvas'
+import { EvolutionOrchestrator } from 'evo-forge'
+import type { EvolutionOrchestratorConfig, EvolutionMode, EvolutionResult } from 'evo-forge'
 ```
 
 #### 构造函数
@@ -759,7 +759,7 @@ updateLLMConfig(config: {
 **使用示例**：
 
 ```typescript
-import { EvolutionOrchestrator, FeedbackCollector, SkillLoader } from 'skill-canvas'
+import { EvolutionOrchestrator, FeedbackCollector, SkillLoader } from 'evo-forge'
 
 // 初始化
 const skillLoader = new SkillLoader()
@@ -799,8 +799,8 @@ console.log(`进化: ${result.evolved}, Patch: ${result.patches.length}`)
 ### ABTestRunner
 
 ```typescript
-import { ABTestRunner, DefaultSkillExecutor } from 'skill-canvas'
-import type { ABTestConfig, ABTestResult, SkillExecutor } from 'skill-canvas'
+import { ABTestRunner, DefaultSkillExecutor } from 'evo-forge'
+import type { ABTestConfig, ABTestResult, SkillExecutor } from 'evo-forge'
 ```
 
 #### 构造函数
@@ -834,7 +834,7 @@ async runTest(config: ABTestConfig): Promise<ABTestResult>
 **使用示例**：
 
 ```typescript
-import { ABTestRunner, DefaultSkillExecutor } from 'skill-canvas'
+import { ABTestRunner, DefaultSkillExecutor } from 'evo-forge'
 
 const executor = new DefaultSkillExecutor(allSkills)
 const runner = new ABTestRunner(executor)
@@ -864,7 +864,7 @@ console.log(`建议: ${result.recommendation}, 置信度: ${result.confidence}`)
 ### EvolutionValidator
 
 ```typescript
-import { EvolutionValidator, InMemoryHistoryProvider } from 'skill-canvas'
+import { EvolutionValidator, InMemoryHistoryProvider } from 'evo-forge'
 ```
 
 #### 构造函数
@@ -902,7 +902,7 @@ async validateEvolution(
 **使用示例**：
 
 ```typescript
-import { EvolutionValidator, InMemoryHistoryProvider, DefaultSkillExecutor } from 'skill-canvas'
+import { EvolutionValidator, InMemoryHistoryProvider, DefaultSkillExecutor } from 'EvoForge'
 
 const executor = new DefaultSkillExecutor(allSkills)
 const historyProvider = new InMemoryHistoryProvider()
@@ -929,7 +929,7 @@ console.log(`采纳新版本: ${result.shouldAdopt}`)
 ### ABTestReporter
 
 ```typescript
-import { ABTestReporter } from 'skill-canvas'
+import { ABTestReporter } from 'evo-forge'
 ```
 
 #### generateReport()
@@ -943,7 +943,7 @@ generateReport(result: ABTestResult, format?: 'markdown' | 'json'): string
 **使用示例**：
 
 ```typescript
-import { ABTestReporter } from 'skill-canvas'
+import { ABTestReporter } from 'evo-forge'
 
 const reporter = new ABTestReporter()
 const markdown = reporter.generateReport(testResult, 'markdown')
@@ -953,7 +953,7 @@ const json = reporter.generateReport(testResult, 'json')
 ### SkillLoader
 
 ```typescript
-import { SkillLoader } from 'skill-canvas'
+import { SkillLoader } from 'evo-forge'
 ```
 
 #### 构造函数
@@ -980,7 +980,7 @@ new SkillLoader(skillsDir?: string)
 ### ExecutionLogger
 
 ```typescript
-import { ExecutionLogger } from 'skill-canvas'
+import { ExecutionLogger } from 'evo-forge'
 ```
 
 #### 方法
@@ -1110,8 +1110,8 @@ interface SkillError {
 ### 开发自定义 Skill 的完整示例
 
 ```typescript
-import type { StrategySkill, SkillId } from 'skill-canvas'
-import type { SkillContext, SkillResult } from 'skill-canvas'
+import type { StrategySkill, SkillId } from 'evo-forge'
+import type { SkillContext, SkillResult } from 'evo-forge'
 
 export class CustomCompressionSkill implements StrategySkill {
   id: SkillId = 'compression'
@@ -1231,7 +1231,7 @@ interface ToolExecutionContext {
 ### ToolRegistry
 
 ```typescript
-import { ToolRegistry } from 'skill-canvas'
+import { ToolRegistry } from 'evo-forge'
 ```
 
 #### 方法
@@ -1249,7 +1249,7 @@ import { ToolRegistry } from 'skill-canvas'
 ### 开发自定义工具的完整示例
 
 ```typescript
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from 'skill-canvas'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from 'evo-forge'
 
 export class HttpGetTool implements ToolExecutor {
   name = 'http_get'
@@ -1308,7 +1308,7 @@ export class HttpGetTool implements ToolExecutor {
 **注册自定义工具**：
 
 ```typescript
-import { ToolRegistry } from 'skill-canvas'
+import { ToolRegistry } from 'evo-forge'
 import { HttpGetTool } from './http-get-tool'
 
 const registry = new ToolRegistry()
@@ -1323,8 +1323,8 @@ registry.register(new HttpGetTool())  // 注册自定义工具
 ### SkillReader
 
 ```typescript
-import { SkillReader } from 'skill-canvas'
-import type { ParsedSkill, ParsedSubResource } from 'skill-canvas'
+import { SkillReader } from 'evo-forge'
+import type { ParsedSkill, ParsedSubResource } from 'evo-forge'
 ```
 
 #### 方法
@@ -1341,7 +1341,7 @@ import type { ParsedSkill, ParsedSubResource } from 'skill-canvas'
 ### SkillWriter
 
 ```typescript
-import { SkillWriter } from 'skill-canvas'
+import { SkillWriter } from 'evo-forge'
 ```
 
 #### 方法
@@ -1356,7 +1356,7 @@ import { SkillWriter } from 'skill-canvas'
 ### VersionStore
 
 ```typescript
-import { VersionStore } from 'skill-canvas'
+import { VersionStore } from 'evo-forge'
 ```
 
 #### 构造函数
@@ -1388,7 +1388,7 @@ new VersionStore(baseDir: string)
 ### 基础统计函数
 
 ```typescript
-import { mean, variance, standardDeviation, standardError } from 'skill-canvas'
+import { mean, variance, standardDeviation, standardError } from 'evo-forge'
 ```
 
 | 函数 | 签名 | 说明 |
@@ -1409,7 +1409,7 @@ import {
   multiMetricTest,
   makeRecommendation,
   computeConfidence,
-} from 'skill-canvas'
+} from 'evo-forge'
 ```
 
 | 函数 | 签名 | 说明 |
@@ -1434,7 +1434,7 @@ import {
   detectUserInterrupted,
   detectDoomLoop,
   detectPositiveSignals,
-} from 'skill-canvas'
+} from 'evo-forge'
 ```
 
 | 函数 | 说明 |

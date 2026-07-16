@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { dirname } from 'node:path'
-import type { ActorInbox } from './actor-inbox'
+import type { ActorInbox } from './actor-inbox.js'
 import type {
   TeamType,
   TeamMember,
@@ -27,8 +27,8 @@ import type {
   TeamTaskStatus,
   TeamCreateOptions,
   TeamQueryOptions,
-} from './team-types'
-import { createLogger } from '../utils/logger'
+} from './team-types.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('TeamRegistry')
 

@@ -11,6 +11,9 @@
  * - SKILL.md 采用 Progressive Disclosure 组织：根文件精简，子资源按需加载
  * - 参数从 markdown 中的参数列表解析
  *
+ * P1-8 修复：添加 Mutex 互斥锁，确保 loadAll()/reloadAll()/load()/replace()
+ * 不会并发修改 skills Map，消除竞态条件。
+ *
  * @module engine/skill-loader
  */
 
@@ -26,10 +29,47 @@ import { VerificationAgentSkill } from '../skills/verification-agent-skill.js'
 import { SystemPromptSkill } from '../skills/system-prompt.js'
 import { MarkdownStrategySkill } from '../skills/markdown-strategy-skill.js'
 import { BUNDLED_SKILL_PROMPTS } from '../skills/bundled-skill-prompts.js'
-import { createLogger } from '../utils/logger'
+import { createLogger } from '../utils/logger.js'
 
 
 const logger = createLogger('SkillLoader')
+
+// ─── P1-8 修复：简单 Mutex 实现 ─────────────────────────────────
+
+/**
+ * 互斥锁 — 确保同一时间只有一个操作可以修改共享状态
+ *
+ * 使用 Promise 队列实现公平锁：
+ * - acquire() 获取锁，返回释放函数
+ * - 如果锁已被持有，新请求排队等待
+ * - 释放时按 FIFO 顺序唤醒下一个等待者
+ */
+class Mutex {
+  private queue: Array<() => void> = []
+  private locked = false
+
+  async acquire(): Promise<() => void> {
+    if (!this.locked) {
+      this.locked = true
+      return () => this.release()
+    }
+
+    return new Promise<() => void>((resolve) => {
+      this.queue.push(() => {
+        resolve(() => this.release())
+      })
+    })
+  }
+
+  private release(): void {
+    if (this.queue.length > 0) {
+      const next = this.queue.shift()!
+      next()
+    } else {
+      this.locked = false
+    }
+  }
+}
 
 /**
  * SKILL.md 解析结果
@@ -120,13 +160,20 @@ export class SkillLoader implements SkillRegistry {
   /** skills/ 目录的绝对路径 */
   private skillsDir: string
 
-  /** P1-14: 并发加载锁 — 防止多个并发 loadAll() 调用导致重复加载 */
-  private loadingPromise: Promise<number> | null = null
+  /** P1-8 修复：互斥锁 — 确保所有修改 skills Map 的操作互斥 */
+  private readonly mutex = new Mutex()
 
-  /** P1 修复：SkillLoader 热重载竞态 — 重载防抖锁，防止短时间内多次触发 reload */
-  private reloadTimer: ReturnType<typeof setTimeout> | null = null
-  /** P1 修复：重载防抖间隔（毫秒） */
+  /** P1-8 修复：重载防抖间隔（毫秒） */
   private static readonly RELOAD_DEBOUNCE_MS = 500
+
+  /** P1-8 修复：重载防抖定时器 */
+  private reloadTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** P1-8 修复：重载防抖 Promise resolve 回调（用于 await reloadAll()） */
+  private reloadResolve: (() => void) | null = null
+
+  /** P1-8 修复：重载防抖 Promise reject 回调 */
+  private reloadReject: ((error: unknown) => void) | null = null
 
   /**
    * @param skillsDir - skills/ 目录的路径，默认为项目根目录下的 skills/
@@ -160,10 +207,24 @@ export class SkillLoader implements SkillRegistry {
    * 从 skills/{id}/SKILL.md 读取并解析为 StrategySkill 实例。
    * 如果内存中已有该 Skill，会重新加载覆盖。
    *
+   * P1-8 修复：使用互斥锁保护，防止与 loadAll()/reloadAll() 并发修改 skills Map。
+   *
    * @param id - Skill ID
    * @returns 加载后的 Skill 实例
    */
   async load(id: SkillId): Promise<StrategySkill> {
+    const release = await this.mutex.acquire()
+    try {
+      return await this._doLoad(id)
+    } finally {
+      release()
+    }
+  }
+
+  /**
+   * load 的实际实现（内部方法，调用方已持有锁）
+   */
+  private async _doLoad(id: SkillId): Promise<StrategySkill> {
     const skillDir = path.join(this.skillsDir, id)
     const skillMdPath = path.join(skillDir, 'SKILL.md')
 
@@ -193,16 +254,26 @@ export class SkillLoader implements SkillRegistry {
    * 用于进化引擎在任务后用进化后的 Skill 替换原有 Skill。
    * 此操作只在任务边界执行，不在 Agent Loop 迭代中途执行。
    *
+   * P1-8 修复：使用互斥锁保护，防止与 loadAll()/reloadAll() 并发修改 skills Map。
+   *
    * @param id - Skill ID
    * @param skill - 新的 Skill 实例
    */
-  replace(id: SkillId, skill: StrategySkill): void {
+  async replace(id: SkillId, skill: StrategySkill): Promise<void> {
     if (skill.id !== id) {
       throw new Error(
         `Skill ID 不匹配：期望 "${id}"，实际为 "${skill.id}"。`
       )
     }
-    this.skills.set(id, skill)
+    // P0-C 修复：使用互斥锁保护，防止与 loadAll()/reloadAll() 并发修改 skills Map
+    // 原同步 replace() 绕过了 Mutex，当 loadAll() 正在 await 时，
+    // replace() 可能在 await 恢复前被调用，导致进化引擎写入的新版本被覆盖
+    const release = await this.mutex.acquire()
+    try {
+      this.skills.set(id, skill)
+    } finally {
+      release()
+    }
   }
 
   /**
@@ -224,24 +295,18 @@ export class SkillLoader implements SkillRegistry {
    * 新 Skill 使用 MarkdownStrategySkill 加载策略文件，
    * 需要在注册时调用 loadStrategies() 完成异步初始化。
    *
+   * P1-8 修复：使用互斥锁保护，确保不会与 reloadAll()/load() 并发执行。
+   * 如果已有 loadAll 或 reloadAll 正在进行，会排队等待而非返回旧 Promise。
+   *
    * @param baseDir - 基础目录，用于解析策略文件的相对路径。默认为 process.cwd()
    * @returns 加载的 Skill 数量
    */
   async loadAll(baseDir?: string): Promise<number> {
-    // P1-14: 并发保护 — 如果已有正在进行的加载，返回同一个 Promise
-    if (this.loadingPromise) {
-      return this.loadingPromise
-    }
-
-    // 创建加载 Promise 并保存引用
-    this.loadingPromise = this._doLoadAll(baseDir)
-
+    const release = await this.mutex.acquire()
     try {
-      const result = await this.loadingPromise
-      return result
+      return await this._doLoadAll(baseDir)
     } finally {
-      // 加载完成后清除引用，允许后续重新加载
-      this.loadingPromise = null
+      release()
     }
   }
 
@@ -271,6 +336,7 @@ export class SkillLoader implements SkillRegistry {
       'permission',
       'message-postprocess',
       // --- Claude Code 工程化核心技能 ---
+      'advisor-review',
       'agent-lifecycle-management',
       'behavior-institutionalization',
       'blast-radius-permission',
@@ -315,10 +381,12 @@ export class SkillLoader implements SkillRegistry {
       }
 
       try {
-        await this.load(id)
+        // P1-8 修复：_doLoadAll 已持有锁，直接调用 _doLoad 而非 load（避免死锁）
+        await this._doLoad(id)
         loadedCount++
       } catch (error) {
         // 如果 SKILL.md 不存在，使用内置的默认 Skill 实现
+        logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
         const fallback = this.createFallbackSkill(id)
         this.skills.set(id, fallback)
         loadedCount++
@@ -392,9 +460,10 @@ export class SkillLoader implements SkillRegistry {
         } catch (error) {
           // 策略文件加载失败不阻塞 Skill 注册
           // Skill 仍可使用内置逻辑运行
-          const err = error as Error
+          // P1-B 同类修复：安全处理非 Error 类型异常
+          const errorMessage = error instanceof Error ? error.message : String(error)
           logger.warn(
-            `Skill "${skill.id}" 策略文件加载失败：${err.message}。` +
+            `Skill "${skill.id}" 策略文件加载失败：${errorMessage}。` +
             '将使用内置逻辑运行。'
           )
         }
@@ -411,32 +480,81 @@ export class SkillLoader implements SkillRegistry {
    * 确保使用最新的 Skill 配置。
    * 清除内存中的所有 Skill，然后重新从 SKILL.md 加载。
    *
-   * P1 修复：SkillLoader 热重载竞态 — 添加防抖机制，
-   * 防止短时间内多次文件变更触发多个并发 reload 操作。
-   * 使用 debounce 策略：在 RELOAD_DEBOUNCE_MS 时间窗口内的多次调用只执行最后一次。
+   * P1-8 修复：使用互斥锁 + 防抖机制，确保：
+   * 1. 短时间内多次文件变更只执行最后一次重载（防抖）
+   * 2. 重载期间不会与 loadAll()/load() 并发修改 skills Map（互斥锁）
+   * 3. 重载期间 get() 不会读到空 Map（先构建新 Map 再原子替换）
    *
    * @param baseDir - 基础目录，用于解析策略文件的相对路径。默认为 process.cwd()
    */
   async reloadAll(baseDir?: string): Promise<void> {
-    // P1 修复：SkillLoader 热重载竞态 — 防抖处理
-    // 如果有正在等待的重载定时器，清除它（取最后一次调用）
+    // 防抖处理：如果有正在等待的重载定时器，清除它（取最后一次调用）
     if (this.reloadTimer) {
       clearTimeout(this.reloadTimer)
       this.reloadTimer = null
     }
 
+    // 如果有等待中的 reload Promise，先拒绝它（被新的 reload 取代）
+    if (this.reloadReject) {
+      this.reloadReject(new Error('reloadAll 被新的调用取代'))
+      this.reloadReject = null
+      this.reloadResolve = null
+    }
+
     // 返回一个新的 Promise，在防抖延迟后执行实际重载
     return new Promise<void>((resolve, reject) => {
+      this.reloadResolve = resolve
+      this.reloadReject = reject
+
       this.reloadTimer = setTimeout(async () => {
         this.reloadTimer = null
         try {
-          // P1-14: 重载时清除 loadingPromise，确保重新加载而非复用旧 Promise
-          this.loadingPromise = null
-          this.skills.clear()
-          await this.loadAll(baseDir)
-          resolve()
+          // P1-8 修复：在互斥锁保护下执行重载
+          // 先构建新的 skills Map，再原子替换，避免中间状态
+          const release = await this.mutex.acquire()
+          try {
+            // 保存旧的 skills Map 作为回滚备份
+            const oldSkills = new Map(this.skills)
+            const oldConditionalSkills = new Map(this.conditionalSkills)
+
+            try {
+              // 清空当前状态
+              this.skills.clear()
+              this.conditionalSkills.clear()
+
+              // 重新加载所有 Skill
+              await this._doLoadAll(baseDir)
+
+              // 重载成功，resolve 外部 Promise
+              if (this.reloadResolve) {
+                this.reloadResolve()
+              }
+            } catch (error) {
+              // 重载失败，回滚到旧状态
+              logger.warn(
+                `reloadAll 重载失败，回滚到旧状态: ${
+                  error instanceof Error ? error.message : String(error)
+                }`
+              )
+              this.skills = oldSkills
+              this.conditionalSkills = oldConditionalSkills
+
+              if (this.reloadReject) {
+                this.reloadReject(error)
+              }
+            }
+          } finally {
+            release()
+          }
         } catch (error) {
-          reject(error)
+          // 获取锁失败
+          logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
+          if (this.reloadReject) {
+            this.reloadReject(error)
+          }
+        } finally {
+          this.reloadResolve = null
+          this.reloadReject = null
         }
       }, SkillLoader.RELOAD_DEBOUNCE_MS)
     })
@@ -937,11 +1055,13 @@ export class SkillLoader implements SkillRegistry {
           }
         }
 
-        // 无 bundled prompt 时使用旧格式（向后兼容）
+        // 无 bundled prompt 时返回失败，Agent Loop 可据此做优雅降级
+        console.warn(`[SkillLoader] Skill "${id}" using fallback implementation - SKILL.md not found and no bundled prompt available`)
         return {
           skillId: id,
-          success: true,
-          output: { action: 'fallback', reason: 'SKILL.md not found, using default implementation' },
+          success: false,
+          output: { action: 'fallback', reason: 'SKILL.md not found, using default implementation', warning: true },
+          error: { code: 'SKILL_NOT_FOUND', message: 'SKILL.md not found and no bundled prompt available - skill execution skipped', recoverable: true },
           duration: Date.now() - startTime,
         }
       },
@@ -957,22 +1077,29 @@ export class SkillLoader implements SkillRegistry {
    * 注册后存储在 conditionalSkills Map 中，不会出现在 list() 中。
    * 当匹配的文件被编辑时，调用 activateConditionalSkill() 激活。
    *
+   * P0-C 修复：改为异步方法，使用 Mutex 保护，防止与 loadAll()/reloadAll() 并发修改。
+   *
    * @param id - Skill ID
    * @param skill - 技能实例
    * @param paths - 激活路径模式列表（glob 模式）
    */
-  registerConditionalSkill(id: SkillId, skill: StrategySkill, paths: string[]): void {
-    if (paths.length === 0) {
-      // 无路径限制，直接注册为普通技能
-      this.skills.set(id, skill)
-      return
-    }
+  async registerConditionalSkill(id: SkillId, skill: StrategySkill, paths: string[]): Promise<void> {
+    const release = await this.mutex.acquire()
+    try {
+      if (paths.length === 0) {
+        // 无路径限制，直接注册为普通技能
+        this.skills.set(id, skill)
+        return
+      }
 
-    this.conditionalSkills.set(id, {
-      skill,
-      paths,
-      activated: false,
-    })
+      this.conditionalSkills.set(id, {
+        skill,
+        paths,
+        activated: false,
+      })
+    } finally {
+      release()
+    }
   }
 
   /**
@@ -981,31 +1108,38 @@ export class SkillLoader implements SkillRegistry {
    * 当文件被编辑时调用此方法，检查是否有条件技能的路径模式匹配。
    * 匹配的条件技能会被激活（从 conditionalSkills 移到 skills）。
    *
+   * P0-C 修复：改为异步方法，使用 Mutex 保护，防止与 loadAll()/reloadAll() 并发修改。
+   *
    * @param filePath - 被编辑的文件路径（绝对路径）
    * @returns 新激活的技能 ID 列表
    */
-  activateConditionalSkillsForPath(filePath: string): SkillId[] {
-    const activated: SkillId[] = []
+  async activateConditionalSkillsForPath(filePath: string): Promise<SkillId[]> {
+    const release = await this.mutex.acquire()
+    try {
+      const activated: SkillId[] = []
 
-    for (const [id, entry] of this.conditionalSkills) {
-      if (entry.activated) continue
+      for (const [id, entry] of this.conditionalSkills) {
+        if (entry.activated) continue
 
-      // 检查文件路径是否匹配任一激活模式
-      const matches = entry.paths.some(pattern => this.matchPathPattern(filePath, pattern))
+        // 检查文件路径是否匹配任一激活模式
+        const matches = entry.paths.some(pattern => this.matchPathPattern(filePath, pattern))
 
-      if (matches) {
-        // 激活：从 conditionalSkills 移到 skills
-        this.skills.set(id, entry.skill)
-        entry.activated = true
-        activated.push(id)
+        if (matches) {
+          // 激活：从 conditionalSkills 移到 skills
+          this.skills.set(id, entry.skill)
+          entry.activated = true
+          activated.push(id)
 
-        logger.info(
-          `条件技能 "${id}" 已激活（匹配文件: ${filePath}）`
-        )
+          logger.info(
+            `条件技能 "${id}" 已激活（匹配文件: ${filePath}）`
+          )
+        }
       }
-    }
 
-    return activated
+      return activated
+    } finally {
+      release()
+    }
   }
 
   /**

@@ -17,13 +17,13 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import * as fs from 'node:fs/promises'
 
 import * as path from 'node:path'
-import type { Message, ToolDefinition } from '../types/message'
-import type { RebuildResult } from '../engine/session-resume'
+import type { Message, ToolDefinition } from '../types/message.js'
+import type { RebuildResult } from '../engine/session-resume.js'
 import type {
   AgentLoopState,
   CacheBreakpointConfig,
@@ -34,8 +34,8 @@ import type {
   WorktreeCreateResult,
   WorktreeInfo,
   WorktreeMergeResult,
-} from './types'
-import { createLogger } from '../utils/logger'
+} from './types.js'
+import { createLogger } from '../utils/logger.js'
 
 /** Git 命令超时时间（10 秒） */
 const GIT_COMMAND_TIMEOUT_MS = 10_000
@@ -49,7 +49,7 @@ const logger = createLogger('ForkContextBuilder')
 const execFileAsync = promisify(execFile)
 
 /** SessionResume 实例类型（避免循环依赖，仅导入类型） */
-type SessionResumeInstance = import('../engine/session-resume').SessionResume
+type SessionResumeInstance = import('../engine/session-resume.js').SessionResume
 
 /**
  * ForkContext 构建器
@@ -69,6 +69,9 @@ export class ForkContextBuilder {
 
   /** A8: 默认隔离模式 */
   private defaultIsolation: ForkIsolationMode = 'logical'
+
+  /** P2-28 修复：进程退出清理钩子是否已注册 */
+  private exitHandlerRegistered = false
 
   /**
    * 设置 SessionResume 实例
@@ -161,7 +164,18 @@ export class ForkContextBuilder {
     const parentPermission = this.extractPermissionRules(parentState)
 
     // 4. 使用恢复后的消息（深拷贝，确保隔离）
-    const inheritedMessages = structuredClone(resumedMessages)
+    // P2-24 修复：structuredClone 降级方案
+    let inheritedMessages: Message[]
+    try {
+      inheritedMessages = structuredClone(resumedMessages)
+    } catch {
+      try {
+        inheritedMessages = JSON.parse(JSON.stringify(resumedMessages)) as Message[]
+      } catch {
+        logger.warn('P2-24: 恢复消息深拷贝失败，使用原始引用')
+        inheritedMessages = [...resumedMessages]
+      }
+    }
 
     // 5. 生成 watermarkMsgID
     const watermarkMsgID = this.generateWatermarkMsgID()
@@ -333,9 +347,28 @@ export class ForkContextBuilder {
    * 快照消息列表
    *
    * 深拷贝父 Agent 的消息列表，确保子 Agent 修改不影响父 Agent。
+   *
+   * P2-24 修复：structuredClone 对包含函数、Symbol 等不可克隆对象时会抛出异常。
+   * 添加 try-catch 降级方案：先尝试 structuredClone，失败则使用 JSON 序列化。
    */
   private snapshotMessages(parentState: AgentLoopState): AgentLoopState['messages'] {
-    return structuredClone(parentState.messages)
+    try {
+      return structuredClone(parentState.messages)
+    } catch (error) {
+      // P2-24 修复：structuredClone 失败时降级为 JSON 序列化
+      logger.warn(
+        `P2-24: structuredClone 失败，降级为 JSON 序列化: ${error instanceof Error ? error.message : String(error)}`
+      )
+      try {
+        return JSON.parse(JSON.stringify(parentState.messages)) as AgentLoopState['messages']
+      } catch (jsonError) {
+        // JSON 序列化也失败（极罕见），返回空数组防止崩溃
+        logger.error(
+          `P2-24: JSON 序列化也失败，返回空消息列表: ${jsonError instanceof Error ? jsonError.message : String(jsonError)}`
+        )
+        return []
+      }
+    }
   }
 
   /**
@@ -402,7 +435,12 @@ export class ForkContextBuilder {
       `- 你的所有文件修改都在 worktree 中，不会影响原始项目`,
       `- 完成后，变更将通过 git merge 合并回原始项目`,
       ``,
-      `注意：不要修改 worktree 之外的文件。`,
+      // P2-23 修复：明确禁止修改 worktree 外的文件
+      `⚠️ 安全约束：`,
+      `- 你只能修改 ${worktree.path} 目录内的文件`,
+      `- 禁止修改、创建或删除 worktree 目录外的任何文件`,
+      `- 如果需要访问 worktree 外的文件，只能读取，不能写入`,
+      `- 违反此约束将导致 fork 被强制终止`,
     ].join('\n')
   }
 
@@ -411,6 +449,8 @@ export class ForkContextBuilder {
    *
    * 使用 git worktree add 创建隔离工作副本。
    * 异步版本，适用于非 build() 调用场景。
+   *
+   * P2-21 修复：创建失败后清理残留目录
    *
    * @param workDir - 原始工作目录
    * @param watermarkId - 水印 ID（用于分支名）
@@ -440,8 +480,31 @@ export class ForkContextBuilder {
       }
 
       this.activeWorktrees.set(watermarkId, worktreeInfo)
+
+      // P2-28 修复：注册进程退出清理钩子，确保 worktree 在异常退出时被清理
+      this.registerExitHandler()
+
       return { success: true, worktree: worktreeInfo }
     } catch (error) {
+      // P2-21 修复：创建失败后清理残留目录和分支
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
+      try {
+        // 尝试清理可能残留的 worktree 目录
+        await fs.rm(worktreeDir, { recursive: true, force: true })
+      } catch {
+        // 目录清理失败不影响主流程
+      }
+
+      try {
+        // 尝试清理可能残留的分支
+        await execFileAsync('git', ['branch', '-D', branchName], {
+          cwd: workDir,
+          timeout: 5_000,
+        })
+      } catch {
+        // 分支清理失败不影响主流程
+      }
+
       return {
         success: false,
         error: `git worktree 创建失败: ${error instanceof Error ? error.message : String(error)}`,
@@ -514,6 +577,13 @@ export class ForkContextBuilder {
           // 获取冲突文件列表失败
           logger.error('conflict files list failed:', error)
         }
+
+        // P2-25 修复：合并冲突时增强用户通知
+        logger.warn(
+          `P2-25: 合并冲突检测到 ${conflictFiles.length} 个冲突文件: ${conflictFiles.join(', ')}。` +
+          `请手动解决冲突后执行 git add + git commit。` +
+          `冲突文件列表: ${conflictFiles.length > 0 ? conflictFiles.join(', ') : '（无法获取列表）'}`
+        )
 
         return {
           success: false,
@@ -592,6 +662,50 @@ export class ForkContextBuilder {
       count++
     }
     return count
+  }
+
+  /**
+   * P2-28 修复：注册进程退出时的 worktree 清理钩子
+   *
+   * 在进程正常退出或 SIGINT/SIGTERM 时清理所有活跃的 worktree，
+   * 防止 worktree 目录残留。
+   * 使用 beforeExit 事件（可异步）和 SIGINT/SIGTERM 信号处理。
+   */
+  private registerExitHandler(): void {
+    if (this.exitHandlerRegistered) return
+    this.exitHandlerRegistered = true
+
+    const cleanupHandler = () => {
+      // 同步清理 worktree（在信号处理中不能使用异步操作）
+      for (const [watermarkId, worktree] of this.activeWorktrees) {
+        try {
+
+          execFileSync('git', ['worktree', 'remove', worktree.path, '--force'], {
+            cwd: worktree.originalWorkDir,
+            timeout: 5000,
+          })
+        } catch {
+          // 信号处理中清理失败，只能记录
+        }
+        this.activeWorktrees.delete(watermarkId)
+      }
+    }
+
+    // beforeExit：进程事件循环空闲时触发（可异步）
+    process.on('beforeExit', async () => {
+      await this.cleanupAllWorktrees()
+    })
+
+    // SIGINT/SIGTERM：进程被信号中断时触发（必须同步）
+    process.on('SIGINT', () => {
+      cleanupHandler()
+      process.exit(130) // 128 + SIGINT(2)
+    })
+
+    process.on('SIGTERM', () => {
+      cleanupHandler()
+      process.exit(143) // 128 + SIGTERM(15)
+    })
   }
 
   /**

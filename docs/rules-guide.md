@@ -1,6 +1,6 @@
 # Rules 系统配置指南
 
-> skill-canvas V2 — Rules 规则系统
+> EvoForge V2 — Rules 规则系统
 
 ## 目录
 
@@ -17,7 +17,7 @@
 
 ## Rules 系统简介
 
-Rules 系统允许项目开发者在 Markdown 文件中定义行为规则，指导 Agent 的行为约束和偏好。规则文件放置在 `.skill-canvas/rules/` 目录下，Agent 启动时自动加载，合并后的规则文本注入到 system prompt 中。
+Rules 系统允许项目开发者在 Markdown 文件中定义行为规则，指导 Agent 的行为约束和偏好。规则文件放置在 `.evo-forge/rules/` 目录下，Agent 启动时自动加载，合并后的规则文本注入到 system prompt 中。
 
 ### 核心特性
 
@@ -59,7 +59,7 @@ sequenceDiagram
 Rules 系统通过 `AgentLoopConfig.enableRules` 字段控制：
 
 ```typescript
-import { AgentLoop } from 'skill-canvas'
+import { AgentLoop } from 'EvoForge'
 
 const loop = new AgentLoop({
   modelConfig: { model: 'claude-sonnet-4-20250514', maxTokens: 8192 },
@@ -79,10 +79,10 @@ Rules 系统按照以下优先级顺序加载规则，数值越大优先级越�
 
 | 优先级 | 标签 | 目录位置 | 说明 |
 |--------|------|---------|------|
-| 0 | Managed | `~/.skill-canvas/rules/` | 全局管理规则（由管理员设置） |
-| 1 | User | `~/.skill-canvas/rules/` | 用户级规则（个人偏好） |
-| 2 | Project | `{projectRoot}/.skill-canvas/rules/` | 项目级规则（团队共享） |
-| 3 | Local | `{cwd}/.skill-canvas/rules/` | 本地/CWD 级规则（当前目录特有） |
+| 0 | Managed | `~/.EvoForge/rules/` | 全局管理规则（由管理员设置） |
+| 1 | User | `~/.EvoForge/rules/` | 用户级规则（个人偏好） |
+| 2 | Project | `{projectRoot}/.EvoForge/rules/` | 项目级规则（团队共享） |
+| 3 | Local | `{cwd}/.EvoForge/rules/` | 本地/CWD 级规则（当前目录特有） |
 
 ### 目录扫描流程
 
@@ -92,15 +92,15 @@ function scanRuleDirs(cwd: string): Map<RulePriority, string[]> {
   const result = new Map<RulePriority, string[]>()
 
   // Level 0: Managed — 全局安装目录
-  const managedDir = path.join(os.homedir(), '.skill-canvas', 'rules')
+  const managedDir = path.join(os.homedir(), '.EvoForge', 'rules')
   result.set(0, scanDir(managedDir))
 
   // Level 2: Project — 项目根目录
-  const projectDir = path.join(findProjectRoot(cwd), '.skill-canvas', 'rules')
+  const projectDir = path.join(findProjectRoot(cwd), '.EvoForge', 'rules')
   result.set(2, scanDir(projectDir))
 
   // Level 3: Local — 当前工作目录
-  const localDir = path.join(cwd, '.skill-canvas', 'rules')
+  const localDir = path.join(cwd, '.EvoForge', 'rules')
   result.set(3, scanDir(localDir))
 
   return result
@@ -124,17 +124,17 @@ Local 规则文本
 ### 典型目录结构
 
 ```
-~/.skill-canvas/rules/
+~/.EvoForge/rules/
 ├── security.md              # Managed: 全局安全规则
 └── coding-style.md          # User: 个人编码风格
 
 my-project/
-├── .skill-canvas/rules/
+├── .EvoForge/rules/
 │   ├── typescript.md        # Project: 项目 TypeScript 规范
 │   ├── api-design.md        # Project: API 设计规范
 │   └── testing.md           # Project: 测试规范
 └── src/
-    └── .skill-canvas/rules/
+    └── .EvoForge/rules/
         └── react.md         # Local: React 组件规范
 ```
 
@@ -425,7 +425,7 @@ description: "API 设计规范"
 ### 示例 4：被引用的公共规则
 
 ```markdown
-<!-- .skill-canvas/rules/testing-rules.md -->
+<!-- .EvoForge/rules/testing-rules.md -->
 ## 测试规范
 
 ### 单元测试
@@ -524,7 +524,7 @@ interface ExtendedPromptSections {
 ```typescript
 interface RulesLoaderConfig {
   workingDirectory: string
-  rulesDirName?: string          // 默认 .skill-canvas/rules
+  rulesDirName?: string          // 默认 .EvoForge/rules
   maxFileSize?: number           // 默认 50KB
   maxTotalSize?: number          // 默认 100KB
 }
@@ -532,4 +532,4 @@ interface RulesLoaderConfig {
 
 ### 规则文件不存在
 
-如果 `.skill-canvas/rules/` 目录不存在或为空，Agent Loop 正常运行，不注入任何规则内容。这是正常情况，不需要特殊处理。
+如果 `.EvoForge/rules/` 目录不存在或为空，Agent Loop 正常运行，不注入任何规则内容。这是正常情况，不需要特殊处理。

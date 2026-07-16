@@ -17,7 +17,7 @@
  * @module hooks/executor
  */
 
-import type { LLMClient } from '../engine/llm/types'
+import type { LLMClient } from '../engine/llm/types.js'
 import type {
   ActorLifecycleContext,
   HookConfig,
@@ -33,15 +33,17 @@ import type {
   PreCompactHookResult,
   PostCompactContext,
   PostCompactHookResult,
-} from './types'
-import { HookRegistry } from './registry'
-import { CommandHookExecutor } from './executors/command-hook'
-import { PromptHookExecutor } from './executors/prompt-hook'
-import { createLogger } from '../utils/logger'
+} from './types.js'
+import { HookRegistry } from './registry.js'
+import { CommandHookExecutor } from './executors/command-hook.js'
+import { PromptHookExecutor } from './executors/prompt-hook.js'
+import { createLogger } from '../utils/logger.js'
+import type { UserSettingsService } from '../server/services/user-settings.js'
+import { getConfig } from '../config/loader.js'
 
 const logger = createLogger('HookExecutor')
-import { HttpHookExecutor } from './executors/http-hook'
-import { AgentHookExecutor } from './executors/agent-hook'
+import { HttpHookExecutor } from './executors/http-hook.js'
+import { AgentHookExecutor } from './executors/agent-hook.js'
 
 /** 默认超时配置 */
 const DEFAULT_TIMEOUTS = {
@@ -50,6 +52,24 @@ const DEFAULT_TIMEOUTS = {
   http: 30_000,
   agent: 60_000,
 } as const
+
+/**
+ * P0-6 修复：判断 Hook 执行失败时是否使用 fail-open 模式
+ *
+ * 安全不变式：生产环境必须 fail-closed（默认 deny），
+ * 仅在开发模式且显式配置 hooks.failOpenOnDev=true 时才允许 fail-open。
+ *
+ * 读取 config.json 的 hooks.failOpenOnDev 配置项（默认 false），
+ * 同时检查 server.nodeEnv 是否为 'development'。
+ * 两者都满足才返回 true。
+ */
+function isFailOpenMode(): boolean {
+  const config = getConfig()
+  // 只有开发环境 + 显式配置 failOpenOnDev=true 才允许 fail-open
+  const isDev = config.server.nodeEnv === 'development'
+  const failOpenOnDev = config.hooks.failOpenOnDev === true
+  return isDev && failOpenOnDev
+}
 
 
 /**
@@ -129,8 +149,12 @@ export class HookExecutor {
   private config: HookExecutorConfig
   /** 执行日志 */
   private executionLogs: HookExecutionLog[] = []
-  /** P1-4 修复：执行日志最大条数，防止内存泄漏 */
-  private static readonly MAX_EXECUTION_LOGS = 1000
+  /** P1-4 修复 + P2-33 增强：执行日志最大条数，防止内存泄漏（可配置，默认 1000） */
+  private readonly maxExecutionLogs: number
+  /** D-008 修复：静态共享日志存储，所有 HookExecutor 实例推送日志到此 */
+  private static sharedLogs: HookExecutionLog[] = []
+  /** P2-33 增强：共享日志最大条数（可配置，默认 500） */
+  private static maxSharedLogs = 500
   /** Command Hook 执行器 */
   private commandExecutor: CommandHookExecutor
   /** Prompt Hook 执行器 */
@@ -141,10 +165,14 @@ export class HookExecutor {
   private agentExecutor: AgentHookExecutor
   /** asyncRewake 回调（用于触发 Agent Loop 重新唤醒） */
   private rewakeCallback: (() => void) | null = null
+  /** 用户设置服务（可选，用于检查 hooks.enabled 开关） */
+  private userSettingsService?: UserSettingsService
 
   constructor(registry: HookRegistry, config: HookExecutorConfig = {}) {
     this.registry = registry
     this.config = config
+    // P2-33 增强：日志上限可配置，默认 1000
+    this.maxExecutionLogs = config.maxExecutionLogs ?? 1000
 
     // 初始化各类型执行器
     this.commandExecutor = new CommandHookExecutor()
@@ -154,12 +182,36 @@ export class HookExecutor {
   }
 
   /**
+   * 设置 UserSettingsService
+   *
+   * 必须在 executeHooks() 之前调用，以便检查 hooks.enabled 开关。
+   *
+   * @param service - 用户设置服务实例
+   */
+  setUserSettingsService(service: UserSettingsService): void {
+    this.userSettingsService = service
+  }
+
+  /**
    * 设置 asyncRewake 回调
    *
    * 当 asyncRewake 模式的 Hook 执行完成后，调用此回调触发 Agent Loop 重新唤醒。
    */
   setRewakeCallback(callback: () => void): void {
     this.rewakeCallback = callback
+  }
+
+  /**
+   * 设置执行路由器
+   *
+   * 将 ExecutionRouter 注入到 CommandHookExecutor，
+   * 使 Command 类型 Hook 的命令执行支持沙箱分流。
+   * 未设置时保持原有直接执行行为。
+   *
+   * @param router - 执行路由器实例，传入 null 关闭沙箱分流
+   */
+  setExecutionRouter(router: import('../sandbox/execution-router.js').ExecutionRouter | null): void {
+    this.commandExecutor.setExecutionRouter(router)
   }
 
   /**
@@ -173,6 +225,12 @@ export class HookExecutor {
    * @returns 最终 Hook 决策
    */
   async executeHooks(event: HookEvent, context: HookExecutionContext): Promise<HookDecision> {
+    // 全局开关检查：如果两个 scope 的 hooks.enabled 都为 false，跳过所有 Hook 执行
+    const settings = this.userSettingsService?.getSettings()
+    if (settings?.hooks.global.enabled === false && settings?.hooks.project.enabled === false) {
+      return { action: 'none' }
+    }
+
     const hooks = this.registry.getMatchingHooks(
       event as HookConfig['event'],
       context.toolName,
@@ -191,13 +249,43 @@ export class HookExecutor {
 
       if (mode === 'sync') {
         // 同步执行，等待结果
-        const result = await this.executeSingle(hook, context)
-        const incomingDecision = this.resultToDecision(result)
-        finalDecision = this.mergeHookDecisions(finalDecision, incomingDecision)
-        this.logExecution(hook, result)
+        try {
+          const result = await this.executeSingle(hook, context)
+          const incomingDecision = this.resultToDecision(result)
+          finalDecision = this.mergeHookDecisions(finalDecision, incomingDecision)
+          this.logExecution(hook, result)
 
-        // deny 可以提前退出
-        if (decisionAction(finalDecision) === 'deny') break
+          // deny 可以提前退出
+          if (decisionAction(finalDecision) === 'deny') break
+        } catch (error) {
+          // P0-6 修复：Hook 执行失败时默认 deny（fail-closed），
+          // 仅在开发模式且显式配置 failOpenOnDev=true 时才 allow
+          if (isFailOpenMode()) {
+            logger.warn(
+              `Hook 执行失败，默认 allow（开发模式）:`,
+              error instanceof Error ? error.message : String(error),
+            )
+            this.logExecution(hook, {
+              decision: 'none',
+              duration: 0,
+              timedOut: false,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          } else {
+            logger.warn(
+              `Hook 执行失败，默认 deny（安全策略）:`,
+              error instanceof Error ? error.message : String(error),
+            )
+            finalDecision = { action: 'deny', reason: 'Hook 执行失败，安全策略拒绝' }
+            this.logExecution(hook, {
+              decision: 'deny',
+              duration: 0,
+              timedOut: false,
+              error: error instanceof Error ? error.message : String(error),
+            })
+            break
+          }
+        }
       } else {
         // async / asyncRewake 模式，后台执行
         this.executeAsync(hook, context, mode)
@@ -260,11 +348,19 @@ export class HookExecutor {
           continueReasons.push(decision.reason)
         }
       } catch (error) {
-        // hook 执行失败时默认 allow，不阻塞
+        // P0-6 修复：Hook 执行失败时默认 deny（fail-closed），
+        // 仅在开发模式且显式配置 failOpenOnDev=true 时才 allow
+        const failDecision = isFailOpenMode()
+          ? { action: 'allow' as const }
+          : { action: 'deny' as const, reason: 'Actor lifecycle hook 执行失败，安全策略拒绝' }
         logger.warn(
-          `Actor lifecycle hook 执行失败，默认 allow:`,
+          `Actor lifecycle hook 执行失败，${isFailOpenMode() ? '默认 allow（开发模式）' : '默认 deny（安全策略）'}:`,
           error instanceof Error ? error.message : String(error),
         )
+        if (!isFailOpenMode()) {
+          anyDeny = true
+          break
+        }
       }
     }
 
@@ -336,11 +432,21 @@ export class HookExecutor {
         // 合并决策
         finalDecision = this.mergeHookDecisions(finalDecision, decision)
       } catch (error) {
-        // hook 执行失败时默认 allow，不阻塞压缩
-        logger.warn(
-          `PreCompact hook 执行失败，默认 allow:`,
-          error instanceof Error ? error.message : String(error),
-        )
+        // P0-6 修复：Hook 执行失败时默认 deny（fail-closed），
+        // 仅在开发模式且显式配置 failOpenOnDev=true 时才 allow
+        if (isFailOpenMode()) {
+          logger.warn(
+            `PreCompact hook 执行失败，默认 allow（开发模式）:`,
+            error instanceof Error ? error.message : String(error),
+          )
+        } else {
+          logger.warn(
+            `PreCompact hook 执行失败，默认 deny（安全策略）:`,
+            error instanceof Error ? error.message : String(error),
+          )
+          finalDecision = { action: 'deny', reason: 'PreCompact hook 执行失败，安全策略拒绝' }
+          break
+        }
       }
     }
 
@@ -402,11 +508,21 @@ export class HookExecutor {
         // 合并决策
         finalDecision = this.mergeHookDecisions(finalDecision, decision)
       } catch (error) {
-        // hook 执行失败时默认 allow，不阻塞
-        logger.warn(
-          `PostCompact hook 执行失败，默认 allow:`,
-          error instanceof Error ? error.message : String(error),
-        )
+        // P0-6 修复：Hook 执行失败时默认 deny（fail-closed），
+        // 仅在开发模式且显式配置 failOpenOnDev=true 时才 allow
+        if (isFailOpenMode()) {
+          logger.warn(
+            `PostCompact hook 执行失败，默认 allow（开发模式）:`,
+            error instanceof Error ? error.message : String(error),
+          )
+        } else {
+          logger.warn(
+            `PostCompact hook 执行失败，默认 deny（安全策略）:`,
+            error instanceof Error ? error.message : String(error),
+          )
+          finalDecision = { action: 'deny', reason: 'PostCompact hook 执行失败，安全策略拒绝' }
+          break
+        }
       }
     }
 
@@ -462,6 +578,23 @@ export class HookExecutor {
    */
   getExecutionLogs(): HookExecutionLog[] {
     return [...this.executionLogs]
+  }
+
+  /**
+   * D-008 修复：获取所有 HookExecutor 实例的共享执行日志
+   *
+   * REST API 通过此方法获取日志数据，无需依赖特定实例。
+   * 返回日志的副本，避免外部修改内部状态。
+   */
+  static getSharedExecutionLogs(): HookExecutionLog[] {
+    return [...HookExecutor.sharedLogs]
+  }
+
+  /**
+   * D-008 修复：清空共享执行日志
+   */
+  static clearSharedExecutionLogs(): void {
+    HookExecutor.sharedLogs = []
   }
 
   /**
@@ -547,6 +680,11 @@ export class HookExecutor {
 
   /**
    * 异步执行 Hook（async / asyncRewake 模式）
+   *
+   * P2-32 修复：asyncRewake 模式下，无论 Hook 执行成功还是失败，
+   * 都必须触发 rewakeCallback，确保 Agent Loop 能被重新唤醒。
+   * 之前仅在 .then() 成功时触发回调，.catch() 失败时不触发，
+   * 导致 asyncRewake Hook 失败后 Agent Loop 永远不会被唤醒。
    */
   private executeAsync(
     hook: HookConfig,
@@ -557,11 +695,6 @@ export class HookExecutor {
     this.executeSingle(hook, context)
       .then(result => {
         this.logExecution(hook, result)
-
-        // asyncRewake 模式完成后触发重新唤醒
-        if (mode === 'asyncRewake' && this.rewakeCallback) {
-          this.rewakeCallback()
-        }
       })
       .catch(error => {
         // 异步执行失败，记录日志，不阻塞
@@ -572,15 +705,42 @@ export class HookExecutor {
           error: error instanceof Error ? error.message : String(error),
         })
       })
+      .finally(() => {
+        // P2-32 修复：asyncRewake 模式下，无论成功或失败都触发回调
+        // 确保 Agent Loop 能被重新唤醒，避免永久阻塞
+        if (mode === 'asyncRewake' && this.rewakeCallback) {
+          try {
+            this.rewakeCallback()
+          } catch (callbackError) {
+            logger.warn(
+              'asyncRewake 回调执行失败:',
+              callbackError instanceof Error ? callbackError.message : String(callbackError),
+            )
+          }
+        }
+      })
   }
 
   /**
    * 合并两个 Hook 决策
    *
-   * 优先级：deny > continue > allow > modify > none
+   * P2-31 修复：优先级调整为 deny > modify > allow > none
    *
-   * continue 的优先级高于 allow，因为 ReAct 循环需要让 Agent 继续执行；
-   * 但低于 deny，因为安全不变式始终优先。
+   * 安全优先原则：
+   * - deny 最高优先：任一 hook 拒绝则最终拒绝
+   * - modify 次之：修改输入是比 allow 更强的决策，应保留
+   * - allow 再次：简单放行
+   * - none 最低：无意见
+   *
+   * continue 决策仅在 Actor 生命周期 Hook 中使用（executeActorLifecycleHook），
+   * 在 executeHooks 的 PreToolUse/PostToolUse 上下文中不应出现。
+   * 为向后兼容，continue 在此被视为 allow 级别。
+   *
+   * 同优先级合并规则：
+   * - deny + deny → 合并 reason
+   * - modify + modify → 使用 incoming 的修改（后注册的 hook 优先）
+   * - allow + allow → allow
+   * - none + any → any
    */
   private mergeHookDecisions(
     current: HookDecision,
@@ -589,28 +749,54 @@ export class HookExecutor {
     const currentAction = decisionAction(current)
     const incomingAction = decisionAction(incoming)
 
+    // P2-31 修复：调整优先级 — deny > modify > allow/continue > none
     const priority: Record<string, number> = {
       deny: 4,
-      continue: 3,
+      modify: 3,
       allow: 2,
-      modify: 1,
+      continue: 2,  // continue 在此上下文中与 allow 同级
       none: 0,
     }
 
     const currentPriority = priority[currentAction] ?? 0
     const incomingPriority = priority[incomingAction] ?? 0
 
+    // incoming 优先级更高时，使用 incoming
     if (incomingPriority > currentPriority) {
       return incoming
     }
 
-    // 同优先级时，合并 continue 的 reason
-    if (currentAction === 'continue' && incomingAction === 'continue') {
-      const currentReason = current.action === 'continue' ? current.reason : ''
-      const incomingReason = incoming.action === 'continue' ? incoming.reason : ''
-      return {
-        action: 'continue',
-        reason: [currentReason, incomingReason].filter(Boolean).join('\n\n'),
+    // 同优先级时的合并逻辑
+    if (currentPriority === incomingPriority) {
+      // deny + deny → 合并 reason
+      if (currentAction === 'deny' && incomingAction === 'deny') {
+        const currentReason = current.action === 'deny' ? current.reason : ''
+        const incomingReason = incoming.action === 'deny' ? incoming.reason : ''
+        return {
+          action: 'deny',
+          reason: [currentReason, incomingReason].filter(Boolean).join('; '),
+        }
+      }
+
+      // modify + modify → 使用 incoming 的修改（后注册的 hook 优先修改）
+      if (currentAction === 'modify' && incomingAction === 'modify') {
+        return incoming
+      }
+
+      // continue + continue → 合并 reason（向后兼容）
+      if (currentAction === 'continue' && incomingAction === 'continue') {
+        const currentReason = current.action === 'continue' ? current.reason : ''
+        const incomingReason = incoming.action === 'continue' ? incoming.reason : ''
+        return {
+          action: 'continue',
+          reason: [currentReason, incomingReason].filter(Boolean).join('\n\n'),
+        }
+      }
+
+      // allow + continue 或 continue + allow → continue（ReAct 循环优先）
+      if ((currentAction === 'allow' && incomingAction === 'continue') ||
+          (currentAction === 'continue' && incomingAction === 'allow')) {
+        return incomingAction === 'continue' ? incoming : current
       }
     }
 
@@ -643,9 +829,12 @@ export class HookExecutor {
 
   /**
    * 记录 Hook 执行日志
+   *
+   * P2-33 增强：使用 shift 淘汰旧日志替代 splice，避免大数组复制开销。
+   * 日志上限可配置（maxExecutionLogs / maxSharedLogs）。
    */
   private logExecution(hook: HookConfig, result: HookResult): void {
-    this.executionLogs.push({
+    const logEntry: HookExecutionLog = {
       hookEvent: hook.event,
       hookType: hook.type,
       decision: result.decision,
@@ -653,11 +842,22 @@ export class HookExecutor {
       timedOut: result.timedOut,
       error: result.error,
       timestamp: Date.now(),
-    })
+    }
 
-    // P1-4 修复：超出最大日志条数时移除最旧记录，防止内存泄漏
-    if (this.executionLogs.length > HookExecutor.MAX_EXECUTION_LOGS) {
-      this.executionLogs.splice(0, this.executionLogs.length - HookExecutor.MAX_EXECUTION_LOGS)
+    this.executionLogs.push(logEntry)
+
+    // D-008 修复：同时推送到静态共享日志存储，供 REST API 查询
+    HookExecutor.sharedLogs.push(logEntry)
+
+    // P1-4 修复 + P2-33 增强：超出最大日志条数时移除最旧记录，防止内存泄漏
+    // 使用 while + shift 替代 splice(0, n)，避免一次性大数组复制
+    while (this.executionLogs.length > this.maxExecutionLogs) {
+      this.executionLogs.shift()
+    }
+
+    // D-008 修复 + P2-33 增强：共享日志超出最大条数时移除最旧记录
+    while (HookExecutor.sharedLogs.length > HookExecutor.maxSharedLogs) {
+      HookExecutor.sharedLogs.shift()
     }
   }
 }

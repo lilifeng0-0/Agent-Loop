@@ -11,9 +11,9 @@
  * @module ab-test/reporter
  */
 
-import type { ABTestResult, MetricType, TestRecommendation, StatisticalResult } from './types'
-import { DEFAULT_METRIC_META } from './types'
-import { multiMetricTest, extractMetricValues, mean } from './statistics'
+import type { ABTestResult, MetricType, TestRecommendation, StatisticalResult } from './types.js'
+import { DEFAULT_METRIC_META } from './types.js'
+import { multiMetricTest, extractMetricValues, mean } from './statistics.js'
 
 /**
  * 报告格式

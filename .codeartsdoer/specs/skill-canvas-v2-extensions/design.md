@@ -2,7 +2,7 @@
 
 ## **1.1 上下文视图**
 
-skill-canvas V2 Extensions 在现有系统中的位置如下：
+EvoForge V2 Extensions 在现有系统中的位置如下：
 
 ```mermaid
 graph TB
@@ -10,7 +10,7 @@ graph TB
         Browser["浏览器客户端"]
     end
 
-    subgraph "skill-canvas Server"
+    subgraph "EvoForge Server"
         Express["Express HTTP"]
         WS["WebSocket Server"]
         Router["REST API Routes"]
@@ -155,7 +155,7 @@ graph LR
 
 #### 架构概览
 
-MCP 子系统作为 MCP 协议的客户端层，负责连接外部 MCP 服务器、发现工具/资源/Prompt，并将它们桥接到 skill-canvas 的现有工具和 Skill 体系中。
+MCP 子系统作为 MCP 协议的客户端层，负责连接外部 MCP 服务器、发现工具/资源/Prompt，并将它们桥接到 EvoForge 的现有工具和 Skill 体系中。
 
 ```mermaid
 sequenceDiagram
@@ -444,7 +444,7 @@ async function handleDisconnection(connection: MCPConnection, config: MCPConnect
 
 #### 架构概览
 
-Rules 子系统负责从 `.skill-canvas/rules/` 目录加载 Markdown 格式的规则文件，解析条件匹配、处理 @include 指令、按优先级合并，最终将规则文本注入到 System Prompt Skill 中。
+Rules 子系统负责从 `.EvoForge/rules/` 目录加载 Markdown 格式的规则文件，解析条件匹配、处理 @include 指令、按优先级合并，最终将规则文本注入到 System Prompt Skill 中。
 
 ```mermaid
 sequenceDiagram
@@ -549,7 +549,7 @@ enabled: true
 interface RulesLoaderConfig {
   /** 工作目录 */
   workingDirectory: string
-  /** 规则目录名，默认 .skill-canvas/rules */
+  /** 规则目录名，默认 .EvoForge/rules */
   rulesDirName?: string
   /** 单文件大小上限（字节），默认 50KB */
   maxFileSize?: number
@@ -582,19 +582,19 @@ function scanRuleDirs(cwd: string): Map<RulePriority, string[]> {
   const result = new Map<RulePriority, string[]>()
 
   // Level 0: Managed — 全局安装目录
-  const managedDir = path.join(os.homedir(), '.skill-canvas', 'rules')
+  const managedDir = path.join(os.homedir(), '.EvoForge', 'rules')
   result.set(0, scanDir(managedDir))
 
   // Level 1: User — 用户 home 目录
-  const userDir = path.join(os.homedir(), '.skill-canvas', 'rules')
+  const userDir = path.join(os.homedir(), '.EvoForge', 'rules')
   // 与 Managed 合并或独立（取决于配置）
 
   // Level 2: Project — 项目根目录（git root 或标记文件所在目录）
-  const projectDir = path.join(findProjectRoot(cwd), '.skill-canvas', 'rules')
+  const projectDir = path.join(findProjectRoot(cwd), '.EvoForge', 'rules')
   result.set(2, scanDir(projectDir))
 
   // Level 3: Local — 当前工作目录
-  const localDir = path.join(cwd, '.skill-canvas', 'rules')
+  const localDir = path.join(cwd, '.EvoForge', 'rules')
   result.set(3, scanDir(localDir))
 
   return result
@@ -911,9 +911,9 @@ class CommandHookExecutor {
     // 1. 构建环境变量（注入上下文信息）
     const env = {
       ...process.env,
-      SKILL_CANVAS_EVENT: context.event,
-      SKILL_CANVAS_TOOL_NAME: context.toolName ?? '',
-      SKILL_CANVAS_SESSION_ID: context.sessionId,
+      EVO_FORGE_EVENT: context.event,
+      EVO_FORGE_TOOL_NAME: context.toolName ?? '',
+      EVO_FORGE_SESSION_ID: context.sessionId,
     }
 
     // 2. 执行 shell 命令，带超时

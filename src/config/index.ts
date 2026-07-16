@@ -4,10 +4,10 @@
  * @module config
  */
 
-export { getConfig, loadConfig } from './loader'
-export type { AppConfig, ServerConfig, LLMConfig, WebSocketConfig, McpConfig, ProjectProfileConfig, DynamicAgentConfig } from './loader'
-export { PATHS } from './paths'
-export { DEFAULT_PROVIDER, DEFAULT_MODEL, COMPACTION_MODEL, DEFAULT_BASE_URL, LLM_DEFAULTS, REQUEST_TIMEOUT, RETRY, DEFAULT_CONFIRM_TIMEOUT, printConfigSummary, inferModelInfo, type ModelInfo } from './llm'
+export { getConfig, loadConfig, updateConfigValue, getConfigValue } from './loader.js'
+export type { AppConfig, ServerConfig, LLMConfig, WebSocketConfig, McpConfig, ProjectProfileConfig, DynamicAgentConfig, EvolutionScheduleConfig, EvolutionAssessmentConfig } from './loader.js'
+export { PATHS } from './paths.js'
+export { DEFAULT_PROVIDER, DEFAULT_MODEL, COMPACTION_MODEL, DEFAULT_BASE_URL, LLM_DEFAULTS, REQUEST_TIMEOUT, RETRY, DEFAULT_CONFIRM_TIMEOUT, printConfigSummary, inferModelInfo, type ModelInfo } from './llm.js'
 export {
   TOKEN_THRESHOLDS,
   PRUNING_THRESHOLDS,
@@ -25,4 +25,6 @@ export {
   SESSION_MEMORY_THRESHOLDS,
   STORAGE_THRESHOLDS,
   QUALITY_THRESHOLDS,
-} from './thresholds'
+  EVOLUTION_SCHEDULE_THRESHOLDS,
+  EVOLUTION_ASSESSMENT_THRESHOLDS,
+} from './thresholds.js'

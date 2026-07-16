@@ -7,9 +7,9 @@
  */
 
 import { Router } from 'express'
-import type { ABTestService } from '../services/ab-test-service'
-import type { WsServer } from '../websocket'
-import { createLogger } from '../../utils/logger'
+import type { ABTestService } from '../services/ab-test-service.js'
+import type { WsServer } from '../websocket.js'
+import { createLogger } from '../../utils/logger.js'
 
 const logger = createLogger('ABTestRoute')
 
@@ -62,9 +62,9 @@ export function createABTestRouter(abTestService: ABTestService): Router {
     const wsServer = req.app.get('wsServer') as WsServer | undefined
     if (wsServer) {
       const activeClients = wsServer.getActiveClients()
-      if (activeClients.length > 0) {
-        const ws = activeClients[0]
-        abTestService.runTest(skillId, ws, metrics as import('../../ab-test/types').MetricType[] | undefined).catch((error) => {
+      const ws = activeClients[0]
+      if (ws) {
+        abTestService.runTest(skillId, ws, metrics as import('../../ab-test/types.js').MetricType[] | undefined).catch((error) => {
           logger.error(`A/B 测试执行失败: ${error}`)
         })
       } else {
@@ -95,6 +95,7 @@ export function createABTestRouter(abTestService: ABTestService): Router {
         res.status(404).json({ success: false, error: '测试结果不存在' })
       }
     } catch (error: any) {
+      logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
       res.status(500).json({ success: false, error: error.message ?? String(error) })
     }
   })

@@ -1,6 +1,6 @@
 # Checkpoint Writer 配置和使用指南
 
-> skill-canvas V2 — Fork Agent / Checkpoint Writer
+> EvoForge V2 — Fork Agent / Checkpoint Writer
 
 ## 目录
 
@@ -16,7 +16,7 @@
 
 ## Checkpoint Writer 简介
 
-Checkpoint Writer 是 skill-canvas V2 的后台 Agent，负责在对话过程中定期写入检查点文件。它以 Fork Agent 方式运行，继承父 Agent 的 KV Cache，在独立子 Session 中后台执行，不阻塞父 Agent。
+Checkpoint Writer 是 EvoForge V2 的后台 Agent，负责在对话过程中定期写入检查点文件。它以 Fork Agent 方式运行，继承父 Agent 的 KV Cache，在独立子 Session 中后台执行，不阻塞父 Agent。
 
 ### 核心特性
 
@@ -73,7 +73,7 @@ sequenceDiagram
 Checkpoint Writer 通过 `AgentLoopConfig.checkpointConfig` 字段配置：
 
 ```typescript
-import { AgentLoop, createLLMClient } from 'skill-canvas'
+import { AgentLoop, createLLMClient } from 'EvoForge'
 
 const llmClient = createLLMClient({
   provider: 'anthropic',

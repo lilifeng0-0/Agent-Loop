@@ -5,4 +5,4 @@
  *
  * @module server/utils/logger
  */
-export { createLogger, type Logger } from '../../utils/logger'
+export { createLogger, type Logger } from '../../utils/logger.js'

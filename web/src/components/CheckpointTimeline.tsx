@@ -1,5 +1,6 @@
 ﻿import { useV2Store } from '../store/useV2Store'
 import { CheckCircle, XCircle, CaretDown, CaretRight, FileText, Brain, NotePencil } from '@phosphor-icons/react'
+import { s } from './settings/shared'
 import type { CheckpointRecord, CheckpointError } from '../types/v2'
 
 interface CheckpointItemProps {
@@ -33,19 +34,19 @@ function CheckpointItem({ record, isExpanded, onToggle }: CheckpointItemProps) {
             color: 'inherit',
             font: 'inherit',
           }}
-          onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--color-surface)' }}
+          onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--color-hover)' }}
           onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
         >
-          <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--color-text)' }}>
+          <span style={{ ...s.text2xs, ...s.medium, ...s.text }}>
             {new Date(record.completedAt).toLocaleTimeString()}
           </span>
-          <span style={{ fontSize: 13, color: 'var(--color-text-tertiary)', fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <span style={{ ...s.text2xs, ...s.textTertiary, fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {record.sessionId.slice(0, 8)}
           </span>
-          <span style={{ fontSize: 13, padding: '2px 6px', borderRadius: 5, background: 'rgba(34, 197, 94, 0.15)', color: 'var(--color-success)', flexShrink: 0 }}>
+          <span style={{ ...s.text2xs, padding: '2px 6px', borderRadius: 5, background: 'rgba(34, 197, 94, 0.15)', color: 'var(--color-success)', flexShrink: 0 }}>
             完成
           </span>
-          <span style={{ color: 'var(--color-text-tertiary)', fontSize: 13, marginLeft: 'auto', flexShrink: 0 }}>
+          <span style={{ ...s.textTertiary, fontSize: 13, marginLeft: 'auto', flexShrink: 0 }}>
             {isExpanded ? <CaretDown size={10} /> : <CaretRight size={10} />}
           </span>
         </button>
@@ -70,11 +71,11 @@ interface ArtifactViewProps {
 function ArtifactView({ title, content, icon }: ArtifactViewProps) {
   return (
     <div style={{ borderRadius: 6, border: '1px solid var(--color-border)', overflow: 'hidden' }}>
-      <div style={{ padding: '6px 10px', background: 'rgba(30, 30, 30, 0.5)', fontSize: 13, fontWeight: 500, color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+      <div style={{ padding: '6px 10px', ...s.surface, ...s.text2xs, ...s.medium, ...s.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
         {icon}
         <span>{title}</span>
       </div>
-      <pre style={{ padding: '8px 10px', background: 'var(--color-canvas)', fontSize: 14, color: 'var(--color-text-secondary)', overflowX: 'auto', whiteSpace: 'pre-wrap', maxHeight: 160, overflowY: 'auto', lineHeight: 1.625, fontFamily: 'var(--font-mono)', margin: 0 }}>
+      <pre style={{ padding: '8px 10px', ...s.canvas, ...s.textXs, ...s.textSecondary, overflowX: 'auto', whiteSpace: 'pre-wrap', maxHeight: 160, overflowY: 'auto', lineHeight: 1.625, fontFamily: 'var(--font-mono)', margin: 0 }}>
         {content || '(空)'}
       </pre>
     </div>
@@ -94,17 +95,17 @@ function CheckpointErrorItem({ error }: CheckpointErrorItemProps) {
       </div>
       <div style={{ flex: 1, paddingBottom: 12, minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px' }}>
-          <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--color-text)' }}>
+          <span style={{ ...s.text2xs, ...s.medium, ...s.text }}>
             {new Date(error.timestamp).toLocaleTimeString()}
           </span>
-          <span style={{ fontSize: 13, color: 'var(--color-text-tertiary)', fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <span style={{ ...s.text2xs, ...s.textTertiary, fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {error.sessionId.slice(0, 8)}
           </span>
-          <span style={{ fontSize: 13, padding: '2px 6px', borderRadius: 5, background: 'rgba(239, 68, 68, 0.15)', color: 'var(--color-danger)', flexShrink: 0 }}>
+          <span style={{ ...s.text2xs, padding: '2px 6px', borderRadius: 5, background: 'rgba(239, 68, 68, 0.15)', color: 'var(--color-danger)', flexShrink: 0 }}>
             错误
           </span>
         </div>
-        <div style={{ padding: '0 8px', fontSize: 13, color: 'rgba(239, 68, 68, 0.8)' }}>
+        <div style={{ padding: '0 8px', ...s.text2xs, color: 'rgba(239, 68, 68, 0.8)' }}>
           {error.error}
         </div>
       </div>
@@ -127,7 +128,7 @@ export function CheckpointTimeline({
 }: CheckpointTimelineProps) {
   if (records.length === 0 && errors.length === 0) {
     return (
-      <div style={{ textAlign: 'center', color: 'var(--color-text-tertiary)', fontSize: 13, padding: 16 }}>
+      <div style={{ ...s.textSm, ...s.textTertiary, textAlign: 'center', padding: 16 }}>
         暂无历史记录
       </div>
     )

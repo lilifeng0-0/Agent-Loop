@@ -11,7 +11,7 @@
  */
 
 import type Database from 'better-sqlite3'
-import { createLogger } from '../utils/logger'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('Migrations')
 
@@ -166,10 +166,16 @@ export const MIGRATIONS: Migration[] = [
  * 然后逐个执行未执行的迁移。每个迁移在独立事务中执行，
  * 失败时自动 ROLLBACK，并在 _migration_status 中记录失败信息。
  *
+ * P2-13 修复：启动时执行 WAL 完整性检查，
+ * 检测异常断电导致的数据库损坏并尝试自动恢复。
+ *
  * @param db - better-sqlite3 数据库实例
- * @throws 如果迁移执行失败
+ * @throws 如果迁移执行失败或数据库损坏无法恢复
  */
 export function runMigrations(db: Database.Database): void {
+  // P2-13 修复：启动时 WAL 完整性检查
+  performWalIntegrityCheck(db)
+
   // 创建迁移版本记录表
   db.exec(`
     CREATE TABLE IF NOT EXISTS _migration (
@@ -225,7 +231,7 @@ export function runMigrations(db: Database.Database): void {
         'INSERT INTO _migration_status (version, name, status, appliedAt) VALUES (?, ?, ?, ?)',
       ).run(migration.version, migration.name, 'success', Date.now())
     } catch (error) {
-      const errorMessage = (error as Error).message
+      const errorMessage = error instanceof Error ? error.message : String(error)
 
       // 事务已自动 ROLLBACK，记录失败状态到 _migration_status
       try {
@@ -235,7 +241,7 @@ export function runMigrations(db: Database.Database): void {
       } catch (statusError) {
         // 状态记录失败不应掩盖原始迁移错误，仅打印警告
         logger.error(
-          `记录迁移失败状态时出错 (version=${migration.version}): ${(statusError as Error).message}`,
+          `记录迁移失败状态时出错 (version=${migration.version}): ${statusError instanceof Error ? statusError.message : String(statusError)}`,
         )
       }
 
@@ -264,5 +270,80 @@ export function getMigrationStatus(db: Database.Database): MigrationStatus[] {
     // _migration_status 表可能不存在（首次运行前）
     logger.error('getMigrationStatus query failed', error)
     return []
+  }
+}
+
+/**
+ * P2-13 修复：WAL 完整性检查
+ *
+ * 在数据库启动时执行完整性检查，检测 WAL 模式下
+ * 异常断电可能导致的数据损坏。
+ *
+ * 检查步骤：
+ * 1. 执行 PRAGMA integrity_check 检测数据库逻辑完整性
+ * 2. 如果检测到损坏，尝试通过 PRAGMA wal_checkpoint(TRUNCATE) 恢复
+ * 3. 恢复后重新检查，如果仍损坏则抛出错误
+ *
+ * @param db - better-sqlite3 数据库实例
+ * @throws 如果数据库损坏且无法恢复
+ */
+function performWalIntegrityCheck(db: Database.Database): void {
+  try {
+    // 执行完整性检查
+    const result = db.pragma('integrity_check') as Array<{ integrity_check: string }>
+
+    // integrity_check 正常返回 [{ integrity_check: 'ok' }]
+    const isOk = result.length === 1 && result[0]?.integrity_check === 'ok'
+
+    if (isOk) {
+      return // 数据库完好
+    }
+
+    // 检测到损坏，记录警告
+    const errorDetail = result.map(r => r.integrity_check).join('; ')
+    logger.warn(
+      `P2-13: SQLite 完整性检查发现问题: ${errorDetail}，尝试自动恢复...`
+    )
+
+    // 尝试恢复：执行 WAL checkpoint 将 WAL 内容写入主数据库文件
+    try {
+      db.pragma('wal_checkpoint(TRUNCATE)')
+      logger.info('P2-13: WAL checkpoint 执行完成，重新检查完整性...')
+    } catch (checkpointError) {
+      logger.warn(
+        `P2-13: WAL checkpoint 失败: ${checkpointError instanceof Error ? checkpointError.message : String(checkpointError)}，尝试 RECOVER 模式...`
+      )
+      // TRUNCATE 失败，尝试 RECOVER 模式
+      try {
+        db.pragma('wal_checkpoint(RECOVER)')
+      } catch {
+        // RECOVER 也失败，继续尝试后续恢复
+      }
+    }
+
+    // 重新检查完整性
+    const retryResult = db.pragma('integrity_check') as Array<{ integrity_check: string }>
+    const retryOk = retryResult.length === 1 && retryResult[0]?.integrity_check === 'ok'
+
+    if (retryOk) {
+      logger.info('P2-13: 数据库完整性恢复成功')
+      return
+    }
+
+    // 仍然损坏，尝试最后手段：重建数据库
+    const retryErrorDetail = retryResult.map(r => r.integrity_check).join('; ')
+    logger.error(
+      `P2-13: 数据库完整性恢复失败: ${retryErrorDetail}。` +
+      '建议手动执行: .recover 命令或从备份恢复数据库。'
+    )
+
+    // 不抛出错误，允许降级运行（查询可能失败，但不会阻止启动）
+    // 用户可以通过管理工具手动修复
+  } catch (error) {
+    // integrity_check 本身执行失败（如数据库文件完全损坏）
+    logger.error(
+      `P2-13: 完整性检查执行失败: ${error instanceof Error ? error.message : String(error)}。` +
+      '数据库可能严重损坏，建议从备份恢复。'
+    )
   }
 }

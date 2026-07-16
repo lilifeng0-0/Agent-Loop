@@ -1,4 +1,4 @@
-# Skill Canvas
+# EvoForge
 
 > 画布工作流 + Skill 离线进化系统
 
@@ -6,7 +6,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D18-green)](https://nodejs.org/)
 
-Skill Canvas 是一个基于 LLM 的 Agent 工作流平台，核心特性包括：
+EvoForge 是一个基于 LLM 的 Agent 工作流平台，核心特性包括：
 
 - **画布工作流**：可视化的 Skill 编排与消息流动
 - **Skill 离线进化**：自动收集反馈、归因分类、失败诊断、生成 Patch 并验证
@@ -44,8 +44,8 @@ Skill Canvas 是一个基于 LLM 的 Agent 工作流平台，核心特性包括�
 
 ```bash
 # 克隆项目
-git clone <repo-url> skill-canvas
-cd skill-canvas
+git clone <repo-url> evo-forge
+cd evo-forge
 
 # 安装依赖
 npm install
@@ -76,7 +76,7 @@ npm run dev
 ## 📁 项目结构
 
 ```
-skill-canvas/
+evo-forge/
 ├── src/                    # 后端源代码
 │   ├── server/             # Express + WebSocket 服务器
 │   ├── engine/             # 核心引擎（Agent Loop、Skill 加载、工具执行）
@@ -129,7 +129,7 @@ skill-canvas/
 - `evolution.learningRate` — 学习率
 
 **敏感配置** (`.env`)：
-- `SKILL_CANVAS_API_KEY` — API 认证密钥
+- `EVO_FORGE_API_KEY` — API 认证密钥
 - `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` — LLM API 密钥
 
 ---

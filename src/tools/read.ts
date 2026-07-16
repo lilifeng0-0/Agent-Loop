@@ -7,10 +7,12 @@
  */
 
 import { readFile } from 'node:fs/promises'
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
-import { validateFilePath } from './path-validator'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
+import { validateFilePath } from './path-validator.js'
 import { truncateOutput } from '../utils/truncate.js'
-import { getConfig } from '../config/loader'
+import { getConfig } from '../config/loader.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('Read')
 
 const DEFAULT_LIMIT = getConfig().tools.readLimit
 
@@ -123,6 +125,7 @@ export class ReadTool implements ToolExecutor {
         duration: Date.now() - startTime,
       }
     } catch (error: unknown) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const nodeError = error as NodeJS.ErrnoException
 
       // 文件不存在

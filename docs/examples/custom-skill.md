@@ -9,7 +9,7 @@
 ## 前置知识
 
 - TypeScript 基础
-- 了解 skill-canvas 的 [架构](../architecture.md) 和 [API](../api.md)
+- 了解 EvoForge 的 [架构](../architecture.md) 和 [API](../api.md)
 - 了解 `StrategySkill` 接口
 
 ---
@@ -434,7 +434,7 @@ export class SmartCompressionSkill implements StrategySkill {
 ### 方式 1：通过 SkillLoader 替换
 
 ```typescript
-import { SkillLoader, AgentLoop } from 'skill-canvas'
+import { SkillLoader, AgentLoop } from 'EvoForge'
 import { SmartCompressionSkill } from './skills/smart-compression'
 
 // 加载所有默认 Skill
@@ -461,7 +461,7 @@ const result = await loop.run([
 将 SKILL.md 文件放在 `skills/compression/` 目录下，SkillLoader 会自动加载：
 
 ```typescript
-import { SkillLoader } from 'skill-canvas'
+import { SkillLoader } from 'EvoForge'
 
 const loader = new SkillLoader()
 await loader.loadAll()  // 自动从 skills/ 目录加载所有 SKILL.md
@@ -557,7 +557,7 @@ describe('SmartCompressionSkill', () => {
 ### 集成测试
 
 ```typescript
-import { AgentLoop, SkillLoader } from 'skill-canvas'
+import { AgentLoop, SkillLoader } from 'EvoForge'
 import { SmartCompressionSkill } from './skills/smart-compression'
 
 async function integrationTest() {
@@ -593,7 +593,7 @@ import {
   SkillLoader,
   FeedbackCollector,
   EvolutionOrchestrator,
-} from 'skill-canvas'
+} from 'EvoForge'
 import { SmartCompressionSkill } from './skills/smart-compression'
 
 async function evolveSkill() {

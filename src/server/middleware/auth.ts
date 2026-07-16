@@ -2,20 +2,20 @@
  * API Key 认证中间件
  *
  * 从 `Authorization: Bearer <key>` 或 `?apiKey=<key>` 读取 API Key，
- * 通过环境变量 `SKILL_CANVAS_API_KEY` 配置。
+ * 通过环境变量 `EVO_FORGE_API_KEY` 配置。
  *
  * 安全特性：
  * - 使用恒定时间比较（timingSafeEqual）防止时序攻击
  * - 无论密钥是否匹配，都遍历完整长度，不提前返回
- * - 生产环境（NODE_ENV=production）必须设置 SKILL_CANVAS_API_KEY，否则拒绝请求
+ * - 生产环境（NODE_ENV=production）必须设置 EVO_FORGE_API_KEY，否则拒绝请求
  * - 优先从 Authorization header 读取 API Key，URL 查询参数已废弃
  *
  * @module server/middleware/auth
  */
 
 import type { Request, Response, NextFunction } from 'express'
-import { getConfig } from '../../config/loader'
-import { createLogger } from '../../utils/logger'
+import { getConfig } from '../../config/loader.js'
+import { createLogger } from '../../utils/logger.js'
 
 const logger = createLogger('Auth')
 const appConfig = getConfig()
@@ -54,17 +54,19 @@ export function timingSafeEqual(a: string, b: string): boolean {
  * 创建 API Key 认证中间件
  *
  * 认证逻辑：
- * 1. 如果 `SKILL_CANVAS_API_KEY` 环境变量未设置：
+ * 1. 如果 `EVO_FORGE_API_KEY` 环境变量未设置：
  *    - 生产环境（NODE_ENV=production）→ 拒绝请求，返回 503
  *    - 开发环境 → 跳过认证，每次请求打印警告
- * 2. 优先从 `Authorization: Bearer <key>` 头读取 API Key
- * 3. 如果头中没有，从 `?apiKey=<key>` 查询参数读取（已废弃，向后兼容）
- * 4. 比对 API Key，不匹配返回 401
+ * 2. 从 `Authorization: Bearer <key>` 头读取 API Key
+ * 3. 比对 API Key，不匹配返回 401
+ *
+ * P3-5 修复：移除 URL 查询参数传递 API Key 的支持（DEPRECATED 已移除），
+ * 仅保留 Header 方式，防止 API Key 通过 URL 泄露到浏览器历史/服务器日志/Referrer。
  *
  * @returns Express 中间件函数
  */
 export function createAuthMiddleware() {
-  const configuredKey = process.env.SKILL_CANVAS_API_KEY
+  const configuredKey = process.env.EVO_FORGE_API_KEY
   const isProduction = (process.env.NODE_ENV ?? appConfig.server.nodeEnv) === 'production'
   let authWarningLogged = false
 
@@ -74,7 +76,7 @@ export function createAuthMiddleware() {
       if (isProduction) {
         // P0-2: 生产环境必须设置 API Key，否则拒绝请求
         res.status(503).json({
-          error: '服务暂不可用：SKILL_CANVAS_API_KEY must be set in production environment',
+          error: '服务暂不可用：EVO_FORGE_API_KEY must be set in production environment',
         })
         return
       }
@@ -82,7 +84,7 @@ export function createAuthMiddleware() {
       // 开发模式：跳过认证，仅在首次请求时打印警告
       if (!authWarningLogged) {
         logger.warn(
-          'SKILL_CANVAS_API_KEY 环境变量未设置，认证已跳过（开发模式）。' +
+          'EVO_FORGE_API_KEY 环境变量未设置，认证已跳过（开发模式）。' +
           '生产环境请务必设置此环境变量。',
         )
         authWarningLogged = true
@@ -91,7 +93,7 @@ export function createAuthMiddleware() {
       return
     }
 
-    // P1-6: 优先从 Authorization 头读取
+    // 仅从 Authorization 头读取 API Key
     const authHeader = req.headers.authorization
     let providedKey: string | undefined
 
@@ -99,15 +101,11 @@ export function createAuthMiddleware() {
       providedKey = authHeader.slice(7).trim()
     }
 
-    // P1-6: 从查询参数读取（已废弃，向后兼容）
-    if (!providedKey && typeof req.query.apiKey === 'string') {
-      providedKey = req.query.apiKey
-
-      // P2-10 修复：增强废弃警告，使用 DEPRECATED 标记和更详细的说明
-      // URL 查询参数中的 API Key 会被浏览器历史记录、服务器日志、Referrer 头等记录
-      // 存在凭据泄露风险，应在下个大版本移除此兼容路径
+    // P3-5 修复：不再支持 URL 查询参数传递 API Key
+    // 如果 URL 中包含 apiKey 参数，记录警告但不使用
+    if (typeof req.query.apiKey === 'string') {
       logger.warn(
-        '[DEPRECATED] API Key 通过 URL 查询参数传输已被废弃，存在凭据泄露风险。' +
+        '[REMOVED] API Key 通过 URL 查询参数传输已不再支持，存在凭据泄露风险。' +
         '请使用 Authorization: Bearer <key> 头替代。' +
         `来源 IP: ${req.socket.remoteAddress ?? 'unknown'}, 路径: ${req.path}`
       )
@@ -117,7 +115,7 @@ export function createAuthMiddleware() {
     if (!providedKey || !timingSafeEqual(providedKey, configuredKey)) {
       res.status(401).json({
         error: '认证失败：API Key 无效或缺失',
-        hint: '请通过 Authorization: Bearer <key> 头提供有效的 API Key（URL 查询参数方式已废弃）',
+        hint: '请通过 Authorization: Bearer <key> 头提供有效的 API Key',
       })
       return
     }
@@ -129,8 +127,8 @@ export function createAuthMiddleware() {
 /**
  * 验证 WebSocket 升级请求的 API Key
  *
- * P1-6: 优先从 WebSocket 协议 header 读取 API Key，
- * URL 查询参数保留但标记为已废弃。
+ * P3-5 修复：仅从 WebSocket 协议 header 读取 API Key，
+ * URL 查询参数方式已移除，不再支持。
  *
  * 如果环境变量未设置：
  * - 生产环境 → 拒绝连接
@@ -144,7 +142,7 @@ export function validateWsAuth(
   searchParams: URLSearchParams,
   headers: Record<string, string | string[] | undefined>,
 ): boolean {
-  const configuredKey = process.env.SKILL_CANVAS_API_KEY
+  const configuredKey = process.env.EVO_FORGE_API_KEY
   const isProduction = (process.env.NODE_ENV ?? appConfig.server.nodeEnv) === 'production'
 
   // 环境变量未设置时的处理
@@ -159,23 +157,20 @@ export function validateWsAuth(
 
   let providedKey: string | undefined
 
-  // P1-6: 优先从 Authorization header 读取
+  // 仅从 Authorization header 读取
   const authHeader = headers.authorization
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
     providedKey = authHeader.slice(7).trim()
   }
 
-  // P1-6: 从查询参数读取（已废弃，向后兼容）
-  if (!providedKey) {
-    const queryKey = searchParams.get('apiKey')
-    if (queryKey) {
-      providedKey = queryKey
-      // P2-10 修复：增强废弃警告
-      logger.warn(
-        '[DEPRECATED] WebSocket API Key 通过 URL 查询参数传输已被废弃，存在凭据泄露风险。' +
-        '请使用 Authorization: Bearer <key> 头替代。'
-      )
-    }
+  // P3-5 修复：不再从 URL 查询参数读取 API Key
+  // 如果 URL 中包含 apiKey 参数，记录警告但不使用
+  const queryKey = searchParams.get('apiKey')
+  if (queryKey) {
+    logger.warn(
+      '[REMOVED] WebSocket API Key 通过 URL 查询参数传输已不再支持，存在凭据泄露风险。' +
+      '请使用 Authorization: Bearer <key> 头替代。'
+    )
   }
 
   // 使用恒定时间比较防止时序攻击

@@ -4,16 +4,20 @@
  * 管理工具调用的权限控制，
  * 决定哪些操作需要用户确认，哪些可以自动执行。
  *
+ * TODO(P3-20): PermissionSkill 与 BlastRadiusPermissionSkill 的权限检查逻辑重叠
+ * （两者都有 deny list、allow list、confirm list 和危险命令检查）。
+ * 建议抽取共享的权限检查基类或工具函数，减少重复代码。
+ *
  * 检查顺序：deny list → auto-allow → confirm-required → deny
  *
  * @module skills/permission
  */
 
-import type { StrategySkill, SkillId } from '../types/skill'
-import type { SkillContext, SkillResult } from '../types/context'
-import type { ToolUseContent } from '../types/message'
-import { SECURITY_PARAM_KEYS } from '../types/context'
-import { createLogger } from '../utils/logger'
+import type { StrategySkill, SkillId } from '../types/skill.js'
+import type { SkillContext, SkillResult } from '../types/context.js'
+import type { ToolUseContent } from '../types/message.js'
+import { SECURITY_PARAM_KEYS } from '../types/context.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('Permission')
 
@@ -292,12 +296,24 @@ export class PermissionSkill implements StrategySkill {
     }
 
     // 安全敏感参数：只从 securityParams 读取
-    // P1-2 修复：区分"未设置"和"空数组"——空数组视为显式清空拒绝列表
+    // P1-2 修复：denyList 完整性保护 — 从非空变为空时记录告警并保留旧值
     if (Array.isArray(securityParams.denyList)) {
       this._denyListExplicitlySet = true
       if (securityParams.denyList.length === 0) {
-        // 空数组 = 显式清空拒绝列表
-        this.denyList.clear()
+        // P1-2 修复：空数组 = 尝试清空拒绝列表
+        // 安全不变式：denyList 不允许从非空被清空
+        if (this.denyList.size > 0) {
+          const previousEntries = [...this.denyList]
+          logger.warn(
+            `P1-2 安全告警：拒绝清空非空的 denyList — ` +
+            `当前 denyList 包含 ${previousEntries.length} 个条目：${previousEntries.join(', ')}。` +
+            `空数组被视为配置错误，保留现有 denyList。` +
+            `如需清空 denyList，请使用 securityParams.denyListOverride 显式覆盖。`
+          )
+          this.auditPermissionDecision('denyList', 'bypass-attempt',
+            `尝试通过空数组清空 denyList（当前 ${previousEntries.length} 项），已拒绝`)
+        }
+        // 如果 denyList 本身就是空的，无需操作
       } else {
         // 非空数组 = 追加到拒绝列表
         for (const item of securityParams.denyList) {
@@ -327,30 +343,41 @@ export class PermissionSkill implements StrategySkill {
   /**
    * 检查单个工具调用的权限
    *
-   * 检查顺序：deny list → 危险命令模式检查 → auto-allow → confirm-required → deny
+   * P0-3 修复：检查顺序调整为 deny list → 危险命令模式 → 记忆 → auto-allow → confirm-required → deny
    *
-   * 重要：危险命令模式检查必须在 auto-allow 之前，
-   * 否则 `echo 'rm -rf /'` 等命令会绕过安全检查。
+   * 关键安全不变式：
+   * - deny list 检查必须在记忆检查之前，防止记忆绕过 deny list
+   * - 危险命令模式检查必须在 auto-allow 之前，防止通过白名单工具执行危险命令
+   * - 记忆不能覆盖 deny list 和危险命令模式的拒绝决策
+   * - deny list 中的工具永远不会被记忆允许
    */
   private checkPermission(call: ToolUseContent): PermissionCheckResult {
     const toolName = call.name
 
-    // 1. 检查记忆（用户之前的选择）
-    if (this.rememberDecisions) {
-      const memoryEntry = this.memory.get(toolName)
-      if (memoryEntry && this.isMemoryValid(memoryEntry)) {
-        return {
-          toolUseId: call.id,
-          toolName,
-          decision: memoryEntry.decision,
-          reason: `来自记忆：用户之前对 ${toolName} 选择了 ${memoryEntry.decision}`,
-          fromMemory: true,
-        }
-      }
-    }
-
-    // 2. 检查 deny list — 直接拒绝
+    // 1. 检查 deny list — 直接拒绝（最高优先级，不可被记忆绕过）
     if (this.denyList.has(toolName)) {
+      // P0-3 修复：审计日志 — 记录 deny list 拒绝
+      this.auditPermissionDecision(toolName, 'deny', `工具 ${toolName} 在拒绝列表中，禁止执行`)
+
+      // P3-14 修复：拒绝时通知用户
+      logger.info(
+        `[权限拒绝] 工具 ${toolName} 在拒绝列表中，禁止执行。` +
+        '此工具因安全策略被永久拒绝，无法通过确认或记忆绕过。'
+      )
+
+      // P0-3 修复：如果记忆中存在对该工具的 allow 记录，清除它并记录绕过尝试
+      if (this.memory.has(toolName)) {
+        const staleEntry = this.memory.get(toolName)!
+        this.memory.delete(toolName)
+        logger.warn(
+          `P0-3 安全告警：清除与 deny list 冲突的记忆条目 — ` +
+          `工具 ${toolName} 在 deny list 中，但记忆中存在 ${staleEntry.decision} 决策（时间：${new Date(staleEntry.timestamp).toISOString()}），已清除。` +
+          `这可能是一次权限绕过尝试。`
+        )
+        this.auditPermissionDecision(toolName, 'bypass-attempt',
+          `记忆中存在与 deny list 冲突的 ${staleEntry.decision} 决策，已清除`)
+      }
+
       return {
         toolUseId: call.id,
         toolName,
@@ -360,15 +387,48 @@ export class PermissionSkill implements StrategySkill {
       }
     }
 
-    // 3. 危险命令模式检查 — 必须在 auto-allow 之前
+    // 2. 危险命令模式检查 — 必须在 auto-allow 之前
     // 即使工具在白名单中（如 echo），如果命令内容包含危险模式也直接拒绝
     const dangerousCheck = this.checkDangerousCommandPattern(call)
     if (dangerousCheck) {
+      // P0-3 修复：审计日志 — 记录危险命令拒绝
+      this.auditPermissionDecision(toolName, 'deny', dangerousCheck.reason)
       return dangerousCheck
+    }
+
+    // 3. 检查记忆（用户之前的选择）
+    // P0-3 修复：记忆检查移到 deny list 之后，且记忆不能覆盖 deny list
+    // 记忆中的 'deny' 决策也不能覆盖 allowList（安全优先：deny > allow）
+    if (this.rememberDecisions) {
+      const memoryEntry = this.memory.get(toolName)
+      if (memoryEntry && this.isMemoryValid(memoryEntry)) {
+        // P0-3 修复：记忆中的 'allow' 决策不能用于 denyList 中的工具（已在步骤1拦截）
+        // 记忆中的 'deny' 决策不能覆盖 allowList 中的工具（安全不变式：denyList > 记忆 > allowList）
+        if (memoryEntry.decision === 'deny' && this.allowList.has(toolName)) {
+          // 记忆中的 deny 不应覆盖 allowList，清除过期记忆
+          this.memory.delete(toolName)
+          logger.warn(
+            `P0-3 安全告警：清除与 allowList 冲突的记忆条目 — ` +
+            `工具 ${toolName} 在 allowList 中，但记忆中存在 deny 决策，已清除。`
+          )
+        } else {
+          // P0-3 修复：审计日志 — 记录来自记忆的决策
+          this.auditPermissionDecision(toolName, memoryEntry.decision,
+            `来自记忆：用户之前对 ${toolName} 选择了 ${memoryEntry.decision}`)
+          return {
+            toolUseId: call.id,
+            toolName,
+            decision: memoryEntry.decision,
+            reason: `来自记忆：用户之前对 ${toolName} 选择了 ${memoryEntry.decision}`,
+            fromMemory: true,
+          }
+        }
+      }
     }
 
     // 4. 检查 auto-allow — 自动允许
     if (this.allowList.has(toolName)) {
+      this.auditPermissionDecision(toolName, 'allow', `工具 ${toolName} 在自动允许列表中`)
       return {
         toolUseId: call.id,
         toolName,
@@ -380,6 +440,7 @@ export class PermissionSkill implements StrategySkill {
 
     // 5. 检查 confirm-required — 需要确认
     if (this.confirmList.has(toolName)) {
+      this.auditPermissionDecision(toolName, 'confirm', `工具 ${toolName} 需要用户确认`)
       return {
         toolUseId: call.id,
         toolName,
@@ -390,11 +451,17 @@ export class PermissionSkill implements StrategySkill {
     }
 
     // 6. 默认拒绝 — 不在上述列表中的操作
+    this.auditPermissionDecision(toolName, 'deny', `工具 ${toolName} 不在任何权限列表中，默认拒绝`)
+    // P3-14 修复：拒绝时通过日志通知用户（上层 AgentLoop 可捕获并展示给用户）
+    logger.info(
+      `[权限拒绝] 工具 ${toolName} 被拒绝执行 — 不在任何权限列表中。` +
+      `如需允许此工具，请将其添加到 allowList（自动允许）或 confirmList（需确认）。`
+    )
     return {
       toolUseId: call.id,
       toolName,
       decision: 'deny',
-      reason: `工具 ${toolName} 不在任何权限列表中，默认拒绝`,
+      reason: `工具 ${toolName} 不在任何权限列表中，默认拒绝。如需允许，请将其添加到权限列表。`,
       fromMemory: false,
     }
   }
@@ -453,9 +520,24 @@ export class PermissionSkill implements StrategySkill {
    * 记录用户的权限决策
    *
    * 当用户对确认请求做出选择后，调用此方法记录决策。
+   *
+   * P0-3 修复：拒绝列表中的工具永远不允许被记忆为 'allow'，
+   * 防止通过记忆机制绕过 deny list。
    */
   recordDecision(toolName: string, decision: PermissionDecision): void {
     if (!this.rememberDecisions) return
+
+    // P0-3 修复：deny list 中的工具不允许被记忆为 allow
+    if (this.denyList.has(toolName) && decision === 'allow') {
+      logger.warn(
+        `P0-3 安全告警：拒绝记录与 deny list 冲突的权限决策 — ` +
+        `工具 ${toolName} 在 deny list 中，不允许被记忆为 allow。` +
+        `这可能是一次权限绕过尝试。`
+      )
+      this.auditPermissionDecision(toolName, 'bypass-attempt',
+        `尝试将 deny list 中的工具 ${toolName} 记忆为 allow，已拒绝`)
+      return
+    }
 
     // 如果记忆已满，移除最旧的条目
     if (this.memory.size >= this.maxMemoryEntries) {
@@ -477,6 +559,59 @@ export class PermissionSkill implements StrategySkill {
       decision,
       timestamp: Date.now(),
     })
+  }
+
+  // ─── P0-3 修复：权限审计日志 ──────────────────────────────
+
+  /** 权限审计日志条目 */
+  private static readonly auditLog: Array<{
+    timestamp: number
+    toolName: string
+    decision: string
+    reason: string
+  }> = []
+
+  /** 审计日志最大条目数 */
+  private static readonly MAX_AUDIT_ENTRIES = 1000
+
+  /**
+   * 记录权限决策审计日志
+   *
+   * P0-3 修复：记录所有权限决策和绕过尝试，
+   * 用于安全审计和问题排查。
+   *
+   * @param toolName - 工具名称
+   * @param decision - 权限决策（allow/deny/confirm/bypass-attempt）
+   * @param reason - 决策原因
+   */
+  private auditPermissionDecision(toolName: string, decision: string, reason: string): void {
+    const entry = {
+      timestamp: Date.now(),
+      toolName,
+      decision,
+      reason,
+    }
+
+    PermissionSkill.auditLog.push(entry)
+
+    // 限制审计日志大小
+    if (PermissionSkill.auditLog.length > PermissionSkill.MAX_AUDIT_ENTRIES) {
+      PermissionSkill.auditLog.shift()
+    }
+
+    // 绕过尝试始终输出告警日志
+    if (decision === 'bypass-attempt') {
+      logger.warn(`权限审计 [bypass-attempt]: ${toolName} — ${reason}`)
+    }
+  }
+
+  /**
+   * 获取权限审计日志
+   *
+   * @returns 审计日志条目列表（按时间倒序）
+   */
+  static getAuditLog(): Array<Readonly<{ timestamp: number; toolName: string; decision: string; reason: string }>> {
+    return [...PermissionSkill.auditLog].reverse()
   }
 
   /**

@@ -15,7 +15,7 @@
 用户发送消息，Agent Loop 执行任务：
 
 ```typescript
-import { AgentLoop, SkillLoader } from 'skill-canvas'
+import { AgentLoop, SkillLoader } from 'evo-forge'
 
 // 初始化
 const loader = new SkillLoader()
@@ -47,7 +47,7 @@ console.log(`消息数: ${result.messages.length}`)
 任务执行后，从执行日志中提取隐式反馈信号：
 
 ```typescript
-import { FeedbackCollector, detectContextLost, detectRepeatQuestion } from 'skill-canvas'
+import { FeedbackCollector, detectContextLost, detectRepeatQuestion } from 'EvoForge'
 
 const collector = new FeedbackCollector()
 
@@ -107,7 +107,7 @@ for (const signal of allSignals) {
 对反馈信号进行归因分类，区分 skill-changing 和 execution-lapse：
 
 ```typescript
-import { AttributionClassifier } from 'skill-canvas'
+import { AttributionClassifier } from 'EvoForge'
 
 const classifier = new AttributionClassifier()
 const logs = result.logger.getEvents()
@@ -155,7 +155,7 @@ for (const signal of allSignals) {
 对 skill-changing 的归因进行诊断，识别问题类别和严重程度：
 
 ```typescript
-import { FailureDiagnostician } from 'skill-canvas'
+import { FailureDiagnostician } from 'EvoForge'
 
 const diagnostician = new FailureDiagnostician()
 
@@ -208,7 +208,7 @@ for (const diag of diagnoses) {
 根据诊断结果生成修复 Patch：
 
 ```typescript
-import { PatchGenerator, RejectedEditBuffer } from 'skill-canvas'
+import { PatchGenerator, RejectedEditBuffer } from 'EvoForge'
 
 const patchGenerator = new PatchGenerator()
 const rejectedBuffer = new RejectedEditBuffer()
@@ -319,7 +319,7 @@ for (const patch of patches) {
 验证通过的 Patch 创建新版本：
 
 ```typescript
-import { VersionManager } from 'skill-canvas'
+import { VersionManager } from 'EvoForge'
 
 const versionManager = new VersionManager()
 
@@ -372,7 +372,7 @@ import {
   InMemoryHistoryProvider,
   DefaultSkillExecutor,
   ABTestReporter,
-} from 'skill-canvas'
+} from 'EvoForge'
 
 // 准备执行器和历史记录
 const allSkills: StrategySkill[] = []
@@ -457,7 +457,7 @@ import {
   InMemoryHistoryProvider,
   DefaultSkillExecutor,
   ABTestReporter,
-} from 'skill-canvas'
+} from 'EvoForge'
 
 async function fullEvolutionWorkflow() {
   // 1. 初始化
@@ -573,7 +573,7 @@ flowchart TD
 
 ## 总结
 
-本示例展示了 skill-canvas 进化工作流的完整流程：
+本示例展示了 EvoForge 进化工作流的完整流程：
 
 | 步骤 | 组件 | 输入 | 输出 |
 |------|------|------|------|

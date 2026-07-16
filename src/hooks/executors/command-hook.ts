@@ -17,14 +17,19 @@
  * @module hooks/executors/command-hook
  */
 
-import { exec } from 'node:child_process'
-import type { HookConfig, HookExecutionContext, HookResult } from '../types'
-import { createLogger } from '../../utils/logger'
-import { getConfig } from '../../config/loader'
+import { exec, type ChildProcess } from 'node:child_process'
+import type { HookConfig, HookExecutionContext, HookResult } from '../types.js'
+import { createLogger } from '../../utils/logger.js'
+import { getConfig } from '../../config/loader.js'
+import type { ExecutionRouter } from '../../sandbox/execution-router.js'
+import type { ExecutionContext, ExecutionResult } from '../../sandbox/types.js'
 
 const logger = createLogger('CommandHook')
 
 const DEFAULT_COMMAND_TIMEOUT = getConfig().hooks.commandTimeout
+
+/** P2-29 修复：SIGKILL 前等待 SIGTERM 生效的宽限时间（毫秒） */
+const SIGKILL_GRACE_PERIOD_MS = 5000
 
 /**
  * 允许的 Hook 命令白名单
@@ -192,8 +197,36 @@ export function isCommandSuspicious(script: string): boolean {
  * 执行 shell 命令并解析输出为 Hook 决策。
  * 命令在 Agent 工作目录下执行，上下文信息通过环境变量注入。
  * 安全机制：命令必须通过白名单和黑名单检查才能执行。
+ *
+ * 沙箱分流集成：
+ * - 设置 executionRouter 后，安全检查通过后通过 ExecutionRouter 路由命令
+ * - hookRunMode=local 时行为与修改前完全一致（本地执行）
+ * - hookRunMode=sandbox 时根据命令可沙箱化判断结果路由到沙箱或本地
+ * - 环境变量（EVO_FORGE_EVENT 等）正确注入到沙箱进程
+ * - 未设置 executionRouter 时保持原有直接执行行为
  */
 export class CommandHookExecutor {
+  /** 执行路由器（可选，设置后启用沙箱分流） */
+  private executionRouter: ExecutionRouter | null = null
+
+  /**
+   * 设置执行路由器
+   *
+   * 设置后，安全检查通过的命令将通过 ExecutionRouter 路由执行，
+   * 根据 hookRunMode 和命令可沙箱化判断结果决定在沙箱还是本地执行。
+   * 未设置时保持原有直接执行行为。
+   *
+   * @param router - 执行路由器实例，传入 null 关闭沙箱分流
+   */
+  setExecutionRouter(router: ExecutionRouter | null): void {
+    this.executionRouter = router
+    if (router) {
+      logger.info('CommandHookExecutor: 执行路由器已设置，启用沙箱分流')
+    } else {
+      logger.info('CommandHookExecutor: 执行路由器已移除，恢复直接执行')
+    }
+  }
+
   /**
    * 执行 Command 类型 Hook
    *
@@ -237,6 +270,14 @@ export class CommandHookExecutor {
       }
     }
 
+    // ─── 沙箱分流执行 ──────────────────────────────────────
+    // 设置 executionRouter 后，通过路由器执行命令
+    // hookRunMode=local 时路由器内部走本地执行，行为与修改前完全一致
+    if (this.executionRouter) {
+      return this.executeViaRouter(hook.command.script, context, actualTimeout, startTime)
+    }
+
+    // ─── 直接执行（无路由器时保持原有行为） ──────────────────
     try {
       const result = await this.execWithTimeout(
         hook.command.script,
@@ -249,6 +290,7 @@ export class CommandHookExecutor {
 
       return this.parseOutput(result, Date.now() - startTime)
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const duration = Date.now() - startTime
 
       // 超时错误
@@ -279,10 +321,10 @@ export class CommandHookExecutor {
   private buildEnv(context: HookExecutionContext): NodeJS.ProcessEnv {
     return {
       ...process.env,
-      SKILL_CANVAS_EVENT: context.event,
-      SKILL_CANVAS_TOOL_NAME: context.toolName ?? '',
-      SKILL_CANVAS_SESSION_ID: context.sessionId,
-      SKILL_CANVAS_WORKING_DIR: context.workingDirectory,
+      EVO_FORGE_EVENT: context.event,
+      EVO_FORGE_TOOL_NAME: context.toolName ?? '',
+      EVO_FORGE_SESSION_ID: context.sessionId,
+      EVO_FORGE_WORKING_DIR: context.workingDirectory,
     }
   }
 
@@ -294,6 +336,10 @@ export class CommandHookExecutor {
    * setTimeout 仍触发 reject，造成双重超时处理。
    * exec 的 timeout 参数会在超时后自动发送 SIGTERM 并将 error.killed 设为 true，
    * 无需额外的 setTimeout 守卫。
+   *
+   * P2-29 修复：超时后 SIGTERM + 5秒宽限 + SIGKILL + 进程引用跟踪。
+   * 之前超时后仅发送 SIGTERM，如果子进程忽略信号则继续运行导致资源泄漏。
+   * 现在在 SIGTERM 后等待宽限期，若进程仍未退出则发送 SIGKILL 强制终止。
    */
   private execWithTimeout(
     script: string,
@@ -304,7 +350,11 @@ export class CommandHookExecutor {
     },
   ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     return new Promise((resolve, reject) => {
-      exec(
+      let childProcess: ChildProcess | null = null
+      let sigkillTimer: ReturnType<typeof setTimeout> | undefined
+      let settled = false
+
+      childProcess = exec(
         script,
         {
           timeout: options.timeout,
@@ -312,6 +362,15 @@ export class CommandHookExecutor {
           env: options.env,
         },
         (error, stdout, stderr) => {
+          // 清除 SIGKILL 定时器
+          if (sigkillTimer !== undefined) {
+            clearTimeout(sigkillTimer)
+            sigkillTimer = undefined
+          }
+
+          if (settled) return
+          settled = true
+
           if (error) {
             // 超时错误（exec 的 timeout 参数触发 SIGTERM）
             if (error.killed) {
@@ -319,7 +378,10 @@ export class CommandHookExecutor {
               return
             }
             // 非零退出码
-            reject(new Error(`command exited with code ${error.code}: ${stderr}`))
+            // 铁律11修复：error.code 是字符串系统错误码（如 'ENOENT'），而非数字退出码
+            // 优先使用 error.status（数字退出码），回退到默认值 1
+            const exitCode = typeof (error as any).status === 'number' ? (error as any).status : 1
+            reject(new Error(`command exited with code ${exitCode}: ${stderr}`))
             return
           }
 
@@ -330,6 +392,50 @@ export class CommandHookExecutor {
           })
         },
       )
+
+      // P2-29 修复：跟踪子进程，超时后确保 SIGKILL 后备
+      // exec 的 timeout 只发送 SIGTERM，如果子进程忽略信号则不会终止
+      // 在 SIGTERM 后等待宽限期，若进程仍未退出则发送 SIGKILL
+      if (childProcess.pid != null) {
+        childProcess.on('exit', () => {
+          // 进程正常退出，清除 SIGKILL 定时器
+          if (sigkillTimer !== undefined) {
+            clearTimeout(sigkillTimer)
+            sigkillTimer = undefined
+          }
+        })
+
+        // 监听 close 事件以检测超时后的 SIGTERM 情况
+        childProcess.on('close', () => {
+          if (sigkillTimer !== undefined) {
+            clearTimeout(sigkillTimer)
+            sigkillTimer = undefined
+          }
+        })
+
+        // 设置 SIGKILL 后备定时器：在 exec 超时（SIGTERM）后额外等待宽限期
+        sigkillTimer = setTimeout(() => {
+          if (childProcess != null && childProcess.pid != null && !childProcess.killed) {
+            try {
+              logger.warn(
+                `P2-29: 子进程 PID=${childProcess.pid} 在 SIGTERM 后 ${SIGKILL_GRACE_PERIOD_MS}ms 未退出，发送 SIGKILL`
+              )
+              childProcess.kill('SIGKILL')
+            } catch (killError) {
+              // 进程可能已退出，忽略 ESRCH 错误
+              const err = killError as NodeJS.ErrnoException
+              if (err.code !== 'ESRCH') {
+                logger.warn(`P2-29: SIGKILL 发送失败: ${err.message}`)
+              }
+            }
+          }
+        }, options.timeout + SIGKILL_GRACE_PERIOD_MS)
+
+        // 防止定时器阻止进程退出
+        if (sigkillTimer && typeof sigkillTimer === 'object' && 'unref' in sigkillTimer) {
+          sigkillTimer.unref()
+        }
+      }
     })
   }
 
@@ -456,5 +562,89 @@ export class CommandHookExecutor {
     }
 
     return '无法解析命令'
+  }
+
+  /**
+   * 通过 ExecutionRouter 路由执行命令
+   *
+   * 安全检查通过后，将命令交给 ExecutionRouter 决定执行路径：
+   * - hookRunMode=local → 本地执行（行为与直接执行一致）
+   * - hookRunMode=sandbox + 可沙箱化 → 沙箱执行
+   * - hookRunMode=sandbox + 不可沙箱化 → 回退本地执行
+   *
+   * 环境变量（EVO_FORGE_EVENT、EVO_FORGE_TOOL_NAME 等）通过
+   * ExecutionContext.env 注入到沙箱进程。
+   *
+   * @param script - 要执行的 shell 命令脚本
+   * @param context - Hook 执行上下文
+   * @param actualTimeout - 超时时间（毫秒）
+   * @param startTime - 执行开始时间戳
+   * @returns Hook 执行结果
+   */
+  private async executeViaRouter(
+    script: string,
+    context: HookExecutionContext,
+    actualTimeout: number,
+    startTime: number,
+  ): Promise<HookResult> {
+    try {
+      // 构建执行上下文，将 buildEnv() 的环境变量注入到沙箱进程
+      const envVars = this.buildEnv(context)
+      // 将 NodeJS.ProcessEnv (string | undefined) 转换为 Record<string, string>
+      // 过滤掉 undefined 值，确保沙箱进程收到有效的环境变量
+      const sanitizedEnv: Record<string, string> = {}
+      for (const [key, value] of Object.entries(envVars)) {
+        if (value !== undefined) {
+          sanitizedEnv[key] = value
+        }
+      }
+
+      const execContext: ExecutionContext = {
+        workingDirectory: context.workingDirectory,
+        timeout: actualTimeout,
+        env: sanitizedEnv,
+      }
+
+      const result: ExecutionResult = await this.executionRouter!.routeCommand(script, execContext)
+
+      const duration = Date.now() - startTime
+
+      // 判断是否为超时：路由器内部 exec 超时后 exitCode 为非零
+      const isTimeout = result.exitCode !== 0 && result.duration >= actualTimeout
+
+      if (result.exitCode !== 0) {
+        // 执行失败（非零退出码）
+        if (isTimeout) {
+          return {
+            decision: 'none',
+            duration,
+            timedOut: true,
+            error: `command hook 执行超时（${actualTimeout}ms）`,
+          }
+        }
+
+        return {
+          decision: 'none',
+          duration,
+          timedOut: false,
+          error: `command hook 执行失败（退出码 ${result.exitCode}）${result.stderr ? `: ${result.stderr}` : ''}`,
+        }
+      }
+
+      // 执行成功，解析输出为 Hook 决策
+      return this.parseOutput(
+        { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode },
+        duration,
+      )
+    } catch (error) {
+      // 路由器异常（如沙箱管理器严重错误），返回降级结果
+      logger.warn('路由执行失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
+      return {
+        decision: 'none',
+        duration: Date.now() - startTime,
+        timedOut: false,
+        error: `command hook 路由执行失败: ${error instanceof Error ? error.message : String(error)}`,
+      }
+    }
   }
 }

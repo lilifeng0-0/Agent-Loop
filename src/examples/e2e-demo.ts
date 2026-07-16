@@ -1,5 +1,9 @@
 /**
- * skill-canvas 端到端集成演示
+ * EvoForge 端到端集成演示
+ *
+ * Example code: console.log is intentional for demonstration purposes.
+ * This file is a standalone demo script that outputs progress and results
+ * directly to the console for user visibility.
  *
  * 演示完整的工作流程：
  * 1. 初始化 Agent Loop（带 LLM + 工具）
@@ -13,23 +17,23 @@
  * @module examples/e2e-demo
  */
 
-import { AgentLoop } from '../engine/agent-loop'
-import type { AgentLoopResult } from '../engine/agent-loop'
+import { AgentLoop } from '../engine/agent-loop.js'
+import type { AgentLoopResult } from '../engine/agent-loop.js'
 
-import { SkillLoader } from '../engine/skill-loader'
-import { ToolRegistry } from '../tools/registry'
-import { FeedbackCollector } from '../evolution/feedback/feedback-collector'
-import { EvolutionOrchestrator } from '../evolution/evolution-orchestrator'
-import type { EvolutionResult } from '../evolution/evolution-orchestrator'
-import { VersionManager } from '../evolution/version/manager'
-import { DefaultSkillExecutor } from '../ab-test/runner'
-import { EvolutionValidator, InMemoryHistoryProvider } from '../ab-test/evolution-validator'
-import { ABTestReporter } from '../ab-test/reporter'
-import type { SkillId, StrategySkill } from '../types/skill'
-import type { Message } from '../types/message'
-import type { FeedbackSignal } from '../types/feedback'
-import type { SkillVersion } from '../types/version'
-import { getConfig } from '../config/loader'
+import { SkillLoader } from '../engine/skill-loader.js'
+import { ToolRegistry } from '../tools/registry.js'
+import { FeedbackCollector } from '../evolution/feedback/feedback-collector.js'
+import { EvolutionOrchestrator } from '../evolution/evolution-orchestrator.js'
+import type { EvolutionResult } from '../evolution/evolution-orchestrator.js'
+import { VersionManager } from '../evolution/version/manager.js'
+import { DefaultSkillExecutor } from '../ab-test/runner.js'
+import { EvolutionValidator, InMemoryHistoryProvider } from '../ab-test/evolution-validator.js'
+import { ABTestReporter } from '../ab-test/reporter.js'
+import type { SkillId, StrategySkill } from '../types/skill.js'
+import type { Message } from '../types/message.js'
+import type { FeedbackSignal } from '../types/feedback.js'
+import type { SkillVersion } from '../types/version.js'
+import { getConfig } from '../config/loader.js'
 
 const appConfig = getConfig()
 
@@ -364,6 +368,7 @@ async function runABTest(
       lastUpdated: Date.now() - 1000,
     },
     status: 'active',
+    crossBackendStatus: 'unverified',
   }
 
   const newVersion: SkillVersion = {
@@ -379,6 +384,7 @@ async function runABTest(
       lastUpdated: Date.now(),
     },
     status: 'active',
+    crossBackendStatus: 'unverified',
   }
 
   // 创建 Skill 执行器
@@ -459,7 +465,7 @@ async function runABTest(
 /**
  * 演示版本管理功能
  */
-function demonstrateVersionManagement(): void {
+async function demonstrateVersionManagement(): Promise<void> {
   separator('阶段 6: 版本管理')
 
   const versionManager = new VersionManager()
@@ -468,7 +474,7 @@ function demonstrateVersionManagement(): void {
   subTitle('6.1 初始版本状态')
   const skillId: SkillId = 'compression'
   try {
-    const version = versionManager.getActiveVersion(skillId)
+    const version = await versionManager.getActiveVersion(skillId)
     console.log(`  当前活跃版本: v${version?.version ?? '无'}`)
   } catch {
     console.log('  尚无版本记录')
@@ -494,11 +500,11 @@ function demonstrateVersionManagement(): void {
 /**
  * 端到端演示主函数
  *
- * 按顺序执行所有阶段，展示 skill-canvas 的完整工作流程
+ * 按顺序执行所有阶段，展示 EvoForge 的完整工作流程
  */
 async function main(): Promise<void> {
   console.log('╔══════════════════════════════════════════════════════════╗')
-  console.log('║   skill-canvas 端到端集成演示                            ║')
+  console.log('║   EvoForge 端到端集成演示                            ║')
   console.log('║   画布工作流 + Skill 离线进化系统                        ║')
   console.log('╚══════════════════════════════════════════════════════════╝')
 

@@ -10,7 +10,7 @@
  * @module config/thresholds
  */
 
-import { getConfig } from './loader'
+import { getConfig } from './loader.js'
 
 /** P2-17 修复：惰性获取配置，避免模块加载时副作用 */
 let _cfg: ReturnType<typeof getConfig> | null = null
@@ -140,7 +140,7 @@ export const SESSION_MEMORY_THRESHOLDS = {
 /** 存储阈值 */
 export const STORAGE_THRESHOLDS = {
   BUSY_TIMEOUT: parseInt(process.env.STORAGE_BUSY_TIMEOUT ?? String(getCfg().storage.busyTimeout), 10),
-  DB_FILENAME: 'skill-canvas.db',
+  DB_FILENAME: 'evo-forge.db',
 } as const
 
 /** 输出质量评估阈值 */
@@ -151,4 +151,28 @@ export const QUALITY_THRESHOLDS = {
   LLM_MAX_TOKENS: parseInt(process.env.QUALITY_LLM_MAX_TOKENS ?? String(getCfg().quality.llmMaxTokens), 10),
   LLM_TEMPERATURE: parseFloat(process.env.QUALITY_LLM_TEMPERATURE ?? String(getCfg().quality.llmTemperature)),
   LLM_TIMEOUT: parseInt(process.env.QUALITY_LLM_TIMEOUT ?? String(getCfg().quality.llmTimeout), 10),
+} as const
+
+/** 进化调度阈值 — 借鉴 SEAGym 的 epoch/batch 协议 */
+export const EVOLUTION_SCHEDULE_THRESHOLDS = {
+  /** 训练 batch 大小（默认 20，基于 SEAGym 实验结论：batch 20 在 evidence diversity、per-task analysis depth、update frequency 和 harness stability 之间较平衡） */
+  DEFAULT_BATCH_SIZE: parseInt(process.env.EVOLUTION_BATCH_SIZE ?? '20', 10),
+  /** 每 epoch 的 batch 数 */
+  DEFAULT_BATCHES_PER_EPOCH: parseInt(process.env.EVOLUTION_BATCHES_PER_EPOCH ?? '1', 10),
+  /** 最大 epoch 数 */
+  DEFAULT_MAX_EPOCHS: parseInt(process.env.EVOLUTION_MAX_EPOCHS ?? '10', 10),
+  /** 回放频率（每 N 个 batch 执行一次回放） */
+  DEFAULT_REPLAY_FREQUENCY: parseInt(process.env.EVOLUTION_REPLAY_FREQUENCY ?? '5', 10),
+} as const
+
+/** 进化评估阈值 — 借鉴 SEAGym 的 assess_update 机制 */
+export const EVOLUTION_ASSESSMENT_THRESHOLDS = {
+  /** 最小改进阈值（超过此值视为 beneficial，默认 0.02） */
+  MIN_IMPROVEMENT: parseFloat(process.env.EVOLUTION_MIN_IMPROVEMENT ?? '0.02'),
+  /** 损害容忍度（低于此值视为 harmful，默认 0.02） */
+  HARM_TOLERANCE: parseFloat(process.env.EVOLUTION_HARM_TOLERANCE ?? '0.02'),
+  /** 崩溃检测阈值（replay score 下降比例，默认 0.3） */
+  COLLAPSE_THRESHOLD: parseFloat(process.env.EVOLUTION_COLLAPSE_THRESHOLD ?? '0.3'),
+  /** 过度约束检测阈值（默认 0.8） */
+  OVER_CONSTRAINT_THRESHOLD: parseFloat(process.env.EVOLUTION_OVER_CONSTRAINT_THRESHOLD ?? '0.8'),
 } as const

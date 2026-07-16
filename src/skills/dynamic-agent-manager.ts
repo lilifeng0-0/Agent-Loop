@@ -2,7 +2,7 @@
  * DynamicAgentManager — 动态 Agent 角色管理器
  *
  * 从 GitHub 仓库下载预定义的 Agent 角色（如 agency-agents），
- * 将其格式适配为 skill-canvas 的 AgentDefinition，
+ * 将其格式适配为 EvoForge 的 AgentDefinition，
  * 注册到 AgentDefinitionRegistry 中供 LLM 使用。
  *
  * 核心流程：
@@ -17,10 +17,10 @@
 
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import type { AgentDefinition } from '../tools/agent-definition'
-import { AgentDefinitionRegistry } from '../tools/agent-definition'
-import { createLogger } from '../utils/logger'
-import { getConfig } from '../config/loader'
+import type { AgentDefinition } from '../tools/agent-definition.js'
+import { AgentDefinitionRegistry } from '../tools/agent-definition.js'
+import { createLogger } from '../utils/logger.js'
+import { getConfig } from '../config/loader.js'
 
 const logger = createLogger('DynamicAgentManager')
 
@@ -220,7 +220,7 @@ export class DynamicAgentManager {
     const rawTools = frontmatter.tools as string[] | string | undefined
 
     // 适配 tools：agency-agents 用 PascalCase（如 "Read", "Bash"），
-    // skill-canvas 用 kebab-case（如 "read", "bash"）
+    // evo-forge 用 kebab-case（如 "read", "bash"）
     // 注意：有些 agent 的 tools 是单个字符串而非数组
     const tools = Array.isArray(rawTools)
       ? rawTools.map(t => t.toLowerCase())
@@ -238,9 +238,9 @@ export class DynamicAgentManager {
       description,
       tools,
       maxTurns: 10,
-      model,
+      model: model ?? '',
       permissionMode: 'readonly',
-      color,
+      color: color ?? '',
       isolation: 'none',
       effort: 'medium',
       promptExtension: body.trim(),
@@ -266,7 +266,7 @@ export class DynamicAgentManager {
     let inArray = false
     const arrayValues: string[] = []
 
-    for (const line of yamlText.split('\n')) {
+    for (const line of (yamlText ?? '').split('\n')) {
       const trimmed = line.trim()
       if (!trimmed || trimmed.startsWith('#')) continue
 
@@ -309,7 +309,7 @@ export class DynamicAgentManager {
       frontmatter[currentKey] = arrayValues
     }
 
-    return { frontmatter, body }
+    return { frontmatter, body: body ?? '' }
   }
 
   /**
@@ -342,7 +342,7 @@ export class DynamicAgentManager {
     const repoPath = this.extractRepoPath(this.meta.sourceUrl)
     if (!repoPath) return []
 
-    const headers: Record<string, string> = { 'User-Agent': 'skill-canvas-dynamic-agent/1.0' }
+    const headers: Record<string, string> = { 'User-Agent': 'evo-forge-dynamic-agent/1.0' }
     const token = process.env.GITHUB_TOKEN
     if (token) {
       headers['Authorization'] = `Bearer ${token}`
@@ -384,16 +384,16 @@ export class DynamicAgentManager {
         if (parts.length !== 2) continue // 只取 division/xxx.md 格式
 
         const [divisionDir, fileName] = parts
-        const lowerName = fileName.toLowerCase()
+        const lowerName = (fileName ?? '').toLowerCase()
 
         // 跳过排除的目录和文件
-        if (EXCLUDED_DIRS.has(divisionDir)) continue
-        if (!fileName.endsWith('.md')) continue
+        if (EXCLUDED_DIRS.has(divisionDir ?? '')) continue
+        if (!(fileName ?? '').endsWith('.md')) continue
         if (EXCLUDED_FILES.has(lowerName)) continue
 
-        divisionSet.add(divisionDir)
+        divisionSet.add(divisionDir ?? '')
         results.push({
-          name: fileName,
+          name: fileName ?? '',
           downloadUrl: `https://raw.githubusercontent.com/${repoPath}/main/${item.path}`,
         })
       }
@@ -415,7 +415,7 @@ export class DynamicAgentManager {
   private async fetchFileContent(url: string): Promise<string | null> {
     try {
       const response = await fetch(url, {
-        headers: { 'User-Agent': 'skill-canvas-dynamic-agent/1.0' },
+        headers: { 'User-Agent': 'evo-forge-dynamic-agent/1.0' },
         signal: AbortSignal.timeout(10000),
       })
 
@@ -431,7 +431,7 @@ export class DynamicAgentManager {
    */
   private extractRepoPath(url: string): string | null {
     const match = url.match(/github\.com\/([^/]+\/[^/]+)/)
-    return match ? match[1].replace(/\.git$/, '') : null
+    return match ? (match[1] ?? '').replace(/\.git$/, '') : null
   }
 
   /**

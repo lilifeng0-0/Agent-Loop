@@ -10,8 +10,10 @@ export type {
   LLMCallResult,
   LLMStreamEvent,
   LLMClient,
-} from './types'
+} from './types.js'
 
-export { AnthropicClient } from './anthropic-client'
-export { OpenAIClient } from './openai-client'
-export { createLLMClient } from './client-factory'
+export { AnthropicClient } from './anthropic-client.js'
+export { OpenAIClient } from './openai-client.js'
+export { createLLMClient } from './client-factory.js'
+export { CircuitBreaker } from './circuit-breaker.js'
+export type { CircuitBreakerConfig, CircuitState, CircuitStateChangeEvent, CircuitStateChangeCallback } from './circuit-breaker.js'

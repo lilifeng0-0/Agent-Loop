@@ -17,14 +17,15 @@
  */
 
 
-import type { StrategySkill, SkillId } from '../types/skill'
-import type { SkillContext, SkillResult, SkillError } from '../types/context'
-import type { ToolDefinition } from '../types/message'
+import type { StrategySkill, SkillId } from '../types/skill.js'
+import type { SkillContext, SkillResult, SkillError } from '../types/context.js'
+import type { ToolDefinition } from '../types/message.js'
+import type { AgentRoleRegistry } from '../agent/role-types.js'
 import {
   MarkdownStrategySkill,
   type PromptSection,
-} from './markdown-strategy-skill'
-import { createLogger } from '../utils/logger'
+} from './markdown-strategy-skill.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('SystemPrompt')
 
@@ -258,7 +259,16 @@ export class SystemPromptSkill implements StrategySkill {
     this.baseDir = baseDir
 
     // 1. 加载默认策略
-    await this.defaultMarkdownSkill.loadStrategies(baseDir)
+    // P0 修复：默认策略加载失败时不再抛异常，而是 warn 并继续
+    // 这样 this.loaded 仍会被设为 true，execute 时会走 bundled prompt 回退
+    try {
+      await this.defaultMarkdownSkill.loadStrategies(baseDir)
+    } catch (error) {
+      logger.warn(
+        `SystemPromptSkill: 默认策略加载失败，将使用 bundled prompt 回退:`,
+        error instanceof Error ? error.message : String(error)
+      )
+    }
 
     // 2. 加载 Provider 特定策略（如果存在）
     const providerDir = PROVIDER_STRATEGY_DIRS[this.provider]
@@ -361,7 +371,10 @@ export class SystemPromptSkill implements StrategySkill {
         fallbackPrompt += '1. 获得工具结果后，你必须基于结果生成文字回复给用户，不要继续调用工具。\n'
         fallbackPrompt += '2. 如果工具返回空结果或错误，直接告知用户无法获取信息，不要重试相同的工具调用。\n'
         fallbackPrompt += '3. 如果搜索无结果，告诉用户"抱歉，未找到相关信息"，然后尝试用你的知识回答，或建议用户换一种方式提问。\n'
-        fallbackPrompt += '4. 不要在连续多轮中反复调用同一个工具，如果一次调用没有获得有用结果，应该换一种策略或直接回复用户。\n'
+        fallbackPrompt += '4. 不要在连续多轮中反复调用同一个工具，如果一次调用没有获得有用结果，应该换一种策略或直接回复用户。\n\n'
+        // ── XSS 防护规则（禁止原样回显用户输入中的 HTML 标签） ──
+        fallbackPrompt += '## 安全规则\n\n'
+        fallbackPrompt += '禁止原样回显 HTML 标签：如果用户消息中包含 HTML 标签（如 <script>、<img>、<iframe>、<style> 等），绝不要在你的回复中包含这些原始标签。如果需要引用用户输入，请使用代码块（反引号包裹）或转义尖括号（例如写 &lt;script&gt; 而非 <script>）。这可以防止你的回复被渲染时发生跨站脚本攻击（XSS）。\n'
 
         // 根因修复：优先从 context.tools 读取工具列表（executeSkill 始终设置此字段），
         // 回退到 context.params.tools（旧路径兼容）
@@ -397,6 +410,12 @@ export class SystemPromptSkill implements StrategySkill {
 
         // 诊断日志：记录回退提示词状态
         logger.info(`SystemPromptSkill 回退提示词: 长度=${fallbackPrompt.length}字符, 包含工具=${tools?.length ?? 0}个`)
+
+        // 角色提示词注入：当有 roleId 时，从 roleRegistry 获取角色 prompt 并作为前缀注入
+        const rolePromptPrefix = this.buildRolePromptPrefix(context)
+        if (rolePromptPrefix) {
+          fallbackPrompt = rolePromptPrefix + fallbackPrompt
+        }
 
         const fallbackOutput: SystemPromptOutput = {
           prompt: fallbackPrompt,
@@ -452,6 +471,92 @@ export class SystemPromptSkill implements StrategySkill {
         providerSections
       )
 
+      // P0 修复：策略段落为空时使用兜底提示词
+      // 当策略文件不存在且 bundled prompt 也不可用时，
+      // mergedSections 为空，assemblePrompt 会生成几乎为空的提示词。
+      // 此时必须使用兜底提示词，确保 LLM 获得基本的角色指引。
+      if (mergedSections.length === 0 || !mergedSections.some(s => s.content.trim())) {
+        logger.warn('SystemPromptSkill: 策略段落为空（策略文件未加载且无 bundled prompt），使用兜底提示词')
+
+        // 复用 loaded=false 时的兜底提示词构建逻辑
+        const tools = context.tools ?? (context.params.tools as ToolDefinition[] | undefined)
+        let fallbackPrompt = '你是一个智能助手，帮助用户完成各种任务。你应该简洁、准确地回答用户的问题。\n\n'
+        fallbackPrompt += '## 工具调用规则（必须严格遵守）\n\n'
+        fallbackPrompt += '当你需要使用工具时，**必须通过 function calling 机制**（即在响应中包含 tool_calls 字段）来调用工具，**绝不能仅在文本中描述你打算调用什么工具**。\n\n'
+        fallbackPrompt += '- 正确做法：在响应的 tool_calls 字段中发起工具调用，系统会自动执行并返回结果。\n'
+        fallbackPrompt += '- 错误做法：在文本回复中写"我来搜索一下"或"让我调用 xxx 工具"——这不会触发任何工具执行。\n\n'
+        fallbackPrompt += '每个响应必须满足以下之一：\n'
+        fallbackPrompt += '(a) 包含 tool_calls 字段，实际调用工具以推进任务；\n'
+        fallbackPrompt += '(b) 向用户交付最终结果。\n\n'
+        fallbackPrompt += '不要以"我来查看"、"让我搜索一下"、"我将执行"等描述结束你的回复——你必须立即在 tool_calls 中发起对应的调用。绝不以承诺未来行动结束，而是现在就执行。\n\n'
+        fallbackPrompt += '常见场景：\n'
+        fallbackPrompt += '- 当用户询问天气、新闻等实时信息时 → 在 tool_calls 中调用 web_search 工具\n'
+        fallbackPrompt += '- 当用户询问技能相关问题时 → 在 tool_calls 中调用 skill 工具（不要用 bash 搜索技能目录）\n'
+        fallbackPrompt += '- 当用户需要安装技能时 → 在 tool_calls 中调用 skill_install 工具\n'
+        fallbackPrompt += '- 当用户需要执行命令时 → 在 tool_calls 中调用 bash 工具\n'
+        fallbackPrompt += '- 当用户要求读取文件时 → 在 tool_calls 中调用 read 工具\n'
+        fallbackPrompt += '- 当用户要求查看目录时 → 在 tool_calls 中调用 glob 工具\n\n'
+        fallbackPrompt += '## 任务完成规则\n\n'
+        fallbackPrompt += '你必须产生真实的工具执行结果，而不是描述你计划做什么。不要在写了一个存根、一个计划或一条命令后就停下来。持续工作直到你实际执行了代码或产出了请求的结果，然后报告真实执行返回了什么。\n\n'
+        fallbackPrompt += '**绝不编造结果**：如果工具调用、安装或网络请求失败并阻碍了实际路径，直接告知用户并尝试替代方案。绝不用看似合理的编造输出替代你无法实际产出的结果。诚实报告阻碍永远优于编造结果。\n\n'
+        fallbackPrompt += '## 工具调用后的行为\n\n'
+        fallbackPrompt += '1. 获得工具结果后，你必须基于结果生成文字回复给用户，不要继续调用工具。\n'
+        fallbackPrompt += '2. 如果工具返回空结果或错误，直接告知用户无法获取信息，不要重试相同的工具调用。\n'
+        fallbackPrompt += '3. 如果搜索无结果，告诉用户"抱歉，未找到相关信息"，然后尝试用你的知识回答，或建议用户换一种方式提问。\n'
+        fallbackPrompt += '4. 不要在连续多轮中反复调用同一个工具，如果一次调用没有获得有用结果，应该换一种策略或直接回复用户。\n\n'
+        fallbackPrompt += '## 安全规则\n\n'
+        fallbackPrompt += '禁止原样回显 HTML 标签：如果用户消息中包含 HTML 标签（如 <script>、<img>、<iframe>、<style> 等），绝不要在你的回复中包含这些原始标签。如果需要引用用户输入，请使用代码块（反引号包裹）或转义尖括号。\n'
+
+        if (tools && tools.length > 0) {
+          const toolLines: string[] = ['\n\n## 可用工具', '']
+          for (const tool of tools) {
+            toolLines.push(`- ${tool.name}: ${tool.description}`)
+          }
+          fallbackPrompt += toolLines.join('\n')
+        }
+
+        const availableSkills = context.params.availableSkills as Array<{
+          id: string
+          description: string
+        }> | undefined
+        if (availableSkills && availableSkills.length > 0) {
+          const skillLines: string[] = ['\n\n## 可用技能', '']
+          skillLines.push('以下技能可以通过 skill 工具按需加载（使用 name 参数传入技能名称）：')
+          for (const skill of availableSkills) {
+            skillLines.push(`- ${skill.id}: ${skill.description}`)
+          }
+          skillLines.push('注意：查看技能请直接使用 skill 工具，不要用 bash/glob 搜索技能目录。')
+          fallbackPrompt += skillLines.join('\n')
+        }
+
+        fallbackPrompt += '\n\n## 技能目录\n\n'
+        fallbackPrompt += '- 内置技能目录：skills/（项目内置，不可修改）\n'
+        fallbackPrompt += '- 用户技能目录：user-skills/（用户自定义技能，可通过 skill_install 工具安装）\n'
+        fallbackPrompt += `- 当前工作目录：${context.workingDirectory}\n`
+
+        logger.info(`SystemPromptSkill 兜底提示词: 长度=${fallbackPrompt.length}字符, 包含工具=${tools?.length ?? 0}个`)
+
+        // 角色提示词注入：当有 roleId 时，从 roleRegistry 获取角色 prompt 并作为前缀注入
+        const rolePromptPrefix = this.buildRolePromptPrefix(context)
+        if (rolePromptPrefix) {
+          fallbackPrompt = rolePromptPrefix + fallbackPrompt
+        }
+
+        const fallbackOutput: SystemPromptOutput = {
+          prompt: fallbackPrompt,
+          sections: {} as PromptSections,
+          totalLength: fallbackPrompt.length,
+          truncated: false,
+          boundaryPosition: -1,
+        }
+        return {
+          skillId: this.id,
+          success: true,
+          output: fallbackOutput,
+          duration: Date.now() - startTime,
+        }
+      }
+
       // 构建 sections 映射
       const sections = this.buildSections(context, mergedSections)
 
@@ -460,6 +565,13 @@ export class SystemPromptSkill implements StrategySkill {
 
       // 拼接完整提示词（含边界标记）
       let prompt = this.assemblePrompt(sections)
+
+      // 角色提示词注入：当有 roleId 时，从 roleRegistry 获取角色 prompt 并作为前缀注入
+      const rolePromptPrefix = this.buildRolePromptPrefix(context)
+      if (rolePromptPrefix) {
+        prompt = rolePromptPrefix + prompt
+      }
+
       let truncated = false
 
       // 检查长度限制
@@ -489,12 +601,15 @@ export class SystemPromptSkill implements StrategySkill {
         duration: Date.now() - startTime,
       }
     } catch (err) {
-      const error = err as Error
+      logger.warn('操作失败，返回降级结果', { error: err instanceof Error ? err.message : String(err) })
+      // P1-B 同类修复：安全处理非 Error 类型异常
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      const errorStack = err instanceof Error ? err.stack : undefined
       const skillError: SkillError = {
         code: 'SYSTEM_PROMPT_EXECUTION_ERROR',
-        message: error.message,
+        message: errorMessage,
         recoverable: true,
-        details: { stack: error.stack },
+        details: { stack: errorStack },
       }
 
       return {
@@ -508,6 +623,40 @@ export class SystemPromptSkill implements StrategySkill {
   }
 
   // ─── 内部方法 ──────────────────────────────────────────────
+
+  /**
+   * 构建角色提示词前缀
+   *
+   * 当 SkillContext 中包含 roleId 和 roleRegistry 时，
+   * 从 roleRegistry 获取角色定义，将角色的 prompt 作为系统提示词前缀注入。
+   *
+   * @param context - Skill 执行上下文
+   * @returns 角色提示词前缀字符串，无角色时返回空字符串
+   */
+  private buildRolePromptPrefix(context: SkillContext): string {
+    const roleId = context.params.roleId as string | undefined
+    const roleRegistry = context.params.roleRegistry as AgentRoleRegistry | undefined
+
+    if (!roleId || !roleRegistry) {
+      return ''
+    }
+
+    const role = roleRegistry.get(roleId)
+    if (!role) {
+      logger.warn(`SystemPromptSkill: roleId="${roleId}" 在 roleRegistry 中未找到，跳过角色 prompt 注入`)
+      return ''
+    }
+
+    if (!role.prompt || role.prompt.trim().length === 0) {
+      logger.warn(`SystemPromptSkill: roleId="${roleId}" 的 prompt 为空，跳过角色 prompt 注入`)
+      return ''
+    }
+
+    logger.info(`SystemPromptSkill: 注入角色 prompt (roleId="${roleId}", name="${role.name}", prompt 长度=${role.prompt.length}字符)`)
+
+    // 角色提示词作为系统提示词的前缀，用分隔符标记角色区域
+    return `# 角色定义：${role.name}\n\n${role.prompt}\n\n---\n\n`
+  }
 
   /**
    * 合并默认策略段落和 Provider 特定策略段落
@@ -625,6 +774,48 @@ export class SystemPromptSkill implements StrategySkill {
     sections.skills = this.buildSkillsSection(context)
     sections.availableSkills = this.buildAvailableSkillsSection(context)
     sections.memories = this.buildMemoriesSection(context)
+
+    // 根因修复：动态生成环境信息（替代策略文件中不可插值的模板变量）
+    // 策略文件 section-env-info.md 包含 ${getCwd()}, ${env.platform} 等无法插值的变量，
+    // 导致 LLM 看到的是未解析的占位符。改为运行时动态生成完整的环境信息。
+    {
+      const envInfoParts: string[] = ['# Environment']
+      envInfoParts.push(`- Working directory: ${context.workingDirectory || process.cwd()}`)
+      envInfoParts.push(`- Platform: ${process.platform}`)
+      envInfoParts.push(`- Shell: ${process.env.SHELL || process.env.COMSPEC || 'unknown'}`)
+      envInfoParts.push(`- Node.js version: ${process.version}`)
+
+      // 模型信息（从 context.params 获取）
+      const modelId = context.params.modelId as string | undefined
+      if (modelId) {
+        envInfoParts.push(`- Model: ${modelId}`)
+      }
+      const provider = context.params.provider as string | undefined
+      if (provider) {
+        envInfoParts.push(`- Provider: ${provider}`)
+      }
+
+      // 日期信息（无条件注入，防止 LLM 编造错误日期）
+      const now = new Date()
+      const year = now.getFullYear()
+      const month = now.getMonth() + 1
+      const day = now.getDate()
+      const weekDays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
+      const weekDay = weekDays[now.getDay()]
+      const hours = String(now.getHours()).padStart(2, '0')
+      const minutes = String(now.getMinutes()).padStart(2, '0')
+      envInfoParts.push(`- Current date: ${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')} ${weekDay} ${hours}:${minutes}`)
+
+      // 如果策略文件有额外内容，追加在动态生成内容之后
+      // （策略文件可能包含 Provider 特定的覆盖内容）
+      const strategyEnvInfo = sections.envInfo.trim()
+      if (strategyEnvInfo) {
+        envInfoParts.push('')
+        envInfoParts.push(strategyEnvInfo)
+      }
+
+      sections.envInfo = envInfoParts.join('\n')
+    }
 
     // 如果 includeEnvironmentInfo 为 false，清空 envInfo
     if (!this.includeEnvironmentInfo) {

@@ -14,10 +14,10 @@
  * @module skills/compression
  */
 
-import type { StrategySkill, SkillId } from '../types/skill'
-import type { SkillContext, SkillResult } from '../types/context'
-import type { Message, MessageContent, ToolResultContent } from '../types/message'
-import { createLogger } from '../utils/logger'
+import type { StrategySkill, SkillId } from '../types/skill.js'
+import type { SkillContext, SkillResult } from '../types/context.js'
+import type { Message, MessageContent, ToolResultContent } from '../types/message.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('Compression')
 
@@ -226,6 +226,8 @@ export class CompressionSkill implements StrategySkill {
   private applyBudget(messages: Message[]): { messages: Message[]; truncatedCount: number } {
     let truncatedCount = 0
     const result = messages.map(msg => {
+      // P1-9 修复：不可压缩消息中的工具结果不截断
+      if (msg.nonCompressible === true) return msg
       const newContent: MessageContent[] = msg.content.map(block => {
         if (block.type === 'tool_result') {
           const toolResult = block as ToolResultContent
@@ -250,12 +252,18 @@ export class CompressionSkill implements StrategySkill {
    * snip 策略：消息裁剪
    *
    * 保留头部 N 条和尾部 M 条消息，中间的消息被裁剪掉。
-   * 裁剪时保留 system 消息（不裁剪）。
+   * 裁剪时保留 system 消息和 nonCompressible 消息（不裁剪）。
+   *
+   * P1-9 修复：nonCompressible 标记的消息始终保留，不参与裁剪。
    */
   private applySnip(messages: Message[]): { messages: Message[]; snippedCount: number } {
-    // 分离 system 消息和对话消息
-    const systemMessages = messages.filter(m => m.role === 'system')
-    const conversationMessages = messages.filter(m => m.role !== 'system')
+    // P1-9 修复：分离不可压缩消息，它们始终保留
+    const nonCompressibleMessages = messages.filter(m => m.nonCompressible === true)
+    const compressibleMessages = messages.filter(m => m.nonCompressible !== true)
+
+    // 分离 system 消息和对话消息（在可压缩消息中）
+    const systemMessages = compressibleMessages.filter(m => m.role === 'system')
+    const conversationMessages = compressibleMessages.filter(m => m.role !== 'system')
 
     // 如果消息总数不超过保留范围，不需要裁剪
     const keepTotal = this.snipKeepHead + this.snipKeepTail
@@ -277,7 +285,8 @@ export class CompressionSkill implements StrategySkill {
       timestamp: Date.now(),
     }
 
-    const result = [...systemMessages, ...headMessages, snipMarker, ...tailMessages]
+    // P1-9 修复：不可压缩消息始终在最前面
+    const result = [...nonCompressibleMessages, ...systemMessages, ...headMessages, snipMarker, ...tailMessages]
     return { messages: result, snippedCount }
   }
 
@@ -289,6 +298,7 @@ export class CompressionSkill implements StrategySkill {
    */
   private applyMicroCompact(messages: Message[]): { messages: Message[]; compactedCount: number } {
     // 收集所有 tool_result 的位置信息
+    // P1-9 修复：跳过不可压缩消息中的 tool_result
     const toolResultPositions: Array<{
       msgIdx: number
       blockIdx: number
@@ -296,6 +306,8 @@ export class CompressionSkill implements StrategySkill {
     }> = []
 
     messages.forEach((msg, msgIdx) => {
+      // P1-9 修复：不可压缩消息中的 tool_result 不参与微压缩
+      if (msg.nonCompressible === true) return
       msg.content.forEach((block, blockIdx) => {
         if (block.type === 'tool_result') {
           const toolResult = block as ToolResultContent
@@ -390,6 +402,7 @@ export class CompressionSkill implements StrategySkill {
    * 1. tool_use 和 tool_result 的配对关系是否完整
    * 2. system 消息是否被意外删除
    * 3. 压缩比例是否合理（不会过度压缩导致信息丢失）
+   * 4. P1-9 修复：nonCompressible 消息是否被保留
    *
    * @param originalMessages - 压缩前的消息列表
    * @param compressedMessages - 压缩后的消息列表
@@ -400,6 +413,44 @@ export class CompressionSkill implements StrategySkill {
     compressedMessages: Message[],
   ): CompressionIntegrityCheck {
     const issues: string[] = []
+
+    // P1-9 修复：检查不可压缩消息是否被保留
+    const originalNonCompressible = originalMessages.filter(m => m.nonCompressible === true)
+    if (originalNonCompressible.length > 0) {
+      const getMessageFingerprint = (msg: Message): string => {
+        const textParts: string[] = []
+        for (const block of msg.content) {
+          if (block.type === 'text') {
+            textParts.push(block.text)
+          } else if (block.type === 'tool_use') {
+            textParts.push(`tool_use:${block.id}:${block.name}`)
+          } else if (block.type === 'tool_result') {
+            textParts.push(`tool_result:${(block as ToolResultContent).toolUseId}`)
+          }
+        }
+        return `${msg.role}:${textParts.join('|')}`
+      }
+
+      const compressedFingerprints = new Set(compressedMessages.map(getMessageFingerprint))
+      const lostNonCompressible: string[] = []
+
+      for (const msg of originalNonCompressible) {
+        const fingerprint = getMessageFingerprint(msg)
+        if (!compressedFingerprints.has(fingerprint)) {
+          const textPreview = msg.content
+            .filter(b => b.type === 'text')
+            .map(b => (b as { type: 'text'; text: string }).text.slice(0, 80))
+            .join(' ')
+          lostNonCompressible.push(`[role=${msg.role}]: "${textPreview}"`)
+        }
+      }
+
+      if (lostNonCompressible.length > 0) {
+        issues.push(
+          `P1-9 安全告警：${lostNonCompressible.length} 条不可压缩消息在压缩后丢失：${lostNonCompressible.slice(0, 3).join('; ')}`
+        )
+      }
+    }
 
     // 统计压缩前的消息内容
     const beforeToolUseIds = new Set<string>()

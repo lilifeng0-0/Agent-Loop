@@ -16,12 +16,12 @@ import type {
   DiagnosisCategory,
   FailureDiagnostician as IFailureDiagnostician,
   FailureLog,
-} from '../../types/diagnosis'
+} from '../../types/diagnosis.js'
 
-import type { LLMClient, LLMCallConfig } from '../../engine/llm/types'
-import { FailureDiagnostician } from './diagnostician'
-import { createLogger } from '../../utils/logger'
-import { LLM_DEFAULTS, EVOLUTION_THRESHOLDS } from '../../config'
+import type { LLMClient, LLMCallConfig } from '../../engine/llm/types.js'
+import { FailureDiagnostician } from './diagnostician.js'
+import { createLogger } from '../../utils/logger.js'
+import { LLM_DEFAULTS, EVOLUTION_THRESHOLDS } from '../../config/index.js'
 
 const logger = createLogger('LLMDiagnostician')
 

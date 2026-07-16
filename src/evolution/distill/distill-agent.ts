@@ -19,13 +19,16 @@
  * @module evolution/distill/distill-agent
  */
 
-import type { ExecutionEvent } from '../../types/context'
-import type { SkillId } from '../../types/skill'
-import type { SkillWriter } from '../../storage/skill-writer'
-import type { SkillReader } from '../../storage/skill-reader'
-import type { ParsedSkill } from '../../storage/skill-reader'
-import type { ExecutionLogStore, FrequentPattern } from '../execution-log-store'
-import { DISTILL_THRESHOLDS } from '../../config'
+import type { ExecutionEvent } from '../../types/context.js'
+import type { SkillId } from '../../types/skill.js'
+import type { SkillWriter } from '../../storage/skill-writer.js'
+import type { SkillReader } from '../../storage/skill-reader.js'
+import type { ParsedSkill } from '../../storage/skill-reader.js'
+import type { ExecutionLogStore, FrequentPattern } from '../execution-log-store.js'
+import { DISTILL_THRESHOLDS } from '../../config/index.js'
+import { createLogger } from '../../utils/logger.js'
+
+const logger = createLogger('DistillAgent')
 
 /** Distill Agent 配置 */
 export interface DistillConfig {
@@ -223,16 +226,12 @@ export class DistillAgent {
             }
           } catch (error) {
             // 单个模式固化失败不阻塞其他模式
-            console.warn(
-              `[DistillAgent] 固化模式 "${pattern.id}" 时出错: ${error instanceof Error ? error.message : String(error)}`,
-            )
+            logger.warn(`固化模式 "${pattern.id}" 时出错`, { error: error instanceof Error ? error.message : String(error) })
           }
         }
       }
     } catch (error) {
-      console.error(
-        `[DistillAgent] Distill 执行失败: ${error instanceof Error ? error.message : String(error)}`,
-      )
+      logger.error('Distill 执行失败', { error: error instanceof Error ? error.message : String(error) })
       result.error = error instanceof Error ? error.message : String(error)
     }
 
@@ -447,8 +446,17 @@ export class DistillAgent {
           )
           return null
         }
-      } catch {
-        // 读取失败说明 Skill 不存在，可以继续创建
+      } catch (error) {
+        // 区分"文件不存在"和其他 I/O 错误
+        const isFileNotFound = error instanceof Error && 
+          (error.message.includes('ENOENT') || error.message.includes('not found') || error.message.includes('does not exist'))
+        if (isFileNotFound) {
+          // 读取失败说明 Skill 不存在，可以继续创建
+          logger.debug('Skill 不存在，继续创建', { skillId: newSkillId })
+        } else {
+          // 其他 I/O 错误需要记录
+          logger.warn(`检查 Skill "${newSkillId}" 是否存在时出错`, { error: error instanceof Error ? error.message : String(error) })
+        }
       }
     }
 
@@ -477,9 +485,7 @@ export class DistillAgent {
       await this.skillWriter.write(newSkillId, parsedSkill)
       return newSkillId
     } catch (error) {
-      console.error(
-        `[DistillAgent] 写入 Skill "${newSkillId}" 失败: ${error instanceof Error ? error.message : String(error)}`,
-      )
+      logger.error(`写入 Skill "${newSkillId}" 失败`, { error: error instanceof Error ? error.message : String(error) })
       return null
     }
   }
@@ -821,9 +827,7 @@ export class DistillAgent {
         await this.skillWriter.write(skillId, updatedSkill)
       }
     } catch (error) {
-      console.error(
-        `[DistillAgent] 持久化审核状态失败: ${error instanceof Error ? error.message : String(error)}`,
-      )
+      logger.error('持久化审核状态失败', { error: error instanceof Error ? error.message : String(error) })
     }
   }
 }

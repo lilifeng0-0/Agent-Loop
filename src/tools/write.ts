@@ -8,8 +8,10 @@
 
 import { writeFile, mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
-import { validateFilePath } from './path-validator'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
+import { validateFilePath } from './path-validator.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('Write')
 
 /**
  * Write 工具实现
@@ -85,6 +87,7 @@ export class WriteTool implements ToolExecutor {
         duration: Date.now() - startTime,
       }
     } catch (error: unknown) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const nodeError = error as NodeJS.ErrnoException
 
       // 权限不足

@@ -17,17 +17,17 @@
  * @module skills/tool-runtime-pipeline-skill
  */
 
-import type { StrategySkill, SkillId } from '../types/skill'
-import type { SkillContext, SkillResult, SkillError } from '../types/context'
+import type { StrategySkill, SkillId } from '../types/skill.js'
+import type { SkillContext, SkillResult, SkillError } from '../types/context.js'
 
-import type { ToolUseContent, ToolResultContent } from '../types/message'
-import type { ToolRegistry } from '../tools/registry'
-import type { ToolExecutionContext, ToolExecutionResult as ToolExecResult } from '../tools/types'
-import type { TodoStore } from '../tools/todo-store'
-import type { MessageBus } from '../engine/message-bus'
-import { MarkdownStrategySkill } from './markdown-strategy-skill'
-import { createLogger } from '../utils/logger'
-import { getConfig } from '../config/loader'
+import type { ToolUseContent, ToolResultContent } from '../types/message.js'
+import type { ToolRegistry } from '../tools/registry.js'
+import type { ToolExecutionContext, ToolExecutionResult as ToolExecResult } from '../tools/types.js'
+import type { TodoStore } from '../tools/todo-store.js'
+import type { MessageBus } from '../engine/message-bus.js'
+import { MarkdownStrategySkill } from './markdown-strategy-skill.js'
+import { createLogger } from '../utils/logger.js'
+import { getConfig } from '../config/loader.js'
 
 const logger = createLogger('ToolRuntimePipeline')
 
@@ -340,19 +340,35 @@ export class ToolRuntimePipelineSkill implements StrategySkill {
         pipelineSteps: [...new Set(executedSteps)],
       }
 
+      // P1 修复：管道的 success 表示管道本身是否完成，而非所有工具调用是否成功
+      // 管道完成即 success=true，个别工具失败通过 isError 标记在 output 中报告
+      // 原逻辑 success: pipelineResults.every(r => r.success) 会导致：
+      // 1. agent-loop 将 success=false 无 error 解释为 "unknown error"
+      // 2. agent-loop 不将工具结果添加到消息流，LLM 永远看不到工具执行结果
+      const hasFailures = pipelineResults.some(r => !r.success)
+      if (hasFailures) {
+        const failedNames = pipelineResults.filter(r => !r.success).map(r => r.toolName)
+        logger.info(`工具管道完成，部分工具调用失败: ${failedNames.join(', ')}`)
+      }
+
       return {
         skillId: this.id,
-        success: pipelineResults.every(r => r.success),
+        success: true,
         output,
         duration: Date.now() - startTime,
       }
     } catch (err) {
-      const error = err as Error
+      // P1 修复：正确处理非 Error 类型的异常
+      // 原逻辑 err as Error 在 err 为 string/number 时会导致 error.message 为 undefined
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      const errorStack = err instanceof Error ? err.stack : undefined
+      logger.warn('工具管道执行异常，返回降级结果', { error: errorMessage })
+
       const skillError: SkillError = {
         code: 'TOOL_PIPELINE_EXECUTION_ERROR',
-        message: error.message,
+        message: errorMessage,
         recoverable: true,
-        details: { stack: error.stack },
+        details: { stack: errorStack },
       }
 
       return {
@@ -442,6 +458,7 @@ export class ToolRuntimePipelineSkill implements StrategySkill {
     try {
       execResult = await this.executeTool(resolvedTool, effectiveInput, context)
     } catch (err) {
+      logger.warn('操作失败', { error: err instanceof Error ? err.message : String(err) })
       errorCategory = 'execution-failed'
       const classification = this.classifyError(err, errorCategory)
       return this.buildErrorResult(toolCall, classification, pipelineStart)
@@ -598,8 +615,9 @@ export class ToolRuntimePipelineSkill implements StrategySkill {
 
     // 工具自定义验证（从 context.params 获取验证回调）
     const customValidator = context.params.toolValidators as Record<string, (input: Record<string, unknown>) => { result: boolean; message?: string; errorCode?: string }> | undefined
-    if (customValidator?.[tool.name]) {
-      const customResult = customValidator[tool.name](sanitized)
+    const validatorFn = customValidator?.[tool.name]
+    if (validatorFn) {
+      const customResult = validatorFn(sanitized)
       if (!customResult.result) {
         return {
           valid: false,
@@ -1082,8 +1100,9 @@ export class ToolRuntimePipelineSkill implements StrategySkill {
 
     // 从 context.params 获取回填回调
     const backfillFn = context.params.backfillInput as Record<string, (input: Record<string, unknown>) => Record<string, unknown>> | undefined
-    if (backfillFn?.[tool.name]) {
-      const backfilledResult = backfillFn[tool.name](backfilled)
+    const backfillForTool = backfillFn?.[tool.name]
+    if (backfillForTool) {
+      const backfilledResult = backfillForTool(backfilled)
       return backfilledResult
     }
 

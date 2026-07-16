@@ -1,27 +1,41 @@
 /**
- * skill-canvas CLI 入口
+ * evo-forge CLI 入口
+ *
+ * CLI output: intentionally using console.log for user-facing command-line
+ * output. This is a CLI tool, not a library module — console.log is the
+ * correct output mechanism for terminal user interaction.
  *
  * 提供命令行接口，支持：
- * - skill-canvas run "任务描述"  — 运行 Agent Loop
- * - skill-canvas evolve <skillId> — 对指定 Skill 运行进化
- * - skill-canvas test <skillId>  — 对指定 Skill 运行 A/B 测试
- * - skill-canvas list            — 列出所有 Skill 及版本
+ * - evo-forge run "任务描述"  — 运行 Agent Loop
+ * - evo-forge evolve <skillId> — 对指定 Skill 运行进化
+ * - evo-forge test <skillId>  — 对指定 Skill 运行 A/B 测试
+ * - evo-forge list            — 列出所有 Skill 及版本
+ * - evo-forge snapshot sync   — 同步项目画像(Snapshot.md)
+ * - evo-forge snapshot validate — 校验项目画像与实际状态
  *
  * @module cli
  */
 
 import 'dotenv/config'
-import { AgentLoop } from './engine/agent-loop'
-import { SkillLoader } from './engine/skill-loader'
-import { ToolRegistry } from './tools/registry'
-import { FeedbackCollector } from './evolution/feedback/feedback-collector'
-import { EvolutionOrchestrator } from './evolution/evolution-orchestrator'
-import { VersionManager } from './evolution/version/manager'
-import { DefaultSkillExecutor } from './ab-test/runner'
-import { EvolutionValidator, InMemoryHistoryProvider } from './ab-test/evolution-validator'
-import { ABTestReporter } from './ab-test/reporter'
-import type { SkillId } from './types/skill'
-import type { Message } from './types/message'
+import * as path from 'node:path'
+import * as fs from 'node:fs/promises'
+import { AgentLoop } from './engine/agent-loop.js'
+import { SkillLoader } from './engine/skill-loader.js'
+import { ToolRegistry } from './tools/registry.js'
+import { FeedbackCollector } from './evolution/feedback/feedback-collector.js'
+import { EvolutionOrchestrator } from './evolution/evolution-orchestrator.js'
+import { VersionManager } from './evolution/version/manager.js'
+import { DefaultSkillExecutor } from './ab-test/runner.js'
+import { EvolutionValidator, InMemoryHistoryProvider } from './ab-test/evolution-validator.js'
+import { ABTestReporter } from './ab-test/reporter.js'
+import type { SkillId } from './types/skill.js'
+import type { Message } from './types/message.js'
+import { createLogger } from './utils/logger.js'
+import { SnapshotScanner } from './context/snapshot-scanner.js'
+import { generate as snapshotGenerate } from './context/snapshot-generator.js'
+import { SnapshotValidator } from './context/snapshot-validator.js'
+
+const logger = createLogger('CLI')
 
 // ─── 命令处理 ─────────────────────────────────────────────
 
@@ -43,7 +57,7 @@ async function runCommand(task: string, options: Record<string, string>): Promis
   // 创建 Agent Loop
   const agentLoop = new AgentLoop({
     modelConfig: {
-      model: options.model,
+      model: options.model ?? '',
       maxTokens: parseInt(options.maxTokens ?? '4096', 10),
     },
     workingDirectory: options.workDir ?? process.cwd(),
@@ -204,7 +218,7 @@ async function testCommand(skillId: string, options: Record<string, string>): Pr
   const skillLoader = new SkillLoader(options.skillsDir)
   await skillLoader.loadAll()
 
-  const allSkills: import('./types/skill').StrategySkill[] = []
+  const allSkills: import('./types/skill.js').StrategySkill[] = []
   const skillMap = skillLoader.list()
   for (const [, skill] of skillMap) {
     allSkills.push(skill)
@@ -244,6 +258,7 @@ async function testCommand(skillId: string, options: Record<string, string>): Pr
     createdAt: Date.now() - 1000,
     metrics: { successRate: 0.6, avgDuration: 500, avgTokenCost: 1000, sampleSize: 10, lastUpdated: Date.now() },
     status: 'active' as const,
+    crossBackendStatus: 'unverified' as const,
   }
   const newVersion = {
     skillId: skillId as SkillId,
@@ -252,6 +267,7 @@ async function testCommand(skillId: string, options: Record<string, string>): Pr
     createdAt: Date.now(),
     metrics: { successRate: 0.8, avgDuration: 450, avgTokenCost: 900, sampleSize: 10, lastUpdated: Date.now() },
     status: 'active' as const,
+    crossBackendStatus: 'unverified' as const,
   }
 
   const result = await validator.validateEvolution(skillId as SkillId, oldVersion, newVersion)
@@ -286,7 +302,7 @@ async function listCommand(options: Record<string, string>): Promise<void> {
 
     // 尝试获取版本管理信息
     try {
-      const activeVersion = versionManager.getActiveVersion(id)
+      const activeVersion = await versionManager.getActiveVersion(id)
       if (activeVersion) {
         console.log(`│ 活跃版本: v${activeVersion.version} (${activeVersion.status})`)
         console.log(`│ 成功率: ${(activeVersion.metrics.successRate * 100).toFixed(1)}%`)
@@ -301,6 +317,121 @@ async function listCommand(options: Record<string, string>): Promise<void> {
   }
 
   console.log(`总计: ${skillMap.size} 个 Skill`)
+}
+
+/**
+ * Snapshot 同步与校验命令
+ *
+ * 支持子命令：
+ * - sync: 扫描项目并生成/更新 Snapshot.md
+ * - validate: 校验 Snapshot.md 与项目实际状态是否一致
+ */
+async function snapshotCommand(subCommand: string | undefined): Promise<void> {
+  const projectRoot = process.cwd()
+
+  switch (subCommand) {
+    case 'sync': {
+      console.log('🔄 正在同步项目画像...\n')
+
+      try {
+        // 1. 创建 SnapshotScanner 实例并扫描
+        const scanner = new SnapshotScanner(projectRoot)
+        const scanResult = await scanner.scan()
+
+        // 2. 读取现有 Snapshot.md（如果存在）
+        const snapshotPath = path.join(projectRoot, 'Snapshot.md')
+        let existingContent: string | undefined
+        try {
+          existingContent = await fs.readFile(snapshotPath, 'utf-8')
+        } catch {
+          // 文件不存在，首次生成
+          existingContent = undefined
+        }
+
+        // 3. 调用 SnapshotGenerator.generate() 生成新内容
+        const result = snapshotGenerate(scanResult, existingContent)
+
+        // 4. 写入文件
+        await fs.writeFile(snapshotPath, result.content, 'utf-8')
+
+        // 5. 输出结果摘要
+        console.log('✓ 项目画像已同步')
+        console.log(`  - 技能: ${scanResult.skills.length} 个`)
+        console.log(`  - 路由: ${scanResult.routes.length} 个`)
+        console.log(`  - 组件: ${scanResult.components.length} 个`)
+        console.log(`  - Store: ${scanResult.stores.length} 个`)
+        console.log(`  - 自动生成区域: ${result.autoGeneratedLines} 行`)
+        console.log(`  - 动态区域: ${result.dynamicLines} 行`)
+
+        if (result.isFirstGeneration) {
+          console.log('\n💡 首次生成，动态区域为默认模板，可手动编辑')
+        }
+      } catch (error) {
+        console.error('❌ 同步项目画像失败:', error instanceof Error ? error.message : String(error))
+        process.exit(1)
+      }
+      break
+    }
+
+    case 'validate': {
+      console.log('🔍 正在校验项目画像...\n')
+
+      try {
+        // 1. 创建 SnapshotValidator 实例
+        const validator = new SnapshotValidator(projectRoot)
+
+        // 2. 调用 validate() 获取校验结果
+        const result = await validator.validate()
+
+        // 3. 输出校验报告
+        console.log('项目画像校验结果:')
+        console.log(`  - 总检查项: ${result.summary.totalChecks}`)
+        console.log(`  - 通过: ${result.summary.passed}`)
+        console.log(`  - 失败: ${result.summary.failed}`)
+
+        if (result.discrepancies.length > 0) {
+          console.log('')
+          console.log('❌ 偏差列表:')
+
+          // 按类别分组输出
+          const byCategory = new Map<string, typeof result.discrepancies>()
+          for (const d of result.discrepancies) {
+            const list = byCategory.get(d.category) ?? []
+            list.push(d)
+            byCategory.set(d.category, list)
+          }
+
+          for (const [category, items] of byCategory) {
+            for (const item of items) {
+              const severity = item.severity === 'error' ? '❌' : '⚠️'
+              console.log(`  ${severity} [${category}] ${item.message}`)
+              if (item.expected) {
+                console.log(`     期望: ${item.expected}`)
+              }
+              if (item.actual) {
+                console.log(`     实际: ${item.actual}`)
+              }
+            }
+          }
+
+          // 4. 如果有 error 级别偏差，以非零退出码退出
+          if (!result.valid) {
+            process.exit(1)
+          }
+        } else {
+          console.log('\n✅ 项目画像与实际状态完全一致')
+        }
+      } catch (error) {
+        console.error('❌ 校验项目画像失败:', error instanceof Error ? error.message : String(error))
+        process.exit(1)
+      }
+      break
+    }
+
+    default:
+      console.error('用法: evo-forge snapshot <sync|validate>')
+      process.exit(1)
+  }
 }
 
 // ─── 参数解析 ─────────────────────────────────────────────
@@ -346,16 +477,17 @@ function parseArgs(args: string[]): {
  */
 function printHelp(): void {
   console.log(`
-skill-canvas — 画布工作流 + Skill 离线进化系统
+evo-forge — 画布工作流 + Skill 离线进化系统
 
 用法:
-  skill-canvas <command> [options]
+  evo-forge <command> [options]
 
 命令:
   run <任务描述>      运行 Agent Loop 执行任务
   evolve <skillId>    对指定 Skill 运行进化
   test <skillId>      对指定 Skill 运行 A/B 测试
   list                列出所有 Skill 及版本
+  snapshot <sync|validate>  同步或校验项目画像(Snapshot.md)
 
 选项:
   --model <model>           LLM 模型名称（必填）
@@ -369,10 +501,12 @@ skill-canvas — 画布工作流 + Skill 离线进化系统
   --format <format>         报告格式: markdown/json (默认: markdown)
 
 示例:
-  skill-canvas run "请帮我列出所有 TypeScript 文件"
-  skill-canvas evolve error-recovery --mode rule
-  skill-canvas test compression --alpha 0.05
-  skill-canvas list
+  evo-forge run "请帮我列出所有 TypeScript 文件"
+  evo-forge evolve error-recovery --mode rule
+  evo-forge test compression --alpha 0.05
+  evo-forge list
+  evo-forge snapshot sync
+  evo-forge snapshot validate
 `)
 }
 
@@ -394,7 +528,7 @@ async function main(): Promise<void> {
         const task = positional.join(' ')
         if (!task) {
           console.error('❌ 请提供任务描述')
-          console.log('用法: skill-canvas run "任务描述"')
+          console.log('用法: evo-forge run "任务描述"')
           process.exit(1)
         }
         await runCommand(task, options)
@@ -405,7 +539,7 @@ async function main(): Promise<void> {
         const skillId = positional[0]
         if (!skillId) {
           console.error('❌ 请提供 Skill ID')
-          console.log('用法: skill-canvas evolve <skillId>')
+          console.log('用法: evo-forge evolve <skillId>')
           process.exit(1)
         }
         await evolveCommand(skillId, options)
@@ -416,7 +550,7 @@ async function main(): Promise<void> {
         const skillId = positional[0]
         if (!skillId) {
           console.error('❌ 请提供 Skill ID')
-          console.log('用法: skill-canvas test <skillId>')
+          console.log('用法: evo-forge test <skillId>')
           process.exit(1)
         }
         await testCommand(skillId, options)
@@ -428,15 +562,21 @@ async function main(): Promise<void> {
         break
       }
 
+      case 'snapshot': {
+        const subCommand = positional[0]
+        await snapshotCommand(subCommand)
+        break
+      }
+
       default:
         console.error(`❌ 未知命令: "${command}"`)
         printHelp()
         process.exit(1)
     }
   } catch (error) {
-    console.error('❌ 执行出错:', error instanceof Error ? error.message : String(error))
+    logger.error('执行出错', { error: error instanceof Error ? error.message : String(error) })
     process.exit(1)
   }
 }
 
-main().catch(console.error)
+main().catch((error) => logger.error('未捕获异常', { error: error instanceof Error ? error.message : String(error) }))

@@ -39,7 +39,7 @@ cache-guard
 
 ### 执行流程
 1. 从 stdin 读取 JSON 上下文，提取 sessionId、turnIndex、systemPrompt、params
-2. 首轮（turnIndex === 0）：计算 system prompt 的 SHA-256 哈希，连同前 1000 字符前缀一起写入缓存文件 `~/.skill-canvas/cache/prompt-store/{sessionId}.json`
+2. 首轮（turnIndex === 0）：计算 system prompt 的 SHA-256 哈希，连同前 1000 字符前缀一起写入缓存文件 `~/.evo-forge/cache/prompt-store/{sessionId}.json`
 3. 非首轮：计算当前 system prompt 哈希，与缓存比较
 4. 哈希相同 → 放行（decision: 'pass'）
 5. 哈希不同时：
@@ -71,7 +71,7 @@ cache-guard
 
 ## Output
 - EnforcementOutput JSON：包含 decision（pass/modify）、缓存的 prompt（modify 时）、变更原因说明
-- 缓存文件：`~/.skill-canvas/cache/prompt-store/{sessionId}.json`
+- 缓存文件：`~/.evo-forge/cache/prompt-store/{sessionId}.json`
 
 ## Sub-Resources
 - strategies/hash-comparison.md

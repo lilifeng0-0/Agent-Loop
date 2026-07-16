@@ -5,11 +5,11 @@
  * 决策历史比最终结果更重要
  */
 
-import type { SkillId } from './skill'
-import type { FeedbackSignal } from './feedback'
-import type { AttributionResult, AttributionEvidence } from './attribution'
-import type { Diagnosis } from './diagnosis'
-import type { SkillPatch, PatchValidation } from './patch'
+import type { SkillId } from './skill.js'
+import type { FeedbackSignal } from './feedback.js'
+import type { AttributionResult, AttributionEvidence } from './attribution.js'
+import type { Diagnosis } from './diagnosis.js'
+import type { SkillPatch, PatchValidation } from './patch.js'
 
 /**
  * Skill 版本信息
@@ -41,6 +41,15 @@ export interface SkillVersion {
 
   /** 状态 */
   status: 'active' | 'superseded' | 'rejected'
+
+  /** 生成此版本的 LLM backend 信息（借鉴 SEAGym 的跨模型感知） */
+  llmBackend?: {
+    provider: string
+    model: string
+  }
+
+  /** 跨 backend 兼容性状态 */
+  crossBackendStatus: 'verified' | 'unverified' | 'incompatible'
 
   /** 持久化待处理标记（内存已更新但磁盘未同步时为 true） */
   _persistPending?: boolean
@@ -135,10 +144,10 @@ export interface VersionManager {
   createVersion(skillId: SkillId, patch: SkillPatch, validation: PatchValidation): SkillVersion | Promise<SkillVersion>
 
   /** 获取当前活跃版本（如果没有活跃版本则返回 undefined） */
-  getActiveVersion(skillId: SkillId): SkillVersion | undefined
+  getActiveVersion(skillId: SkillId): SkillVersion | undefined | Promise<SkillVersion | undefined>
 
   /** 获取所有版本 */
-  getVersions(skillId: SkillId): SkillVersion[]
+  getVersions(skillId: SkillId): SkillVersion[] | Promise<SkillVersion[]>
 
   /** 回滚到指定版本 */
   rollback(skillId: SkillId, version: number): void | Promise<void>

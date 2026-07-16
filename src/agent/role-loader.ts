@@ -1,7 +1,7 @@
 /**
  * AgentRoleLoader — 从 markdown 文件加载 Agent 角色定义
  *
- * 扫描 `.skill-canvas/agents/` 目录下的 `.md` 文件，
+ * 扫描 `.evo-forge/agents/` 目录下的 `.md` 文件，
  * 解析 frontmatter 元数据和正文提示词，构建 AgentRoleDefinition 实例。
  *
  * 文件格式：
@@ -29,15 +29,16 @@
 
 import { readFile, readdir, writeFile, mkdir, unlink } from 'node:fs/promises'
 import * as path from 'node:path'
-import { parseFrontmatter } from '../context/frontmatter-parser'
+import { parseFrontmatter } from '../context/frontmatter-parser.js'
 import type {
   AgentRoleDefinition,
   AgentRoleFrontmatter,
   AgentRoleMode,
   AgentRoleRegistry,
-} from './role-types'
-import { createLogger } from '../utils/logger'
-import { PATHS } from '../config/paths'
+  PresetRoleInfo,
+} from './role-types.js'
+import { createLogger } from '../utils/logger.js'
+import { PATHS } from '../config/paths.js'
 
 const logger = createLogger('RoleLoader')
 
@@ -173,7 +174,7 @@ export class AgentRoleRegistryImpl implements AgentRoleRegistry {
 /**
  * AgentRoleLoader — 从 markdown 文件加载 Agent 角色定义
  *
- * 扫描 `.skill-canvas/agents/` 目录下的 `.md` 文件，
+ * 扫描 `.evo-forge/agents/` 目录下的 `.md` 文件，
  * 解析 frontmatter 元数据和正文提示词。
  *
  * @example
@@ -197,7 +198,7 @@ export class AgentRoleLoader {
   }
 
   /**
-   * 从 .skill-canvas/agents/ 目录加载所有角色
+   * 从 .evo-forge/agents/ 目录加载所有角色
    *
    * 扫描目录下所有 .md 文件，逐个解析角色定义。
    * 目录不存在时返回空数组，不抛异常。
@@ -229,6 +230,46 @@ export class AgentRoleLoader {
       return roles
     } catch {
       // 目录不存在时返回空数组
+      return []
+    }
+  }
+
+  /**
+   * 从 dynamic-agent/agents/ 目录加载预设角色
+   *
+   * 扫描 skills/dynamic-agent/agents/ 目录下的 .md 文件，
+   * 解析 frontmatter 元数据和正文提示词，构建轻量级的预设角色信息。
+   * 与 loadFromDir 不同，预设角色不会被注册到角色注册表。
+   *
+   * @returns 预设角色信息数组
+   */
+  async loadPresets(): Promise<PresetRoleInfo[]> {
+    const presetsDir = path.join(this.baseDir, 'skills', 'dynamic-agent', 'agents')
+
+    try {
+      const entries = await readdir(presetsDir)
+      const mdFiles = entries.filter(f => f.endsWith('.md') && !f.startsWith('QUICKSTART') && !f.startsWith('EXECUTIVE'))
+
+      const presets: PresetRoleInfo[] = []
+      for (const file of mdFiles) {
+        const filePath = path.join(presetsDir, file)
+        try {
+          const preset = await this.parsePresetMarkdown(filePath)
+          if (preset) {
+            presets.push(preset)
+          }
+        } catch (err) {
+          logger.warn(
+            `解析预设角色文件失败: ${filePath}:`,
+            err instanceof Error ? err.message : String(err),
+          )
+        }
+      }
+
+      logger.debug(`从 ${presetsDir} 加载了 ${presets.length} 个预设角色`)
+      return presets
+    } catch {
+      logger.debug(`预设角色目录不存在或不可读: ${presetsDir}，返回空列表`)
       return []
     }
   }
@@ -284,7 +325,7 @@ export class AgentRoleLoader {
    * 将角色定义写入 markdown 文件
    *
    * 生成包含 frontmatter 和提示词的 markdown 文件，
-   * 写入 .skill-canvas/agents/ 目录。
+   * 写入 .evo-forge/agents/ 目录。
    *
    * @param role - 角色定义
    * @returns 写入的文件路径
@@ -416,6 +457,50 @@ export class AgentRoleLoader {
       prompt: cleanPrompt,
       source: 'user',
       filePath,
+    }
+  }
+
+  /**
+   * 解析预设角色 markdown 文件
+   *
+   * 从 dynamic-agent/agents/ 目录的 .md 文件中提取角色信息。
+   * 预设角色的 frontmatter 格式与用户角色略有不同：
+   * - name: 角色显示名称
+   * - description: 角色描述
+   * - color: 主题颜色
+   * - model: 指定模型（可选）
+   *
+   * @param filePath - markdown 文件路径
+   * @returns 预设角色信息，解析失败时返回 null
+   */
+  private async parsePresetMarkdown(filePath: string): Promise<PresetRoleInfo | null> {
+    const content = await readFile(filePath, 'utf-8')
+    const fileName = path.basename(filePath, '.md')
+
+    // 使用项目已有的 frontmatter 解析器
+    const parsed = parseFrontmatter(content)
+
+    // 从 frontmatter 提取数据
+    const fm = parsed.frontmatter ?? {}
+
+    // 从提示词中提取名称和描述
+    const { name, description } = this.extractNameAndDescription(parsed.content, fileName)
+
+    // 处理颜色值：预设角色的 color 可能是颜色名称（如 "indigo"）而非 HEX
+    let color = String(fm.color ?? '#615fff')
+    // 如果 color 不是 HEX 格式，使用默认颜色
+    if (!/^#[0-9a-fA-F]{6}$/.test(color)) {
+      color = '#615fff'
+    }
+
+    return {
+      id: this.sanitizeRoleId(fileName),
+      name: fm.name ? String(fm.name) : name,
+      description: fm.description ? String(fm.description) : description,
+      color,
+      mode: (fm.mode === 'primary' || fm.mode === 'subagent') ? fm.mode : 'subagent',
+      model: fm.model ? String(fm.model) : undefined,
+      prompt: parsed.content,
     }
   }
 

@@ -11,14 +11,15 @@
  * @module skills/mcp-skill-adapter
  */
 
-import type { MCPClientManager } from '../mcp/client-manager'
-import type { SkillRegistryImpl, SkillEntry } from './skill-registry'
-import type { AgentLoopPhase } from './skill-manifest'
-import { DEFAULT_MCP_PHASE } from './builtin-phase-map'
-import { computeSubType, camelToKebab } from './skill-id-utils'
-import { McpToolSkillProxy, sanitizeMcpContent } from './mcp-tool-skill-proxy'
-import type { WsServer } from '../server/websocket'
-import { createLogger } from '../utils/logger'
+import type { MCPClientManager } from '../mcp/client-manager.js'
+import type { MCPServerInfo } from '../mcp/types.js'
+import type { SkillRegistryImpl, SkillEntry } from './skill-registry.js'
+import type { AgentLoopPhase } from './skill-manifest.js'
+import { DEFAULT_MCP_PHASE } from './builtin-phase-map.js'
+import { computeSubType, camelToKebab } from './skill-id-utils.js'
+import { McpToolSkillProxy, sanitizeMcpContent } from './mcp-tool-skill-proxy.js'
+import type { WsServer } from '../server/websocket.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('McpSkillAdapter')
 
@@ -36,10 +37,16 @@ export class McpSkillAdapter {
   ) {}
 
   /**
-   * 初始化：获取已连接服务器工具并注册
+   * 初始化：获取已连接服务器工具并注册，并注册状态变更回调
    *
    * 遍历所有已连接的 MCP 服务器，将其工具注册为 Skill。
    * 单个服务器连接失败不阻塞其他服务器的工具注册。
+   *
+   * P1-3 修复：将 MCP 状态监听逻辑从 WsServer 内聚到 Adapter 自身。
+   * 通过 MCPClientManager.setOnStatusChange 注册回调，
+   * 在 MCP 服务器断开/重连时自动注销/注册对应的 Skill。
+   * 由于 setOnStatusChange 是覆盖式（非追加式），需要链式调用已有回调
+   * 以保留 WsServer 的广播逻辑。
    */
   async initialize(): Promise<void> {
     const serverNames = this.mcpManager.getConnectedServerNames()
@@ -57,8 +64,34 @@ export class McpSkillAdapter {
       }
     }
 
-    // 监听 MCP 状态变更（通过 MCPClientManager 的 onStatusChange 回调）
-    // 注意：实际的状态监听在 WsServer 层面集成，此处仅负责工具注册
+    // P1-3 修复：注册 MCP 状态变更回调，内聚 Skill 注销/注册逻辑
+    // 保存已有回调（WsServer 的广播回调），以便链式调用
+    const existingCallback = this.mcpManager.managerConfig.onStatusChange
+
+    this.mcpManager.setOnStatusChange((info: MCPServerInfo) => {
+      // 处理 Skill 注销/注册
+      if (info.status === 'disconnected' || info.status === 'error') {
+        try {
+          this.unregisterServerTools(info.serverName)
+        } catch (err) {
+          logger.warn(
+            `MCP Skill 注销失败 (serverName=${info.serverName}):`,
+            err instanceof Error ? err.message : String(err),
+          )
+        }
+      } else if (info.status === 'connected') {
+        // registerServerTools 是 async 方法，在同步回调中用 fire-and-forget 模式调用
+        this.registerServerTools(info.serverName).catch((err: unknown) => {
+          logger.warn(
+            `MCP Skill 注册失败 (serverName=${info.serverName}):`,
+            err instanceof Error ? err.message : String(err),
+          )
+        })
+      }
+
+      // 链式调用已有回调（WsServer 的广播逻辑等）
+      existingCallback?.(info)
+    })
   }
 
   /**

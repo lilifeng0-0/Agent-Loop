@@ -4,4 +4,4 @@
  * @module evolution/version
  */
 
-export { VersionManager } from './manager'
+export { VersionManager } from './manager.js'

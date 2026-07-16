@@ -4,17 +4,18 @@
  * 提供指定 Skill 的可配置参数列表查询和更新端点。
  *
  * 端点：
- * - GET  /api/skills/:id/params — 返回指定 Skill 的可配置参数列表
- * - PUT  /api/skills/:id/params — 更新指定 Skill 的参数
+ * - GET  /api/skills/:id/params        — 返回指定 Skill 的可配置参数列表
+ * - GET  /api/skills/:id/params/schema — 返回指定 Skill 的参数 JSON Schema 定义
+ * - PUT  /api/skills/:id/params        — 更新指定 Skill 的参数
  *
  * @module server/routes/skill-params
  */
 
 import { Router } from 'express'
-import type { SkillRegistryImpl } from '../../skills/skill-registry'
-import type { SkillConfigField } from '../../skills/skill-manifest'
-import { ConfigMergerImpl, type SkillRegistryConfig } from '../../skills/config-merger'
-import { createLogger } from '../../utils/logger'
+import type { SkillRegistryImpl } from '../../skills/skill-registry.js'
+import type { SkillConfigField } from '../../skills/skill-manifest.js'
+import { ConfigMergerImpl, type SkillRegistryConfig } from '../../skills/config-merger.js'
+import { createLogger } from '../../utils/logger.js'
 
 const logger = createLogger('SkillParamsRoute')
 
@@ -177,7 +178,60 @@ export function createSkillParamsRouter(registry: SkillRegistryImpl): Router {
     })
 
     const response: SkillParamsResponse = { params }
-    res.json(response)
+      res.json(response)
+  })
+
+  /**
+   * GET /api/skills/:id/params/schema
+   * 返回指定 Skill 的参数 JSON Schema 定义
+   *
+   * D-005 修复：前端 SkillParamEditor 需要此端点获取参数的 JSON Schema，
+   * 用于动态渲染参数编辑表单。从 SkillManifest 的 fields 字段提取参数类型信息，
+   * 构建为 JSON Schema 格式返回。
+   *
+   * 如果 Skill 没有 fields 定义，返回空数组。
+   */
+  router.get('/:id/params/schema', (req, res) => {
+    const { id } = req.params
+
+    // 查找 Skill 条目
+    const entry = registry.listEntries().get(id)
+    if (!entry) {
+      res.status(404).json({ error: `Skill "${id}" 未找到` })
+      return
+    }
+
+    // 从 manifest.fields 获取参数定义
+    const fields = entry.manifest.fields ?? []
+
+    // 将 SkillParamDef 列表转换为前端期望的格式
+    // 前端 SkillParamDef 类型：{ key, label, type, defaultValue, description?, options?, min?, max?, step? }
+    const schema = fields.map(field => {
+      const currentOverrides = getRuntimeParams(id)
+      const currentValue = field.key in currentOverrides
+        ? currentOverrides[field.key]
+        : field.defaultValue
+
+      return {
+        key: field.key,
+        label: field.label,
+        type: mapFieldType(field.type),
+        defaultValue: field.defaultValue,
+        description: field.description ?? undefined,
+        options: field.options?.map(opt => ({
+          label: String(opt.label),
+          value: opt.value,
+        })),
+        // slider/number 类型的范围约束
+        ...(field.min !== undefined ? { min: field.min } : {}),
+        ...(field.max !== undefined ? { max: field.max } : {}),
+        ...(field.step !== undefined ? { step: field.step } : {}),
+        // 包含当前值，方便前端直接使用
+        currentValue,
+      }
+    })
+
+    res.json(schema)
   })
 
   /**
@@ -257,16 +311,38 @@ export function createSkillParamsRouter(registry: SkillRegistryImpl): Router {
 function applyParamsToRegistry(
   registry: SkillRegistryImpl,
   skillId: string,
-  _params: Record<string, unknown>,
+  params: Record<string, unknown>,
 ): void {
-  // 构建 ConfigMerger 格式的配置覆盖
+  // 获取当前 SkillEntry 的 fields 定义
+  const currentEntry = registry.listEntries().get(skillId)
+  if (!currentEntry) {
+    logger.warn(`applyParamsToRegistry: Skill "${skillId}" 不在 Registry 中，跳过`)
+    return
+  }
+
+  // 将参数值合并到现有 fields：更新匹配 key 的 defaultValue
+  const currentFields = currentEntry.manifest.fields ?? []
+  const updatedFields: SkillConfigField[] = currentFields.map(field => {
+    if (field.key in params) {
+      return { ...field, defaultValue: params[field.key] }
+    }
+    return field
+  })
+
+  // 如果参数中有不在 fields 定义中的 key，记录警告
+  const fieldKeys = new Set(currentFields.map(f => f.key))
+  for (const paramKey of Object.keys(params)) {
+    if (!fieldKeys.has(paramKey)) {
+      logger.warn(`applyParamsToRegistry: 参数 "${paramKey}" 不在 Skill "${skillId}" 的 fields 定义中，忽略`)
+    }
+  }
+
+  // 构建 ConfigMerger 格式的配置覆盖，将更新后的 fields 传入
   const configOverride: SkillRegistryConfig = {
     version: 1,
     skills: {
       [skillId]: {
-        // 将参数值作为 fields 覆盖写入
-        // 注意：fields 覆盖需要完整的 fields 数组，这里仅更新参数值
-        // 后续迭代可实现更精细的 fields 合并逻辑
+        fields: updatedFields,
       },
     },
   }

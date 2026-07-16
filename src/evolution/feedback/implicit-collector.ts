@@ -7,12 +7,27 @@
  * @module evolution/feedback/implicit-collector
  */
 
-import type { FeedbackSignal } from '../../types/feedback'
-import type { ExecutionEvent } from '../../types/context'
-import type { SkillId } from '../../types/skill'
-import type { Message } from '../../types/message'
-import { tokenizeToFreqMap } from '../utils/tokenizer'
-import { FEEDBACK_THRESHOLDS, QUALITY_THRESHOLDS } from '../../config'
+import type { FeedbackSignal } from '../../types/feedback.js'
+import type { ExecutionEvent } from '../../types/context.js'
+import type { SkillId } from '../../types/skill.js'
+import type { Message } from '../../types/message.js'
+import { tokenizeToFreqMap } from '../utils/tokenizer.js'
+import { FEEDBACK_THRESHOLDS, QUALITY_THRESHOLDS } from '../../config/index.js'
+
+/**
+ * P2-4 修复：可配置的隐式检测器阈值
+ *
+ * 原阈值硬编码在代码中，无法根据实际场景调整，导致误判。
+ * 修复：添加环境变量覆盖支持，并调整默认阈值使其更合理。
+ *
+ * 可通过以下环境变量覆盖：
+ * - IMPLICIT_TEXT_SIMILARITY_THRESHOLD：重复提问检测的文本相似度阈值（默认 0.8，原 0.7 偏低易误判）
+ * - IMPLICIT_EDIT_COUNT_THRESHOLD：反复编辑检测的编辑次数阈值（默认 4，原 3 偏低易误判）
+ * - IMPLICIT_DOOM_LOOP_COUNT_THRESHOLD：死循环检测的连续调用次数阈值（默认 4，原 3 偏低易误判）
+ */
+const CONFIGURABLE_TEXT_SIMILARITY = parseFloat(process.env.IMPLICIT_TEXT_SIMILARITY_THRESHOLD ?? '0.8')
+const CONFIGURABLE_EDIT_COUNT = parseInt(process.env.IMPLICIT_EDIT_COUNT_THRESHOLD ?? '4', 10)
+const CONFIGURABLE_DOOM_LOOP_COUNT = parseInt(process.env.IMPLICIT_DOOM_LOOP_COUNT_THRESHOLD ?? '4', 10)
 
 /**
  * 检测用户重复提问
@@ -38,7 +53,7 @@ export function detectRepeatQuestion(
   const lastTwo = userMessages.slice(-2)
   const similarity = computeTextSimilarity(lastTwo[0]!, lastTwo[1]!)
 
-  if (similarity > FEEDBACK_THRESHOLDS.TEXT_SIMILARITY) {
+  if (similarity > CONFIGURABLE_TEXT_SIMILARITY) {
     return {
       type: 'repeat-question',
       source: 'implicit',
@@ -48,7 +63,7 @@ export function detectRepeatQuestion(
       context: {
         sessionId,
         turnIndex,
-        evidence: `用户重复提问，相似度 ${similarity.toFixed(2)}："${lastTwo[1]!.slice(0, 50)}"`,
+        evidence: `用户重复提问，相似度 ${similarity.toFixed(2)}："${lastTwo[1]!.slice(0, 50)}"（阈值 ${CONFIGURABLE_TEXT_SIMILARITY}）`,
         nodeInput: lastTwo[0],
         nodeOutput: lastTwo[1],
       },
@@ -63,6 +78,10 @@ export function detectRepeatQuestion(
  *
  * 当用户在短时间内多次编辑同一文件时，
  * 说明工具的输出质量不够好，需要用户手动修正。
+ *
+ * P1 修复：添加编辑上下文感知，区分"迭代改进"和"工具质量问题"：
+ * - 编辑间隔 >30秒：视为正常迭代，降低置信度
+ * - 编辑间隔 <5秒且内容相似度>0.8：视为工具质量问题，提高置信度
  *
  * 判断逻辑：最近 3+ 次工具调用针对同一文件
  */
@@ -81,24 +100,52 @@ export function detectRepeatedEdit(
     ((e.input as Record<string, unknown>).name as string).toLowerCase().includes('edit')),
   )
 
-  if (writeEvents.length < FEEDBACK_THRESHOLDS.EDIT_COUNT) return null
+  if (writeEvents.length < CONFIGURABLE_EDIT_COUNT) return null
 
-  // 统计文件路径出现次数
+  // 统计文件路径出现次数，同时记录每个文件的时间戳
   const filePathCounts = new Map<string, number>()
+  const filePathTimestamps = new Map<string, number[]>()
   for (const event of writeEvents) {
     const input = event.input as Record<string, unknown> | undefined
     const filePath = (input?.file_path ?? input?.path ?? 'unknown') as string
     filePathCounts.set(filePath, (filePathCounts.get(filePath) ?? 0) + 1)
+
+    const timestamps = filePathTimestamps.get(filePath) ?? []
+    timestamps.push(event.timestamp)
+    filePathTimestamps.set(filePath, timestamps)
   }
 
   // 检查是否有文件被编辑 3 次以上
   for (const [filePath, count] of filePathCounts) {
-    if (count >= FEEDBACK_THRESHOLDS.EDIT_COUNT) {
+    if (count >= CONFIGURABLE_EDIT_COUNT) {
+      // ─── P1 修复：编辑上下文感知 ──────────────────────────
+      const timestamps = filePathTimestamps.get(filePath) ?? []
+      let confidence = Math.min(count / 5, 1)
+
+      if (timestamps.length >= 2) {
+        // 计算编辑间隔
+        const intervals: number[] = []
+        for (let i = 1; i < timestamps.length; i++) {
+          intervals.push(timestamps[i]! - timestamps[i - 1]!)
+        }
+
+        const avgInterval = intervals.reduce((sum, v) => sum + v, 0) / intervals.length
+
+        // 编辑间隔 >30秒：视为正常迭代，降低置信度
+        if (avgInterval > 30000) {
+          confidence = Math.min(confidence * 0.5, 0.4)
+        }
+        // 编辑间隔 <5秒：可能是工具质量问题，提高置信度
+        else if (avgInterval < 5000) {
+          confidence = Math.min(confidence * 1.3, 1.0)
+        }
+      }
+
       return {
         type: 'repeated-edit',
         source: 'implicit',
         signal: 'repeated-edit',
-        confidence: Math.min(count / 5, 1),
+        confidence,
         relatedSkillIds: ['tool-execution'] as SkillId[],
         context: {
           sessionId,
@@ -308,7 +355,7 @@ export function detectDoomLoop(
     }
   }
 
-  if (maxConsecutive >= FEEDBACK_THRESHOLDS.DOOM_LOOP_COUNT) {
+  if (maxConsecutive >= CONFIGURABLE_DOOM_LOOP_COUNT) {
     return {
       type: 'doom-loop',
       source: 'implicit',

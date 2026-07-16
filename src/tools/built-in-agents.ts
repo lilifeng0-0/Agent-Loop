@@ -13,7 +13,7 @@
  * @module tools/built-in-agents
  */
 
-import type { AgentDefinition, AgentPermissionMode, AgentEffort, AgentIsolation } from './agent-definition'
+import type { AgentDefinition, AgentPermissionMode, AgentEffort, AgentIsolation } from './agent-definition.js'
 
 /** 内置 Agent 的详细配置（扩展 AgentDefinition） */
 export interface BuiltInAgentConfig extends AgentDefinition {

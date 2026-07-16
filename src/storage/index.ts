@@ -7,18 +7,18 @@
 import * as path from 'node:path'
 import * as fs from 'node:fs'
 import Database from 'better-sqlite3'
-import { runMigrations } from './migrations'
-import { SqliteStore } from './sqlite-store'
-import { STORAGE_THRESHOLDS } from '../config/thresholds'
+import { runMigrations } from './migrations.js'
+import { SqliteStore } from './sqlite-store.js'
+import { STORAGE_THRESHOLDS } from '../config/thresholds.js'
 
-export { SkillReader } from './skill-reader'
-export type { ParsedSkill, ParsedSubResource } from './skill-reader'
-export { SkillWriter } from './skill-writer'
-export { VersionStore } from './version-store'
-export { SqliteStore } from './sqlite-store'
-export { runMigrations, MIGRATIONS } from './migrations'
-export type { Migration } from './migrations'
-export type { SessionRow, MessageRow, PartRow, SessionStats, SearchResultRow, MessageRole, PartType, FinishReason } from './schema'
+export { SkillReader } from './skill-reader.js'
+export type { ParsedSkill, ParsedSubResource } from './skill-reader.js'
+export { SkillWriter } from './skill-writer.js'
+export { VersionStore } from './version-store.js'
+export { SqliteStore } from './sqlite-store.js'
+export { runMigrations, MIGRATIONS } from './migrations.js'
+export type { Migration } from './migrations.js'
+export type { SessionRow, MessageRow, PartRow, SessionStats, SearchResultRow, MessageRole, PartType, FinishReason } from './schema.js'
 
 /**
  * 创建 SQLite 存储实例
@@ -26,7 +26,7 @@ export type { SessionRow, MessageRow, PartRow, SessionStats, SearchResultRow, Me
  * 工厂函数：初始化数据库连接、配置 WAL 模式和外键约束、
  * 执行迁移，返回 SqliteStore 实例。
  *
- * @param dataDir - 数据目录路径，数据库文件将创建在 dataDir/skill-canvas.db
+ * @param dataDir - 数据目录路径，数据库文件将创建在 dataDir/evo-forge.db
  * @returns 初始化完成的 SqliteStore 实例
  * @throws 如果数据库初始化或迁移失败
  */

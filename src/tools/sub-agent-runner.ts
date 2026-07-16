@@ -16,16 +16,16 @@
  * @module tools/sub-agent-runner
  */
 
-import type { Message, ToolDefinition, ToolUseContent } from '../types/message'
-import type { TokenUsage, ModelConfig } from '../types/context'
-import type { LLMClient, LLMCallConfig } from '../engine/llm/types'
-import type { ToolRegistry } from './registry'
-import type { ToolExecutionContext } from './types'
-import type { MessageBus } from '../engine/message-bus'
-import type { HookExecutor } from '../hooks/executor'
-import type { HookDecision } from '../hooks/types'
-import { createLogger } from '../utils/logger'
-import { getConfig } from '../config/loader'
+import type { Message, ToolDefinition, ToolUseContent } from '../types/message.js'
+import type { TokenUsage, ModelConfig } from '../types/context.js'
+import type { LLMClient, LLMCallConfig } from '../engine/llm/types.js'
+import type { ToolRegistry } from './registry.js'
+import type { ToolExecutionContext } from './types.js'
+import type { MessageBus } from '../engine/message-bus.js'
+import type { HookExecutor } from '../hooks/executor.js'
+import type { HookDecision } from '../hooks/types.js'
+import { createLogger } from '../utils/logger.js'
+import { getConfig } from '../config/loader.js'
 
 const logger = createLogger('SubAgentRunner')
 
@@ -364,6 +364,7 @@ export class SubAgentRunner {
       }
     } catch (error) {
       // 清理超时计时器
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       timeoutCtrl.cleanup()
 
       // 处理取消
@@ -525,9 +526,10 @@ export class SubAgentRunner {
       // allow 或其他决策：正常退出
       return false
     } catch (error) {
-      // hook 执行失败时默认 allow，不阻塞
+      // P0-6 修复：executeActorLifecycleHook 本身异常时，安全策略为让 Agent 停止
+      // （executeActorLifecycleHook 内部已对单个 hook 执行失败做 fail-closed 处理）
       logger.warn(
-        `ActorPreStop hook 执行失败，默认 allow:`,
+        `ActorPreStop hook 执行器异常，安全策略：让 Agent 停止:`,
         error instanceof Error ? error.message : String(error),
       )
       return false

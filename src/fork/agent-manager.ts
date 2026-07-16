@@ -14,7 +14,7 @@
  * @module fork/agent-manager
  */
 
-import type { LLMClient } from '../engine/llm/types'
+import type { LLMClient } from '../engine/llm/types.js'
 import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
@@ -31,13 +31,14 @@ import type {
   ForkIsolationMode,
   ForkStatusEvent,
   SubSessionInfo,
-} from './types'
-import { ForkContextBuilder } from './context-builder'
-import { SubSessionIsolator } from './sub-session-isolator'
-import { CheckpointWriterAgent } from './checkpoint-writer'
-import { createLogger } from '../utils/logger'
-import { AGENT_LOOP_THRESHOLDS } from '../config'
-import { getConfig } from '../config/loader'
+} from './types.js'
+import { ForkContextBuilder } from './context-builder.js'
+import { SubSessionIsolator } from './sub-session-isolator.js'
+import { CheckpointWriterAgent } from './checkpoint-writer.js'
+import { createLogger } from '../utils/logger.js'
+import { AGENT_LOOP_THRESHOLDS } from '../config/index.js'
+import { PATHS } from '../config/index.js'
+import { getConfig } from '../config/loader.js'
 
 const logger = createLogger('ForkAgentManager')
 
@@ -129,6 +130,9 @@ export class ForkAgentManager {
   /** 当前派生深度 */
   private currentDepth: number
 
+  /** D-006 修复：待处理的手动触发 Checkpoint 请求（sessionId 集合） */
+  private pendingManualTriggers: Set<string> = new Set()
+
   /** P1-10 修复：共享深度状态文件路径 */
   private readonly depthStatePath: string
 
@@ -137,6 +141,16 @@ export class ForkAgentManager {
 
   /** P1-3 修复：孤儿 Session 清理间隔（毫秒，默认 60 秒） */
   private static readonly ORPHAN_CLEANUP_INTERVAL_MS = 60_000
+
+  /** P2-22 修复：并发限制排队等待队列 */
+  private readonly forkQueue: Array<{
+    execute: () => Promise<void>
+    resolve: () => void
+    reject: (error: Error) => void
+  }> = []
+
+  /** P2-22 修复：队列处理中标志 */
+  private queueProcessing = false
 
   constructor(config?: Partial<ForkAgentManagerConfig>) {
     this.contextBuilder = new ForkContextBuilder()
@@ -153,12 +167,22 @@ export class ForkAgentManager {
     this.contextBuilder.setDefaultIsolation(this.defaultIsolation)
 
     // P1-10 修复：初始化共享深度状态文件并从文件恢复
-    const { PATHS } = require('../config')
-    this.depthStatePath = path.join(PATHS.DATA_DIR, 'fork-depth-state.json')
-    this.loadSharedDepth()
+    try {
+      this.depthStatePath = path.join(PATHS.DATA_DIR, 'fork-depth-state.json')
+      this.loadSharedDepth()
+    } catch (error) {
+      // 深度状态文件初始化失败，使用默认路径和深度 0
+      logger.warn('共享深度状态初始化失败，使用默认值:', error instanceof Error ? error.message : String(error))
+      this.depthStatePath = path.join(PATHS.DATA_DIR, 'fork-depth-state.json')
+    }
 
     // P1-3 修复：启动孤儿 Session 定时清理（每 60 秒）
-    this.startOrphanCleanup()
+    try {
+      this.startOrphanCleanup()
+    } catch (error) {
+      // 孤儿清理启动失败不影响主功能
+      logger.warn('孤儿 Session 定时清理启动失败:', error instanceof Error ? error.message : String(error))
+    }
   }
 
   /**
@@ -198,6 +222,16 @@ export class ForkAgentManager {
    */
   destroy(): void {
     this.stopOrphanCleanup()
+    // P2-22 修复：清空排队队列
+    for (const item of this.forkQueue) {
+      item.reject(new Error('ForkAgentManager 已销毁，排队请求已取消'))
+    }
+    this.forkQueue.length = 0
+    // P2-27 修复：清理所有子 Session，防止泄漏
+    const cleanedCount = this.isolator.cleanupAllSessions()
+    if (cleanedCount > 0) {
+      logger.info(`P2-27: 销毁时清理了 ${cleanedCount} 个子 Session`)
+    }
   }
 
   /**
@@ -243,13 +277,16 @@ export class ForkAgentManager {
 
     // 3. 检查并发 fork 限制
     if (this.activeForkCount >= this.maxConcurrentForks) {
+      // P2-22 修复：并发限制耗尽时排队等待，而非直接拒绝
       this.emitStatus({
         type: 'checkpoint:error',
         sessionId: parentState.sessionId,
         data: {
-          error: `并发限制：当前已有 ${this.activeForkCount} 个活跃 fork，最大允许 ${this.maxConcurrentForks} 个`,
+          error: `并发限制：当前已有 ${this.activeForkCount} 个活跃 fork，最大允许 ${this.maxConcurrentForks} 个，已加入排队`,
         },
       })
+      // 加入排队等待
+      await this.enqueueFork(parentState, llmClient, isolation ?? this.defaultIsolation)
       return
     }
 
@@ -269,6 +306,7 @@ export class ForkAgentManager {
       )
     } catch (error) {
       // ForkContext 构建失败（如工具不变量验证失败），记录错误，不阻塞
+      logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
       this.emitStatus({
         type: 'checkpoint:error',
         sessionId: parentState.sessionId,
@@ -329,7 +367,19 @@ export class ForkAgentManager {
 
     // 不 await，后台执行
     writer.execute()
-      .then((artifacts) => {
+      .then(async (artifacts) => {
+        // P2-26 修复：写后校验 — 检查 checkpoint 文件是否存在
+        const effectiveWorkDir = forkContext.worktreePath ?? parentState.workingDirectory
+        try {
+          const fs = await import('node:fs/promises')
+          const checkpointPath = path.join(effectiveWorkDir, 'checkpoint.md')
+          await fs.access(checkpointPath)
+        } catch {
+          logger.warn(
+            `P2-26: Checkpoint 写入后校验失败，checkpoint.md 不存在: sessionId=${subSession.sessionId}`
+          )
+        }
+
         subSession.status = 'completed'
         subSession.completedAt = Date.now()
 
@@ -382,6 +432,8 @@ export class ForkAgentManager {
         this.isolator.cleanupSubSession(subSession.sessionId)
         this.activeWriters.delete(subSession.sessionId)
         this.activeForkCount--
+        // P2-22 修复：释放名额后处理排队队列
+        this.processForkQueue()
       })
   }
 
@@ -449,6 +501,55 @@ export class ForkAgentManager {
   }
 
   /**
+   * D-006 修复：提交手动触发 Checkpoint 请求
+   *
+   * REST API 无法直接提供 AgentLoopState 和 LLMClient，
+   * 因此通过信号机制将触发请求传递给 Agent Loop。
+   * Agent Loop 在每轮迭代顶部检查 consumeManualTrigger()，
+   * 如果有待处理的触发请求，则调用 forceCheckpoint。
+   *
+   * @param sessionId - 会话 ID
+   */
+  triggerManualCheckpoint(sessionId: string): void {
+    if (!sessionId || typeof sessionId !== 'string') {
+      logger.warn('triggerManualCheckpoint: sessionId 无效，忽略')
+      return
+    }
+    this.pendingManualTriggers.add(sessionId)
+    logger.info(`手动触发 Checkpoint 请求已排队: sessionId=${sessionId}`)
+
+    // 同时提交一个高权重早期触发信号，增加下次评估时触发的概率
+    this.submitEarlySignal('user-interrupt')
+  }
+
+  /**
+   * D-006 修复：消费手动触发 Checkpoint 请求
+   *
+   * Agent Loop 在每轮迭代顶部调用此方法，
+   * 检查是否有待处理的手动触发请求。
+   * 如果有，消费该请求并返回 true。
+   *
+   * @param sessionId - 会话 ID
+   * @returns 是否有待处理的手动触发请求
+   */
+  consumeManualTrigger(sessionId: string): boolean {
+    if (this.pendingManualTriggers.has(sessionId)) {
+      this.pendingManualTriggers.delete(sessionId)
+      return true
+    }
+    return false
+  }
+
+  /**
+   * D-006 修复：获取待处理的手动触发请求列表
+   *
+   * @returns 待处理的 sessionId 列表
+   */
+  getPendingManualTriggers(): string[] {
+    return [...this.pendingManualTriggers]
+  }
+
+  /**
    * 手动触发 Checkpoint
    *
    * 跳过 token 阈值和最小间隔检查，立即触发 Checkpoint。
@@ -492,6 +593,7 @@ export class ForkAgentManager {
         { currentDepth: childDepth, agentRole: this.agentRole },
       )
     } catch (error) {
+      logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
       this.emitStatus({
         type: 'checkpoint:error',
         sessionId: parentState.sessionId,
@@ -1135,7 +1237,7 @@ export class ForkAgentManager {
    * @param watermarkId - 水印 ID（ForkContext 中的标识）
    * @returns 合并结果
    */
-  async mergeWorktree(watermarkId: string): Promise<import('./types').WorktreeMergeResult> {
+  async mergeWorktree(watermarkId: string): Promise<import('./types.js').WorktreeMergeResult> {
     return this.contextBuilder.mergeWorktree(watermarkId)
   }
 
@@ -1153,7 +1255,7 @@ export class ForkAgentManager {
   /**
    * A8: 获取活跃的 worktree 列表
    */
-  getActiveWorktrees(): import('./types').WorktreeInfo[] {
+  getActiveWorktrees(): import('./types.js').WorktreeInfo[] {
     return this.contextBuilder.getActiveWorktrees()
   }
 
@@ -1180,6 +1282,57 @@ export class ForkAgentManager {
   }
 
   // ─── P1-10 修复：共享深度状态方法 ──────────────────────────
+
+  /**
+   * P2-22 修复：将 fork 请求加入排队等待
+   *
+   * 当并发 fork 数量达到上限时，新的请求加入排队队列。
+   * 当有 fork 完成释放名额时，自动处理队列中的下一个请求。
+   */
+  private async enqueueFork(
+    parentState: AgentLoopState,
+    llmClient: LLMClient,
+    isolation: ForkIsolationMode,
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.forkQueue.push({
+        execute: async () => {
+          await this.triggerCheckpoint(parentState, llmClient, isolation)
+        },
+        resolve,
+        reject,
+      })
+      logger.info(
+        `P2-22: Fork 请求已排队（队列长度: ${this.forkQueue.length}），sessionId=${parentState.sessionId}`
+      )
+    })
+  }
+
+  /**
+   * P2-22 修复：处理排队队列
+   *
+   * 当有 fork 完成释放名额时调用，处理队列中的下一个请求。
+   */
+  private processForkQueue(): void {
+    if (this.queueProcessing || this.forkQueue.length === 0) return
+    if (this.activeForkCount >= this.maxConcurrentForks) return
+
+    this.queueProcessing = true
+    const item = this.forkQueue.shift()
+    if (!item) {
+      this.queueProcessing = false
+      return
+    }
+
+    item.execute()
+      .then(() => item.resolve())
+      .catch((error) => item.reject(error instanceof Error ? error : new Error(String(error))))
+      .finally(() => {
+        this.queueProcessing = false
+        // 继续处理队列中的下一个
+        this.processForkQueue()
+      })
+  }
 
   /**
    * 从共享文件加载深度状态

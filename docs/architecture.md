@@ -1,10 +1,10 @@
 # 架构文档
 
-> skill-canvas — 画布工作流 + Skill 离线进化系统
+> EvoForge — 画布工作流 + Skill 离线进化系统
 
 ## 系统总览
 
-skill-canvas 采用**三层架构**设计，将执行、进化和存储解耦：
+EvoForge 采用**三层架构**设计，将执行、进化和存储解耦：
 
 ```mermaid
 graph TB
@@ -185,7 +185,7 @@ interface LLMClient {
 通过 `createLLMClient` 工厂函数创建：
 
 ```typescript
-import { createLLMClient } from 'skill-canvas'
+import { createLLMClient } from 'evo-forge'
 
 const client = createLLMClient({
   provider: 'anthropic',
@@ -200,7 +200,7 @@ const client = createLLMClient({
 
 ### 进化管线总览
 
-进化管线是 skill-canvas 的核心创新，实现了 Skill 的自动改进：
+进化管线是 EvoForge 的核心创新，实现了 Skill 的自动改进：
 
 ```mermaid
 flowchart TD

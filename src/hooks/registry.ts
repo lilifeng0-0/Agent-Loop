@@ -4,20 +4,24 @@
  * 从 hooks.json 文件加载 Hook 配置，管理 Hook 的注册和查询。
  * 支持按事件类型和工具名称匹配查询。
  *
- * 当 hooks.json 不存在或格式错误时，系统正常运行（功能降级）。
+ * P0-7 修复：当 hooks.json 格式错误时，保留旧配置不替换为空，
+ * 避免配合 P0-6 的 fail-open 导致安全系统完全关闭。
  *
  * @module hooks/registry
  */
 
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile, copyFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { join, dirname } from 'node:path'
 
 import type {
   HookConfig,
   HookEvent,
   HooksConfigFile,
-} from './types'
-import { createLogger } from '../utils/logger'
-import { PATHS } from '../config'
+} from './types.js'
+import { createLogger } from '../utils/logger.js'
+import { PATHS } from '../config/index.js'
+import type { UserSettingsService } from '../server/services/user-settings.js'
 
 const logger = createLogger('HookRegistry')
 
@@ -58,45 +62,107 @@ export class HookRegistry {
   /** 加载过程中的错误信息 */
   private loadError: string | null = null
 
+  /** 用户设置服务（可选，用于检查 importClaude 开关） */
+  private userSettingsService?: UserSettingsService
+
+  /**
+   * 设置 UserSettingsService
+   *
+   * 必须在 loadFromClaudeSettings() 之前调用，以便检查 importClaude 开关。
+   *
+   * @param service - 用户设置服务实例
+   */
+  setUserSettingsService(service: UserSettingsService): void {
+    this.userSettingsService = service
+  }
+
   /**
    * 从 hooks.json 文件加载配置
    *
-   * 如果文件不存在或格式错误，跳过所有 hook 并记录错误。
-   * 不阻塞调用方，系统正常运行。
+   * P0-7 修复：解析失败时保留旧配置，不替换为空。
+   * 添加 JSON 格式校验，解析失败时记录错误日志并跳过更新。
+   * 添加配置文件备份机制：更新前备份，失败时可回滚。
    *
    * @param filePath - hooks.json 文件路径
    */
   async loadFromFile(filePath: string): Promise<void> {
     try {
       const content = await readFile(filePath, 'utf-8')
-      const config: HooksConfigFile = JSON.parse(content)
 
-      if (!Array.isArray(config.hooks)) {
-        this.loadError = `hooks.json 格式错误：hooks 字段不是数组`
-        this.hooks.clear()
+      // P0-7 修复：先解析和校验，再决定是否替换旧配置
+      let config: HooksConfigFile
+      try {
+        config = JSON.parse(content) as HooksConfigFile
+      } catch (parseError) {
+        // JSON 解析失败（如尾逗号、注释等），保留旧配置
+        this.loadError = `hooks.json JSON 解析失败：${parseError instanceof Error ? parseError.message : String(parseError)}`
+        logger.error(this.loadError)
+        // 不清空旧配置，保留现有 Hook
         return
       }
 
-      // 清空现有配置
-      this.hooks.clear()
-
-      // 逐个注册
-      for (const hook of config.hooks) {
-        this.register(hook)
+      if (!Array.isArray(config.hooks)) {
+        // 格式校验失败，保留旧配置
+        this.loadError = `hooks.json 格式错误：hooks 字段不是数组`
+        logger.error(this.loadError)
+        // 不清空旧配置，保留现有 Hook
+        return
       }
 
-      this.loaded = true
-      this.loadError = null
+      // P0-7 修复：备份旧配置，在新配置注册失败时可回滚
+      const backupHooks = new Map(this.hooks)
+
+      // 清空现有配置，注册新配置
+      this.hooks.clear()
+
+      try {
+        // 逐个注册
+        for (const hook of config.hooks) {
+          this.register(hook)
+        }
+
+        this.loaded = true
+        this.loadError = null
+
+        // P0-7 修复：成功加载后创建备份文件
+        await this.createBackup(filePath)
+      } catch (registerError) {
+        // 注册过程中出错，回滚到旧配置
+        logger.error('hooks.json 注册失败，回滚到旧配置:', registerError)
+        this.hooks = backupHooks
+        this.loadError = `hooks.json 注册失败：${registerError instanceof Error ? registerError.message : String(registerError)}`
+      }
     } catch (error) {
-      // 文件不存在或解析失败，不阻塞
+      // 文件不存在或读取失败
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         // hooks.json 不存在，正常运行
         this.loaded = true
         this.loadError = null
       } else {
-        this.loadError = `hooks.json 加载失败：${error instanceof Error ? error.message : String(error)}`
-        this.hooks.clear()
+        // 读取失败，保留旧配置
+        this.loadError = `hooks.json 读取失败：${error instanceof Error ? error.message : String(error)}`
+        logger.error(this.loadError)
+        // 不清空旧配置
       }
+    }
+  }
+
+  /**
+   * P0-7 修复：创建配置文件备份
+   *
+   * 在成功加载新配置后，将当前配置文件备份为 .bak 文件。
+   * 备份失败不影响主流程，仅记录警告。
+   *
+   * @param filePath - 原始配置文件路径
+   */
+  private async createBackup(filePath: string): Promise<void> {
+    try {
+      if (!existsSync(filePath)) return
+      const backupPath = filePath + '.bak'
+      await copyFile(filePath, backupPath)
+    } catch (error) {
+      // 备份失败不影响主流程
+      logger.warn('hooks.json 备份失败:', error instanceof Error ? error.message : String(error))
     }
   }
 
@@ -108,19 +174,26 @@ export class HookRegistry {
    * @param filePath - settings.json 文件路径（默认 ~/.claude/settings.json）
    */
   async loadFromClaudeSettings(filePath?: string): Promise<void> {
+    // 检查 importClaude 开关：如果两个 scope 的 importClaude 都为 false，跳过加载
+    const userSettings = this.userSettingsService?.getSettings()
+    if (userSettings?.hooks.global.importClaude === false && userSettings?.hooks.project.importClaude === false) {
+      logger.info('Claude Hooks 导入已关闭（全局和项目 scope 均关闭），跳过加载')
+      return
+    }
+
     const settingsPath = filePath ?? PATHS.CLAUDE_SETTINGS
     try {
       const content = await readFile(settingsPath, 'utf-8')
-      const settings = JSON.parse(content) as { hooks?: HookConfig[] | Record<string, HookConfig[]> }
+      const claudeSettings = JSON.parse(content) as { hooks?: HookConfig[] | Record<string, HookConfig[]> }
 
-      if (!settings.hooks) return
+      if (!claudeSettings.hooks) return
 
-      if (Array.isArray(settings.hooks)) {
-        for (const hook of settings.hooks) {
+      if (Array.isArray(claudeSettings.hooks)) {
+        for (const hook of claudeSettings.hooks) {
           this.register(hook)
         }
-      } else if (typeof settings.hooks === 'object') {
-        for (const hooks of Object.values(settings.hooks)) {
+      } else if (typeof claudeSettings.hooks === 'object') {
+        for (const hooks of Object.values(claudeSettings.hooks)) {
           if (Array.isArray(hooks)) {
             for (const hook of hooks) {
               this.register(hook)

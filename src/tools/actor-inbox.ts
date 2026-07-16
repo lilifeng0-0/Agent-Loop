@@ -28,7 +28,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { getConfig } from '../config/loader'
+import { getConfig } from '../config/loader.js'
 
 const DEFAULT_WAIT_TIMEOUT_MS = getConfig().tools.actorInboxWaitTimeout
 
@@ -214,12 +214,12 @@ export function parseTaskNotificationXml(xml: string): TaskNotificationPayload |
     }
 
     return {
-      taskId: unescapeXmlAttr(taskIdMatch[1]!),
-      status: unescapeXmlAttr(statusMatch[1]!) as TaskNotificationPayload['status'],
-      summary: unescapeXmlAttr(summaryMatch[1]!),
-      outputFile: outputFileMatch ? unescapeXmlAttr(outputFileMatch[1]!) : undefined,
-      progress: progressMatch ? Number(progressMatch[1]) : undefined,
-      error: errorMatch ? unescapeXmlAttr(errorMatch[1]!) : undefined,
+      taskId: unescapeXmlAttr(taskIdMatch[1] ?? ''),
+      status: unescapeXmlAttr(statusMatch[1] ?? '') as TaskNotificationPayload['status'],
+      summary: unescapeXmlAttr(summaryMatch[1] ?? ''),
+      outputFile: outputFileMatch ? unescapeXmlAttr(outputFileMatch[1] ?? '') : undefined,
+      progress: progressMatch ? Number(progressMatch[1] ?? '0') : undefined,
+      error: errorMatch ? unescapeXmlAttr(errorMatch[1] ?? '') : undefined,
     }
   } catch {
     return null
@@ -378,8 +378,11 @@ export class ActorInbox {
         // 标记为广播消息
         const idx = this.boxes.get(toActorId)?.length
         if (idx !== undefined && idx > 0) {
-          const msg = this.boxes.get(toActorId)![idx - 1]!
-          msg.isBroadcast = true
+          const box = this.boxes.get(toActorId)
+          const msg = box?.[idx - 1]
+          if (msg) {
+            msg.isBroadcast = true
+          }
         }
         count++
       }
@@ -609,7 +612,7 @@ export class ActorInbox {
     // 如果已有消息，直接返回第一条
     const box = this.boxes.get(actorId)
     if (box && box.length > 0) {
-      return box[0]
+      return box[0] ?? null
     }
 
     // 注册等待者

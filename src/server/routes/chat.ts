@@ -8,9 +8,11 @@
 
 import { Router } from 'express'
 import { randomUUID } from 'node:crypto'
-import type { AgentLoopService } from '../services/agent-loop-service'
-import type { WsServer } from '../websocket'
-import { createLogger } from '../../utils/logger'
+import type { AgentLoopService } from '../services/agent-loop-service.js'
+import type { WsServer } from '../websocket.js'
+import { TopicSplitService } from '../services/topic-split-service.js'
+import { createLogger } from '../../utils/logger.js'
+import { inferModelInfo } from '../../config/llm.js'
 
 const logger = createLogger('ChatRoute')
 
@@ -108,6 +110,71 @@ export function createChatRouter(deps?: ChatRouterDeps): Router {
         error: `Chat 执行失败: ${error instanceof Error ? error.message : String(error)}`,
         sessionId: sessionId ?? randomUUID(),
       })
+    }
+  })
+
+  /**
+   * POST /api/chat/topic-split
+   * 话题分离 — 调用 LLM 分析消息列表，返回话题分类结果
+   *
+   * 请求体：
+   * {
+   *   sessionId: string,
+   *   messages: Array<{ id: string; role: string; content: string }>
+   * }
+   *
+   * 响应体：
+   * {
+   *   needsSplit: boolean,
+   *   topics: Array<{ topicName: string; messageIds: string[]; summary: string }>,
+   *   reason?: string
+   * }
+   */
+  router.post('/topic-split', async (req, res) => {
+    const { sessionId, messages } = req.body as {
+      sessionId?: string
+      messages?: Array<{ id: string; role: string; content: string }>
+    }
+
+    // 校验消息列表
+    if (!messages || !Array.isArray(messages) || messages.length === 0) {
+      res.status(400).json({ error: '消息列表为空', code: 'EMPTY_MESSAGES', statusCode: 400 })
+      return
+    }
+
+    // 校验消息格式
+    for (const msg of messages) {
+      if (!msg.id || !msg.role || !msg.content) {
+        res.status(400).json({ error: '消息格式不正确（缺少 id/role/content）', code: 'INVALID_MESSAGE_FORMAT', statusCode: 400 })
+        return
+      }
+    }
+
+    // 获取 LLM 客户端
+    if (!agentLoopService) {
+      res.status(503).json({ error: '服务不可用', code: 'LLM_NOT_CONFIGURED', statusCode: 503 })
+      return
+    }
+
+    const llmClient = agentLoopService.getLLMClient()
+    if (!llmClient) {
+      res.status(503).json({ error: 'LLM 未配置，无法执行话题识别', code: 'LLM_NOT_CONFIGURED', statusCode: 503 })
+      return
+    }
+
+    // 调用话题分离服务
+    try {
+      const llmStatus = agentLoopService.getLLMStatus()
+      const topicSplitService = new TopicSplitService(llmClient, llmStatus.model, llmStatus.provider as import('../../engine/llm/types.js').LLMProvider)
+      const result = await topicSplitService.split({
+        sessionId: sessionId ?? `session-${Date.now()}`,
+        messages,
+      })
+      res.json(result)
+    } catch (error) {
+      logger.error('话题分离失败:', error)
+      const message = error instanceof Error ? error.message : String(error)
+      res.status(500).json({ error: message, code: 'LLM_CALL_FAILED', statusCode: 500 })
     }
   })
 

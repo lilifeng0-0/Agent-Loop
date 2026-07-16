@@ -1,9 +1,0 @@
-{
-  "label": "a-skills",
-  "input": "你帮我查看一下当前安装了哪些技能？请分类列出内置技能和用户技能。",
-  "session_id": null,
-  "before_count": 0,
-  "after_count": 0,
-  "new_messages": [],
-  "new_messages_count": 0
-}

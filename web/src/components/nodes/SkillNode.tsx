@@ -8,43 +8,13 @@
 
 import { memo, type ReactNode } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import {
-  ArrowsIn, ArrowClockwise, Wrench, Scroll, LockSimple, Sparkle,
-  Brain, Hammer, Dna, ArrowDown, ArrowUp,
-  FileText, FloppyDisk, Broom, Package, ShieldChevron, ShieldCheck,
-  Plugs, FlowArrow, Users, ArrowsClockwise, Plug, CheckCircle,
-} from '@phosphor-icons/react'
+import { ArrowsIn } from '@phosphor-icons/react'
 import { getSkillDefaults } from '../../config/skill-configs'
 import { colorToRgb } from '../../utils/colorUtils'
+import { createIconMap } from './shared-icon-map'
 
-/** 图标映射表 */
-const iconMap: Record<string, ReactNode> = {
-  // 旧技能
-  compress: <ArrowsIn size={18} />,
-  errorRecovery: <ArrowClockwise size={18} />,
-  toolExecution: <Wrench size={18} />,
-  systemPrompt: <Scroll size={18} />,
-  permission: <LockSimple size={18} />,
-  postProcess: <Sparkle size={18} />,
-  llm: <Brain size={18} />,
-  toolSet: <Hammer size={18} />,
-  evolution: <Dna size={18} />,
-  entry: <ArrowDown size={18} />,
-  exit: <ArrowUp size={18} />,
-  // 新技能
-  promptAssembly: <FileText size={18} />,
-  promptCache: <FloppyDisk size={18} />,
-  contextHygiene: <Broom size={18} />,
-  skillWorkflow: <Package size={18} />,
-  behaviorInstitution: <ShieldChevron size={18} />,
-  blastRadiusPermission: <ShieldCheck size={18} />,
-  hookGovernance: <Plugs size={18} />,
-  toolRuntimePipeline: <FlowArrow size={18} />,
-  multiAgentOrchestration: <Users size={18} />,
-  agentLifecycle: <ArrowsClockwise size={18} />,
-  mcpIntegration: <Plug size={18} />,
-  verificationAgent: <CheckCircle size={18} />,
-}
+/** 图标映射表（SkillNode 使用 18px 图标） */
+const iconMap = createIconMap(18)
 
 /** 节点状态 → 颜色映射 */
 const statusColors: Record<string, string> = {
@@ -65,7 +35,7 @@ function SkillNodeComponent({ data, selected }: NodeProps) {
     config?: Record<string, unknown>
     enabled?: boolean
     skillType?: string
-    inactive?: boolean
+
     modelName?: string | null
     isPlaceholder?: boolean
     phase?: string
@@ -83,7 +53,7 @@ function SkillNodeComponent({ data, selected }: NodeProps) {
     if (!d.config || !d.skillType) return false
     const defaults = getSkillDefaults(d.skillType)
     return Object.keys(defaults).some((key) => {
-      return key in d.config! && d.config![key] !== defaults[key]
+      return key in d.config! && JSON.stringify(d.config![key]) !== JSON.stringify(defaults[key])
     })
   })()
 
@@ -104,7 +74,7 @@ function SkillNodeComponent({ data, selected }: NodeProps) {
         borderLeftWidth: selected ? 4 : 1,
         opacity: isPlaceholder ? 0.5 : (isEnabled ? 1 : 0.5),
         position: 'relative',
-        transition: 'opacity 300ms ease, border-color var(--transition-base), border-left-width var(--transition-base)',
+        transition: 'opacity var(--transition-slow), border-color var(--transition-base), border-left-width var(--transition-spring), box-shadow var(--transition-slow)',
         ['--node-accent-rgb' as string]: colorToRgb(accentColor),
       }}
     >
@@ -144,6 +114,8 @@ function SkillNodeComponent({ data, selected }: NodeProps) {
           borderRadius: '50%',
           backgroundColor: statusColors[d.status] ?? 'var(--color-text-tertiary)',
           border: '1px solid var(--color-canvas)',
+          transition: 'background-color var(--transition-base)',
+          ...(d.status === 'running' ? { animation: 'statusPulse calc(var(--transition-status-pulse) * var(--animation-enabled)) cubic-bezier(0.4, 0, 0.6, 1) infinite' } : {}),
         }}
       />
 

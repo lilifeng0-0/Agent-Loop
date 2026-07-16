@@ -18,8 +18,8 @@
 
 import { Router } from 'express'
 import type { Request, Response } from 'express'
-import type { WsServer } from '../websocket'
-import type { LLMProvider } from '../../engine/llm/types'
+import type { WsServer } from '../websocket.js'
+import type { LLMProvider } from '../../engine/llm/types.js'
 import {
   loadCredentials,
   getAllCredentials,
@@ -28,9 +28,9 @@ import {
   deleteCredential,
   getActiveCredentialId,
   setActiveCredentialId,
-} from '../utils/credential-store'
-import { createLogger } from '../../utils/logger'
-import { LLM_DEFAULTS, inferModelInfo } from '../../config/llm'
+} from '../utils/credential-store.js'
+import { createLogger } from '../../utils/logger.js'
+import { LLM_DEFAULTS, inferModelInfo } from '../../config/llm.js'
 
 const logger = createLogger('LLMRoute')
 
@@ -109,8 +109,9 @@ export interface CredentialItem {
 
 // ===== 凭据存储（加密持久化，委托给 credential-store） =====
 
-// 启动时加载凭证（自动解密）
-loadCredentials()
+// 启动时异步加载凭证（自动解密）
+// loadCredentials 现在是异步函数，需要等待 machineId 就绪后再派生加密密钥
+const credentialsLoadPromise = loadCredentials()
 
 // ===== API Key 脱敏工具 =====
 
@@ -132,7 +133,10 @@ function maskApiKeyForDisplay(key: string | undefined): string {
 // ===== 路由工厂 =====
 
 /** 创建 LLM 配置路由 */
-export function createLLMRouter(wsServer: WsServer): Router {
+export async function createLLMRouter(wsServer: WsServer): Promise<Router> {
+  // 等待凭证加载完成（loadCredentials 现在是异步函数）
+  await credentialsLoadPromise
+
   const router = Router()
 
   /**
@@ -256,7 +260,7 @@ export function createLLMRouter(wsServer: WsServer): Router {
           } else if (provider && apiKey) {
             // 直接传入参数测试（不保存凭证、不切换活跃凭证）
             wsServer.updateLLMConfig({
-              provider: provider as import('../../engine/llm/types').LLMProvider,
+              provider: provider as import('../../engine/llm/types.js').LLMProvider,
               apiKey,
               baseURL: baseURL || undefined,
               model: model || undefined,
@@ -334,7 +338,26 @@ export function createLLMRouter(wsServer: WsServer): Router {
   router.get('/model-info', async (_req: Request, res: Response) => {
     try {
       const status = wsServer.getLLMStatus()
-      const modelInfo = inferModelInfo(status.model)
+      let modelInfo: { maxContextTokens?: number; maxOutputTokens?: number; contextWindow?: number }
+
+      // 优先使用 LLM 客户端的 getModelInfo()（三层回退策略：API 查询 → 本地映射 → 默认值）
+      try {
+        const agentLoopService = wsServer.getAgentLoopService()
+        const llmClient = agentLoopService.getLLMClient()
+        if (llmClient) {
+          modelInfo = await llmClient.getModelInfo(status.model)
+          logger.debug(`从 LLM 客户端获取模型信息: model=${status.model}`, modelInfo)
+        } else {
+          // LLM 客户端不可用，回退到本地映射
+          modelInfo = inferModelInfo(status.model)
+          logger.debug(`LLM 客户端不可用，使用 inferModelInfo: model=${status.model}`, modelInfo)
+        }
+      } catch (error) {
+        // getModelInfo 调用失败，静默回退到本地映射
+        const errorMsg = error instanceof Error ? error.message : String(error)
+        logger.debug(`getModelInfo 调用失败，回退到 inferModelInfo: model=${status.model}, error=${errorMsg}`)
+        modelInfo = inferModelInfo(status.model)
+      }
 
       res.json({
         model: status.model,

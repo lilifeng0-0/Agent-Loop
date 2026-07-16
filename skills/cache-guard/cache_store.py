@@ -11,15 +11,15 @@ import os
 import time
 
 
-# 缓存根目录：~/.skill-canvas/cache/prompt-store
-_CACHE_SUBDIR = os.path.join(".skill-canvas", "cache", "prompt-store")
+# 缓存根目录：~/.evo-forge/cache/prompt-store
+_CACHE_SUBDIR = os.path.join(".evo-forge", "cache", "prompt-store")
 
 
 def get_cache_dir() -> str:
     """
     获取缓存目录路径。
 
-    返回 ~/.skill-canvas/cache/prompt-store 的绝对路径。
+    返回 ~/.evo-forge/cache/prompt-store 的绝对路径。
     如果目录不存在则自动创建。
 
     Returns:

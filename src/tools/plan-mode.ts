@@ -7,7 +7,7 @@
  * @module tools/plan-mode
  */
 
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
 
 /** 合法的 action 值 */
 const VALID_ACTIONS = ['enter', 'exit', 'status'] as const

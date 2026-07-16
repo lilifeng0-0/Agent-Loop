@@ -12,7 +12,7 @@
  * - description 包含"当技能匹配用户请求时，先调用 Skill 工具再生成其他响应"的指导
  *
  * 设计参考：MiMo Code opencode 的 SkillTool 实现，
- * 适配 skill-canvas 的 SkillRegistry / MarkdownStrategySkill 体系。
+  16→ * 适配 EvoForge 的 SkillRegistry / MarkdownStrategySkill 体系。
  *
  * 安全设计：
  * - concurrentSafe = true（只读操作，不修改文件系统）
@@ -27,13 +27,13 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { readdir, mkdir, stat, readFile } from 'node:fs/promises'
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
-import type { SkillRegistry, StrategySkill } from '../types/skill'
-import type { SkillContext } from '../types/context'
-import type { SubAgentRunner, SubAgentConfig, SubAgentResult } from './sub-agent-runner'
-import type { FineGrainedPermission } from '../skills/fine-grained-permission'
-import { createLogger } from '../utils/logger'
-import { getConfig } from '../config/loader'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
+import type { SkillRegistry, StrategySkill } from '../types/skill.js'
+import type { SkillContext } from '../types/context.js'
+import type { SubAgentRunner, SubAgentConfig, SubAgentResult } from './sub-agent-runner.js'
+import type { FineGrainedPermission } from '../skills/fine-grained-permission.js'
+import { createLogger } from '../utils/logger.js'
+import { getConfig } from '../config/loader.js'
 
 const logger = createLogger('SkillTool')
 
@@ -48,7 +48,7 @@ const SKILL_LIST_BUDGET_RATIO = 0.01
 const MAX_DESCRIPTION_LENGTH = 200
 
 /** S17: 提取文件临时目录前缀 */
-const SKILL_FILES_TEMP_DIR_PREFIX = 'skill-canvas-extracted-'
+const SKILL_FILES_TEMP_DIR_PREFIX = 'evo-forge-extracted-'
 
 /** S17: 提取文件的最大大小（字节），防止提取过大文件 */
 const MAX_EXTRACTED_FILE_SIZE = 1024 * 1024 // 1MB
@@ -176,10 +176,9 @@ export class SkillTool implements ToolExecutor {
     }
 
     // 获取技能
-    let skill: StrategySkill
-    try {
-      skill = this.skillRegistry.get(name)
-    } catch {
+    // P2-8 修复：get() 现在对禁用/不存在的 Skill 返回 null 而非抛异常
+    const skill = this.skillRegistry.get(name)
+    if (!skill) {
       // 技能不存在或已禁用，返回可用列表
       const available = this.listSkills(context.maxOutputLength)
       return {
@@ -243,6 +242,7 @@ export class SkillTool implements ToolExecutor {
         duration: Date.now() - startTime,
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const errorMsg = error instanceof Error ? error.message : String(error)
       return {
         success: false,
@@ -797,10 +797,9 @@ export class SkillTool implements ToolExecutor {
     const startTime = Date.now()
 
     // 获取技能
-    let skill: StrategySkill
-    try {
-      skill = this.skillRegistry.get(skillId)
-    } catch {
+    // P2-8 修复：get() 现在对禁用/不存在的 Skill 返回 null 而非抛异常
+    const skill = this.skillRegistry.get(skillId)
+    if (!skill) {
       return {
         success: false,
         skillId,
@@ -887,6 +886,7 @@ export class SkillTool implements ToolExecutor {
         }
       } catch (error) {
         // 目录扫描失败
+        logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
         return {
           success: false,
           skillId,
@@ -977,7 +977,7 @@ export class SkillTool implements ToolExecutor {
       })
 
       await new Promise<void>((resolve, reject) => {
-        fs.write(fd, content, 0, content.length, (err) => {
+        fs.write(fd, content as unknown as string, 0, undefined, (err: NodeJS.ErrnoException | null) => {
           if (err) reject(err)
           else resolve()
         })
@@ -1058,7 +1058,7 @@ export interface ForkProgress {
   /** 子 Agent 已执行迭代次数 */
   iterations: number
   /** 子 Agent token 使用情况 */
-  tokenUsage: import('../types/context').TokenUsage
+  tokenUsage: import('../types/context.js').TokenUsage
   /** 子 Agent 是否成功完成 */
   success: boolean
 }

@@ -4,7 +4,7 @@
  * 跟踪每个会话的对话轮次（每次 AgentLoop.run() 调用为一轮），
  * 决定何时触发项目画像的增量/全量更新。
  *
- * 轮次数据持久化到项目目录的 .skill-canvas/round-counter.json，
+ * 轮次数据持久化到项目目录的 .evo-forge/round-counter.json，
  * 会话结束后保留，下次会话继续累计。
  *
  * @module engine/conversation-round-counter
@@ -12,7 +12,7 @@
 
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { createLogger } from '../utils/logger'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('ConversationRoundCounter')
 
@@ -59,7 +59,7 @@ export class ConversationRoundCounter {
     incrementalInterval?: number
     fullInterval?: number
   }) {
-    this.dataDir = path.join(options.projectRoot, '.skill-canvas')
+    this.dataDir = path.join(options.projectRoot, '.evo-forge')
     this.dataFile = path.join(this.dataDir, 'round-counter.json')
     this.incrementalInterval = options.incrementalInterval ?? 5
     this.fullInterval = options.fullInterval ?? 25

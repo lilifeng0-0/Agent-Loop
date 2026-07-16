@@ -2,7 +2,7 @@
  * MCP 工具发现和注册
  *
  * 连接成功后自动发现 MCP 服务器提供的工具列表，
- * 将 MCP ToolDefinition 转换为 skill-canvas 内部的 ToolDefinition 格式，
+ * 将 MCP ToolDefinition 转换为 EvoForge 内部的 ToolDefinition 格式，
  * 注册到 ToolRegistry（带 mcp__ 前缀），
  * 并纳入 Permission Skill 的权限检查范围。
  *
@@ -336,7 +336,7 @@ export class MCPToolDiscovery {
   /**
    * 创建 MCP 工具执行器适配器
    *
-   * 将 MCP 工具包装为 skill-canvas 内部的 ToolExecutor 接口，
+   * 将 MCP 工具包装为 EvoForge 内部的 ToolExecutor 接口，
    * execute 方法转发到 MCPClientManager.callTool。
    * 包含并发控制：当 concurrentSafe=false 时，限制同一工具的并发调用数。
    */

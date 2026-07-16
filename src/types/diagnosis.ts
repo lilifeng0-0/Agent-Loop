@@ -5,10 +5,10 @@
  * Failure → Diagnosis → Optimization
  */
 
-import type { SkillId } from './skill'
-import type { FeedbackSignal } from './feedback'
-import type { AttributionResult, AttributionEvidence } from './attribution'
-import type { ExecutionEvent } from './context'
+import type { SkillId } from './skill.js'
+import type { FeedbackSignal } from './feedback.js'
+import type { AttributionResult, AttributionEvidence } from './attribution.js'
+import type { ExecutionEvent } from './context.js'
 
 /**
  * 失败诊断结果
@@ -54,6 +54,44 @@ export type DiagnosisCategory =
   | 'missing-coverage'          // 缺少对某种情况的处理
   | 'incorrect-logic'           // 逻辑错误
   | 'performance-degradation'   // 性能退化
+  | 'config-misalignment'       // 配置与实际需求不匹配（如搜索策略优先级不合理）
+  | 'parameter-suboptimal'      // 参数未达到最优（如超时阈值过高/过低）
+
+/**
+ * 配置更新诊断结果
+ *
+ * 当诊断类别为 config-misalignment 时使用此接口，
+ * 提供具体的配置键修改建议，包括当前值和建议值。
+ */
+export interface ConfigUpdateDiagnosis extends Diagnosis {
+  category: 'config-misalignment'
+  /** 建议修改的配置键 */
+  suggestedConfigKeys: Array<{
+    key: string
+    currentValue: unknown
+    suggestedValue: unknown
+    reason: string
+  }>
+}
+
+/**
+ * 参数调优诊断结果
+ *
+ * 当诊断类别为 parameter-suboptimal 时使用此接口，
+ * 提供具体的参数调优建议，包括调优策略和方向。
+ */
+export interface ParameterTuningDiagnosis extends Diagnosis {
+  category: 'parameter-suboptimal'
+  /** 建议调优的参数 */
+  suggestedParameters: Array<{
+    skillId: SkillId
+    parameterName: string
+    currentValue: unknown
+    suggestedValue: unknown
+    tuningStrategy: 'incremental' | 'binary-search' | 'grid-search'
+    reason: string
+  }>
+}
 
 /**
  * FailureLog — 失败日志

@@ -20,10 +20,10 @@ import type {
 
   AttributionEvidence,
   AttributionClassifier as IAttributionClassifier,
-} from '../../types/attribution'
-import type { FeedbackSignal, FeedbackType } from '../../types/feedback'
-import type { ExecutionEvent } from '../../types/context'
-import type { SkillId } from '../../types/skill'
+} from '../../types/attribution.js'
+import type { FeedbackSignal, FeedbackType } from '../../types/feedback.js'
+import type { ExecutionEvent } from '../../types/context.js'
+import type { SkillId } from '../../types/skill.js'
 
 /**
  * 归因类别：skill-changing 的子类别
@@ -50,6 +50,17 @@ export interface AttributionConfig {
   defaultCategory?: AttributionCategory | null
   /** 过度重试阈值（默认 5） */
   excessiveRetryThreshold?: number
+}
+
+/**
+ * 判断事件是否为 Skill 执行完成事件（兼容新旧事件类型）
+ *
+ * 旧事件类型 `skill-execute-end` 已不再产生，但旧 JSONL 日志中仍存在；
+ * 新事件类型 `skill-execute` 合并了 start/end，包含 input、output、duration。
+ * 此辅助函数确保下游消费者同时匹配两种事件类型。
+ */
+function isSkillExecuteEnd(e: ExecutionEvent): boolean {
+  return e.eventType === 'skill-execute-end' || e.eventType === 'skill-execute'
 }
 
 /**
@@ -397,9 +408,9 @@ export class AttributionClassifier implements IAttributionClassifier {
     signal: FeedbackSignal,
     logs: ExecutionEvent[],
   ): AttributionResult {
-    // 查找最近失败的 Skill
+    // 查找最近失败的 Skill（兼容 skill-execute-end 和 skill-execute 事件类型）
     const recentFailures = logs.filter(
-      e => e.eventType === 'skill-execute-end' &&
+      e => isSkillExecuteEnd(e) &&
       typeof e.output === 'object' && e.output !== null &&
       'success' in (e.output as Record<string, unknown>) &&
       (e.output as Record<string, unknown>).success === false,
@@ -485,9 +496,9 @@ export class AttributionClassifier implements IAttributionClassifier {
     logs: ExecutionEvent[],
     signal: FeedbackSignal,
   ): boolean {
-    // 查找压缩事件
+    // 查找压缩事件（兼容 skill-execute-end 和 skill-execute 事件类型）
     const compressionEvents = logs.filter(
-      e => e.skillId === 'compression' && e.eventType === 'skill-execute-end',
+      e => e.skillId === 'compression' && isSkillExecuteEnd(e),
     )
 
     if (compressionEvents.length === 0) return false
@@ -518,7 +529,7 @@ export class AttributionClassifier implements IAttributionClassifier {
    */
   private checkToolOutputQuality(logs: ExecutionEvent[]): boolean {
     const toolEvents = logs.filter(
-      e => e.skillId === 'tool-execution' && e.eventType === 'skill-execute-end',
+      e => e.skillId === 'tool-execution' && isSkillExecuteEnd(e),
     )
 
     for (const event of toolEvents) {
@@ -550,7 +561,7 @@ export class AttributionClassifier implements IAttributionClassifier {
    */
   private checkPermissionConfig(logs: ExecutionEvent[]): boolean {
     const permissionEvents = logs.filter(
-      e => e.skillId === 'permission' && e.eventType === 'skill-execute-end',
+      e => e.skillId === 'permission' && isSkillExecuteEnd(e),
     )
 
     for (const event of permissionEvents) {
@@ -595,9 +606,9 @@ export class AttributionClassifier implements IAttributionClassifier {
    * 如果 LLM 的响应与用户意图不符，说明执行方向错误。
    */
   private checkExecutionDirection(logs: ExecutionEvent[]): boolean {
-    // 查找 system-prompt 事件
+    // 查找 system-prompt 事件（兼容 skill-execute-end 和 skill-execute 事件类型）
     const promptEvents = logs.filter(
-      e => e.skillId === 'system-prompt' && e.eventType === 'skill-execute-end',
+      e => e.skillId === 'system-prompt' && isSkillExecuteEnd(e),
     )
 
     // 如果 system-prompt 执行有问题，可能导致方向错误
@@ -626,9 +637,9 @@ export class AttributionClassifier implements IAttributionClassifier {
       skillId: 'compression',
     }]
 
-    // 添加压缩事件的输入/输出作为证据
+    // 添加压缩事件的输入/输出作为证据（兼容 skill-execute-end 和 skill-execute 事件类型）
     const compressionEvents = logs.filter(
-      e => e.skillId === 'compression' && e.eventType === 'skill-execute-end',
+      e => e.skillId === 'compression' && isSkillExecuteEnd(e),
     )
 
     for (const event of compressionEvents) {
@@ -658,7 +669,7 @@ export class AttributionClassifier implements IAttributionClassifier {
     }]
 
     const toolEvents = logs.filter(
-      e => e.skillId === 'tool-execution' && e.eventType === 'skill-execute-end',
+      e => e.skillId === 'tool-execution' && isSkillExecuteEnd(e),
     )
 
     for (const event of toolEvents) {

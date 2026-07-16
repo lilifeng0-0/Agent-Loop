@@ -7,7 +7,7 @@
  * @module engine/utils/message-utils
  */
 
-import type { Message } from '../../types/message'
+import type { Message } from '../../types/message.js'
 
 /**
  * 将消息列表按"轮"分组

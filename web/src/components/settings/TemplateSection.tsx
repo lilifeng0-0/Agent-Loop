@@ -17,6 +17,7 @@ import type { WorkflowTemplate } from '../../types'
 import { useFlowStore } from '../../store/useFlowStore'
 import { useSkillRegistryStore } from '../../store/useSkillRegistryStore'
 import { s } from './shared'
+import { slideInDown, useStaggerAnimation, transitions } from './animation-utils'
 import { SmartTemplateDialog } from '../SmartTemplateDialog'
 
 /** 预设工作流模板（单一数据源，WorkflowTemplates 也从此导入） */
@@ -138,6 +139,9 @@ export function TemplateSection() {
     allColors[t.id] = USER_TEMPLATE_COLOR
   }
 
+  /* 模板卡片交错动画 */
+  const getTemplateStyle = useStaggerAnimation(allTemplates.length)
+
   /** 警告消息（不可用的 Skill） */
   const [warningMessage, setWarningMessage] = useState<string | null>(null)
 
@@ -224,7 +228,7 @@ export function TemplateSection() {
                 fontSize: 12,
                 fontWeight: 500,
                 cursor: 'pointer',
-                transition: 'all 150ms ease',
+                transition: transitions.fast,
               }}
               onMouseEnter={(e) => {
                 (e.currentTarget as HTMLButtonElement).style.background = 'var(--color-accent)'
@@ -249,7 +253,7 @@ export function TemplateSection() {
 
         {/* 模板卡片列表 */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {allTemplates.map((template) => {
+          {allTemplates.map((template, templateIndex) => {
             const color = allColors[template.id] ?? 'var(--color-accent)'
             const totalSkills = template.interceptionPoints.reduce(
               (sum, ip) => sum + ip.mountedSkills.length, 0
@@ -261,11 +265,12 @@ export function TemplateSection() {
               <div
                 key={template.id}
                 style={{
+                  ...getTemplateStyle(templateIndex),
                   padding: '16px',
                   borderRadius: 8,
                   border: isApplied ? `2px solid ${color}` : `1px solid color-mix(in srgb, ${color} 19%, transparent)`,
                   background: isApplied ? `color-mix(in srgb, ${color} 9%, transparent)` : `color-mix(in srgb, ${color} 3%, transparent)`,
-                  transition: 'all 150ms ease',
+                  transition: transitions.fast,
                 }}
                 onMouseEnter={(e) => {
                   (e.currentTarget as HTMLDivElement).style.borderColor = color
@@ -332,7 +337,7 @@ export function TemplateSection() {
                         color: 'var(--color-text-tertiary)',
                         cursor: 'pointer',
                         borderRadius: 4,
-                        transition: 'color 150ms ease',
+                        transition: transitions.fast,
                       }}
                       onMouseEnter={(e) => {
                         (e.currentTarget as HTMLButtonElement).style.color = 'var(--color-danger)'
@@ -414,6 +419,7 @@ export function TemplateSection() {
                     fontSize: 11,
                     lineHeight: 1.5,
                     color: 'var(--color-warning)',
+                    ...slideInDown,
                   }}>
                     <Warning size={14} style={{ flexShrink: 0, marginTop: 1 }} />
                     <span style={{ flex: 1 }}>{warningMessage}</span>
@@ -466,6 +472,7 @@ export function TemplateSection() {
                       : templateFeedback.type === 'partial'
                         ? 'var(--color-warning)'
                         : 'var(--color-danger)',
+                    ...slideInDown,
                   }}>
                     {templateFeedback.type === 'success' && <CheckCircle size={14} />}
                     {templateFeedback.type === 'partial' && <Warning size={14} />}
@@ -490,7 +497,7 @@ export function TemplateSection() {
                     fontSize: 12,
                     fontWeight: 500,
                     cursor: 'pointer',
-                    transition: 'all 150ms ease',
+                    transition: transitions.fast,
                   }}
                   onMouseEnter={(e) => {
                     (e.currentTarget as HTMLButtonElement).style.background = color

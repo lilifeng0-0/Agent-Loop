@@ -14,9 +14,9 @@
  * @module engine/tool-executor
  */
 
-import type { Message, ToolUseContent, ToolResultContent } from '../types/message'
-import type { SkillResult } from '../types/context'
-import { TOOL_THRESHOLDS } from '../config/thresholds'
+import type { Message, ToolUseContent, ToolResultContent } from '../types/message.js'
+import type { SkillResult } from '../types/context.js'
+import { TOOL_THRESHOLDS } from '../config/thresholds.js'
 
 /**
  * 从 LLM 响应中提取工具调用

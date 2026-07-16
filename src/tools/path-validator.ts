@@ -10,6 +10,8 @@
 
 import { resolve, normalize, isAbsolute } from 'node:path'
 import { realpathSync } from 'node:fs'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('PathValidator')
 
 /**
  * 校验文件路径是否安全
@@ -83,11 +85,12 @@ export function validateFilePath(
     // realpathSync 可能因文件不存在而抛出异常
     // 对于不存在的文件，仅检查解析后的逻辑路径即可（前面的检查已通过）
     // 但如果错误不是 ENOENT（文件不存在），则拒绝访问
+    logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
     const code = (error as NodeJS.ErrnoException)?.code
     if (code !== 'ENOENT') {
       return {
         valid: false,
-        error: `安全错误：路径解析失败 — ${filePath}（${(error as Error).message}）`,
+        error: `安全错误：路径解析失败 — ${filePath}（${error instanceof Error ? error.message : String(error)}）`,
       }
     }
     // ENOENT：文件不存在，逻辑路径已通过检查，允许继续（后续操作会自然失败）

@@ -7,7 +7,7 @@
  * @module skills/skill-manifest
  */
 
-import type { SkillId } from '../types/skill'
+import type { SkillId } from '../types/skill.js'
 
 /**
  * Agent Loop 阶段枚举

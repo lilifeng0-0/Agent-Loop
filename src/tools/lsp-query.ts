@@ -10,9 +10,11 @@
 
 import { isAbsolute, resolve } from 'node:path'
 import { readFile, stat } from 'node:fs/promises'
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
 import type { MCPClientManager } from '../mcp/client-manager.js'
 import { truncateOutput } from '../utils/truncate.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('LspQuery')
 
 /** 合法的 action 值 */
 const VALID_ACTIONS = ['definitions', 'references', 'hover', 'completions', 'symbols'] as const
@@ -120,6 +122,7 @@ export class LspQueryTool implements ToolExecutor {
         }
       }
     } catch (error: unknown) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const nodeError = error as NodeJS.ErrnoException
       if (nodeError.code === 'ENOENT') {
         return {
@@ -300,8 +303,9 @@ export class LspQueryTool implements ToolExecutor {
       // 搜索包含查询词的行
       const queryLower = query.toLowerCase()
       for (let i = 0; i < lines.length && matches.length < 50; i++) {
-        if (lines[i].toLowerCase().includes(queryLower)) {
-          matches.push(`${resolvedPath}:${i + 1}:${lines[i].trim()}`)
+        const line = lines[i]
+        if (line !== undefined && line.toLowerCase().includes(queryLower)) {
+          matches.push(`${resolvedPath}:${i + 1}:${line.trim()}`)
         }
       }
 
@@ -359,13 +363,14 @@ export class LspQueryTool implements ToolExecutor {
 
       const contextLines: string[] = []
       for (let i = startLine; i <= endLine; i++) {
+        const contextLine = lines[i - 1]
         const marker = i === line ? '>>>' : '   '
-        contextLines.push(`${marker} ${i}: ${lines[i - 1]}`)
+        contextLines.push(`${marker} ${i}: ${contextLine ?? ''}`)
       }
 
       // 提取目标行的单词
       const targetLine = lines[line - 1]
-      const word = this.extractWordAtPosition(targetLine, column)
+      const word = targetLine ? this.extractWordAtPosition(targetLine, column) : ''
 
       const actionDesc: Record<LspAction, string> = {
         definitions: '定义',
@@ -407,7 +412,7 @@ export class LspQueryTool implements ToolExecutor {
     if (column < 1 || column > line.length) return ''
 
     // 标识符字符：字母、数字、下划线
-    const isIdentChar = (ch: string) => /[a-zA-Z0-9_]/.test(ch)
+    const isIdentChar = (ch: string | undefined) => ch !== undefined && /[a-zA-Z0-9_]/.test(ch)
 
     let start = column - 1
     let end = column - 1

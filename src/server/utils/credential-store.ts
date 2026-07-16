@@ -5,7 +5,7 @@
  * 避免明文存储在 .credentials.json 文件中。
  *
  * 加密密钥来源（按优先级）：
- * 1. 环境变量 SKILL_CANVAS_ENCRYPTION_KEY
+ * 1. 环境变量 EVO_FORGE_ENCRYPTION_KEY
  * 2. 机器唯一标识（hostname + username 的 SHA-256 hash）
  *
  * 文件格式：
@@ -20,9 +20,9 @@ import crypto from 'node:crypto'
 import os from 'node:os'
 import fs from 'node:fs'
 import path from 'node:path'
-import { execSync } from 'node:child_process'
-import { createLogger } from '../../utils/logger'
-import { PATHS } from '../../config'
+import { exec } from 'node:child_process'
+import { createLogger } from '../../utils/logger.js'
+import { PATHS } from '../../config/index.js'
 
 const logger = createLogger('CredentialStore')
 
@@ -39,10 +39,10 @@ const IV_LENGTH = 16
 const ENCRYPTED_PREFIX = 'enc:'
 
 /** 凭据文件路径 */
-const CREDENTIALS_FILE = path.resolve(PATHS.SKILL_CANVAS_DIR, '.credentials.json')
+const CREDENTIALS_FILE = path.resolve(PATHS.EVO_FORGE_DIR, '.credentials.json')
 
 /** P1-3 修复：Salt 文件路径，用于增强密钥派生 */
-const SALT_FILE = path.resolve(PATHS.SKILL_CANVAS_DIR, '.credentials.salt')
+const SALT_FILE = path.resolve(PATHS.EVO_FORGE_DIR, '.credentials.salt')
 
 // ===== 凭据记录类型 =====
 
@@ -124,49 +124,99 @@ function getOrCreateSalt(): Buffer {
  * - Linux: 从 /etc/machine-id 读取
  * - macOS: 通过 ioreg 读取 IOPlatformUUID
  *
+ * P3-22 修复：改用异步 exec + 缓存结果，避免 execSync 阻塞事件循环。
+ * 首次调用时异步获取并缓存，后续调用直接返回缓存值。
+ *
  * 如果无法获取机器标识，回退到空字符串（密钥将仅基于 hostname+username）。
  *
  * @returns 机器唯一标识字符串
  */
-function getMachineId(): string {
-  try {
-    const platform = os.platform()
-    if (platform === 'win32') {
-      // Windows: 从注册表读取 MachineGuid
-      const result = execSync(
-        'reg query "HKLM\\SOFTWARE\\Microsoft\\Cryptography" /v MachineGuid',
-        { encoding: 'utf-8', timeout: 5000 },
-      )
-      const match = result.match(/MachineGuid\s+REG_SZ\s+([\S]+)/)
-      if (match?.[1]) {
-        return match[1].trim()
-      }
-    } else if (platform === 'linux') {
-      // Linux: 从 /etc/machine-id 读取
-      if (fs.existsSync('/etc/machine-id')) {
-        return fs.readFileSync('/etc/machine-id', 'utf-8').trim()
-      }
-    } else if (platform === 'darwin') {
-      // macOS: 通过 ioreg 读取 IOPlatformUUID
-      const result = execSync(
-        'ioreg -rd1 -c IOPlatformExpertDevice | grep IOPlatformUUID',
-        { encoding: 'utf-8', timeout: 5000 },
-      )
-      const match = result.match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/)
-      if (match?.[1]) {
-        return match[1].trim()
-      }
-    }
-  } catch (error) {
-    logger.warn('获取机器唯一标识失败，回退到 hostname+username:', error instanceof Error ? error.message : String(error))
+let cachedMachineId: string | null = null
+let machineIdPromise: Promise<string> | null = null
+
+async function getMachineIdAsync(): Promise<string> {
+  // 如果已有缓存，直接返回
+  if (cachedMachineId !== null) {
+    return cachedMachineId
   }
-  return ''
+
+  // 如果正在获取中，等待同一个 Promise
+  if (machineIdPromise) {
+    return machineIdPromise
+  }
+
+  machineIdPromise = (async () => {
+    try {
+      const platform = os.platform()
+      if (platform === 'win32') {
+        // Windows: 从注册表读取 MachineGuid
+        const result = await execAsync('reg query "HKLM\\SOFTWARE\\Microsoft\\Cryptography" /v MachineGuid', 5000)
+        const match = result.match(/MachineGuid\s+REG_SZ\s+([\S]+)/)
+        if (match?.[1]) {
+          cachedMachineId = match[1].trim()
+          return cachedMachineId
+        }
+      } else if (platform === 'linux') {
+        // Linux: 从 /etc/machine-id 读取
+        if (fs.existsSync('/etc/machine-id')) {
+          cachedMachineId = fs.readFileSync('/etc/machine-id', 'utf-8').trim()
+          return cachedMachineId
+        }
+      } else if (platform === 'darwin') {
+        // macOS: 通过 ioreg 读取 IOPlatformUUID
+        const result = await execAsync('ioreg -rd1 -c IOPlatformExpertDevice | grep IOPlatformUUID', 5000)
+        const match = result.match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/)
+        if (match?.[1]) {
+          cachedMachineId = match[1].trim()
+          return cachedMachineId
+        }
+      }
+    } catch (error) {
+      logger.warn('获取机器唯一标识失败，回退到 hostname+username:', error instanceof Error ? error.message : String(error))
+    }
+    cachedMachineId = ''
+    return cachedMachineId
+  })()
+
+  return machineIdPromise
+}
+
+/**
+ * P3-22 修复：异步 exec 封装
+ *
+ * @param command - 要执行的命令
+ * @param timeout - 超时时间（毫秒）
+ * @returns 命令输出
+ */
+function execAsync(command: string, timeout: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    exec(command, { encoding: 'utf-8', timeout }, (error, stdout) => {
+      if (error) {
+        reject(error)
+      } else {
+        resolve(stdout)
+      }
+    })
+  })
+}
+
+/**
+ * 获取机器唯一标识（同步版本，用于向后兼容）
+ *
+ * P3-22 修复：此函数保留用于同步场景，但内部已改为缓存优先。
+ * 首次调用时如果缓存未就绪，回退到空字符串。
+ * 推荐使用 getMachineIdAsync() 异步版本。
+ *
+ * @returns 机器唯一标识字符串
+ */
+function getMachineId(): string {
+  return cachedMachineId ?? ''
 }
 
 /**
  * 获取加密密钥
  *
- * 优先从环境变量 SKILL_CANVAS_ENCRYPTION_KEY 获取，
+ * 优先从环境变量 EVO_FORGE_ENCRYPTION_KEY 获取，
  * 否则使用 hostname + username + 机器唯一标识 + 随机 salt 的 SHA-256 hash 作为密钥。
  *
  * 密钥材料包含：
@@ -181,7 +231,7 @@ function getMachineId(): string {
  * @returns 32 字节的加密密钥
  */
 function getEncryptionKey(): Buffer {
-  const envKey = process.env.SKILL_CANVAS_ENCRYPTION_KEY
+  const envKey = process.env.EVO_FORGE_ENCRYPTION_KEY
   if (envKey) {
     // 环境变量直接作为密钥材料，hash 到 32 字节
     return crypto.createHash('sha256').update(envKey).digest()
@@ -193,7 +243,31 @@ function getEncryptionKey(): Buffer {
   const username = os.userInfo().username
   const machineId = getMachineId()
   const keyMaterial = `${hostname}:${username}:${machineId}`
-  return crypto.createHash('sha256').update(keyMaterial).update(salt).digest()
+  return crypto.createHash('sha256').update(keyMaterial).update(new Uint8Array(salt)).digest()
+}
+
+/**
+ * 获取不含 machineId 的加密密钥（回退用）
+ *
+ * 当主密钥解密失败时，尝试用此密钥解密。
+ * 这处理了 machineId 异步缓存竞态条件：
+ * 凭证在 machineId 未缓存时加密（keyMaterial 为 "hostname:username:"），
+ * 但后续加载时 machineId 已缓存导致密钥不同。
+ *
+ * @returns 32 字节的加密密钥（不含 machineId）
+ */
+function getEncryptionKeyWithoutMachineId(): Buffer {
+  const envKey = process.env.EVO_FORGE_ENCRYPTION_KEY
+  if (envKey) {
+    return crypto.createHash('sha256').update(envKey).digest()
+  }
+
+  const salt = getOrCreateSalt()
+  const hostname = os.hostname()
+  const username = os.userInfo().username
+  // 不含 machineId，与 machineId 未缓存时的密钥一致
+  const keyMaterial = `${hostname}:${username}:`
+  return crypto.createHash('sha256').update(keyMaterial).update(new Uint8Array(salt)).digest()
 }
 
 // ===== 加密/解密 =====
@@ -209,11 +283,11 @@ function getEncryptionKey(): Buffer {
 export function encrypt(plaintext: string): string {
   const key = getEncryptionKey()
   const iv = crypto.randomBytes(IV_LENGTH)
-  const cipher = crypto.createCipheriv(ALGORITHM, key, iv)
+  const cipher = crypto.createCipheriv(ALGORITHM, key as unknown as crypto.CipherKey, iv as unknown as crypto.BinaryLike)
 
   const encrypted = Buffer.concat([
-    cipher.update(plaintext, 'utf8'),
-    cipher.final(),
+    cipher.update(plaintext, 'utf8') as unknown as Uint8Array,
+    cipher.final() as unknown as Uint8Array,
   ])
   const authTag = cipher.getAuthTag()
 
@@ -241,20 +315,40 @@ export function decrypt(ciphertext: string): string {
   }
 
   const [ivB64, authTagB64, encryptedB64] = parts
-  const key = getEncryptionKey()
-  const iv = Buffer.from(ivB64, 'base64')
-  const authTag = Buffer.from(authTagB64, 'base64')
-  const encrypted = Buffer.from(encryptedB64, 'base64')
+  const iv = Buffer.from(ivB64 ?? '', 'base64')
+  const authTag = Buffer.from(authTagB64 ?? '', 'base64')
+  const encrypted = Buffer.from(encryptedB64 ?? '', 'base64')
 
-  const decipher = crypto.createDecipheriv(ALGORITHM, key, iv)
-  decipher.setAuthTag(authTag)
+  // 尝试用当前密钥解密
+  try {
+    const key = getEncryptionKey()
+    const decipher = crypto.createDecipheriv(ALGORITHM, key as unknown as crypto.CipherKey, iv as unknown as crypto.BinaryLike)
+    decipher.setAuthTag(authTag as unknown as Uint8Array)
+    const decrypted = Buffer.concat([
+      decipher.update(encrypted as unknown as Uint8Array) as unknown as Uint8Array,
+      decipher.final() as unknown as Uint8Array,
+    ])
+    return decrypted.toString('utf8')
+  } catch {
+    // 主密钥解密失败，尝试回退密钥（不含 machineId）
+    // 这处理了 machineId 异步缓存竞态条件：凭证在 machineId 未缓存时加密，
+    // 但后续加载时 machineId 已缓存导致密钥不同
+  }
 
-  const decrypted = Buffer.concat([
-    decipher.update(encrypted),
-    decipher.final(),
-  ])
-
-  return decrypted.toString('utf8')
+  // 回退：尝试用不含 machineId 的密钥解密
+  try {
+    const fallbackKey = getEncryptionKeyWithoutMachineId()
+    const decipher = crypto.createDecipheriv(ALGORITHM, fallbackKey as unknown as crypto.CipherKey, iv as unknown as crypto.BinaryLike)
+    decipher.setAuthTag(authTag as unknown as Uint8Array)
+    const decrypted = Buffer.concat([
+      decipher.update(encrypted as unknown as Uint8Array) as unknown as Uint8Array,
+      decipher.final() as unknown as Uint8Array,
+    ])
+    logger.info('使用回退密钥（不含 machineId）成功解密凭证，将在保存时用当前密钥重新加密')
+    return decrypted.toString('utf8')
+  } catch {
+    throw new Error('凭证解密失败：主密钥和回退密钥均无法解密')
+  }
 }
 
 /**
@@ -292,7 +386,19 @@ const credentialStore = new Map<number, CredentialRecord>()
  * 支持 V1（明文）和 V2（加密）两种文件格式。
  * 加载 V1 格式后自动加密回写为 V2 格式。
  */
-export function loadCredentials(): void {
+export async function loadCredentials(): Promise<void> {
+  // 根因修复：等待 machineId 就绪后再加载凭证，确保加密密钥一致
+  // 之前的异步不等待方式导致首次加载时密钥不含 machineId，后续加载时含 machineId，解密失败
+  try {
+    const machineId = await getMachineIdAsync()
+    if (machineId) {
+      logger.info('机器唯一标识已获取并缓存，确保加密密钥一致')
+    }
+  } catch {
+    // 获取失败不影响凭证加载，回退到 hostname+username
+    logger.warn('获取机器唯一标识失败，使用 hostname+username 作为密钥材料')
+  }
+
   try {
     if (!fs.existsSync(CREDENTIALS_FILE)) return
     const raw = fs.readFileSync(CREDENTIALS_FILE, 'utf-8')
@@ -312,8 +418,8 @@ export function loadCredentials(): void {
         let decryptedApiKey: string
         try {
           decryptedApiKey = decrypt(record.apiKey)
-        } catch {
-          logger.warn(`凭证 ID=${record.id} 解密失败，跳过`)
+        } catch (decryptError) {
+          logger.warn(`凭证 ID=${record.id} 解密失败，跳过: ${decryptError instanceof Error ? decryptError.message : String(decryptError)}`)
           continue
         }
 
@@ -519,11 +625,11 @@ function syncToEnvFile(): void {
     } else {
       // .env 和 .env.example 都不存在，创建最小化内容
       envContent = [
-        '# Skill Canvas 敏感信息配置',
+        '# EvoForge 敏感信息配置',
         '',
         '# ─── 认证 ───────────────────────────────────',
-        'SKILL_CANVAS_API_KEY=',
-        'SKILL_CANVAS_ENCRYPTION_KEY=',
+        'EVO_FORGE_API_KEY=',
+        'EVO_FORGE_ENCRYPTION_KEY=',
         '',
         '# ─── LLM API 密钥 ──────────────────────────',
         'LLM_API_KEY=',
@@ -586,7 +692,7 @@ function syncToEnvFile(): void {
         while (insertIndex < updatedLines.length) {
           const line = updatedLines[insertIndex]
           // 遇到下一个区域注释或空行后的非 LLM 变量行，停止
-          if (line.trim().startsWith('# ───') || line.trim() === '') {
+          if (line!.trim().startsWith('# ───') || line!.trim() === '') {
             // 检查后面是否还有 LLM 相关变量
             const nextNonEmpty = updatedLines
               .slice(insertIndex + 1)

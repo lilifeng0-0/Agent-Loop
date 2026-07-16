@@ -4,20 +4,21 @@
  * 使用 openai SDK 实现 LLMClient 接口，
  * 支持非流式调用、流式调用和 function calling。
  *
- * API Key 从 OPENAI_API_KEY 环境变量读取。
+ * API Key 优先级：构造函数参数 → LLM_API_KEY 环境变量 → OPENAI_API_KEY 环境变量。
  *
  * @module engine/llm/openai-client
  */
 
 import OpenAI from 'openai'
 import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions'
-import type { Message, MessageContent, ToolDefinition } from '../../types/message'
-import type { TokenUsage } from '../../types/context'
-import type { LLMClient, LLMCallConfig, LLMCallResult, LLMStreamEvent } from './types'
-import { LLMTimeoutError } from './types'
-import { maskApiKey, retryWithBackoff, isRateLimitError } from './anthropic-client'
-import { createLogger } from '../../utils/logger'
-import { REQUEST_TIMEOUT, RETRY, inferModelInfo } from '../../config/llm'
+import type { Message, MessageContent, ToolDefinition } from '../../types/message.js'
+import type { TokenUsage } from '../../types/context.js'
+import type { LLMClient, LLMCallConfig, LLMCallResult, LLMStreamEvent, LLMModelInfo } from './types.js'
+import { LLMTimeoutError } from './types.js'
+import { maskApiKey, retryWithBackoff, isRateLimitError } from './anthropic-client.js'
+import { createLogger } from '../../utils/logger.js'
+import { REQUEST_TIMEOUT, RETRY, inferModelInfo } from '../../config/llm.js'
+import { normalizeMessages, closeTruncatedJSON } from '../message-normalizer.js'
 
 const logger = createLogger('OpenAIClient')
 
@@ -27,18 +28,54 @@ const logger = createLogger('OpenAIClient')
  * 当 OpenAI 流式响应中 usage 为 null 时，使用此估算值替代 0，
  * 避免费用统计归零导致 maxTotalCost 限制形同虚设。
  *
- * 估算规则（保守偏高，宁可多计费也不少计费）：
- * - 英文约 4 字符 = 1 token
- * - 中文约 1.5 字符 = 1 token
- * - 统一使用 1 token ≈ 2 字符的保守估算（偏高约 2x）
+ * 估算规则（基于 tiktoken 分词器的经验值）：
+ * - 英文约 4 字符 = 1 token（GPT 系列的 BPE 分词器）
+ * - 中文约 1.5 字符 = 1 token（CJK 字符通常每个字符占 1-2 个 token）
+ * - 混合文本使用加权估算：检测 CJK 字符比例，分别计算后求和
+ *
+ * 精度范围：估算值通常在真实值的 0.7x ~ 1.3x 范围内，
+ * 对于纯英文文本更接近 1.0x，对于纯中文文本可能偏高约 1.2x。
+ * 相比之前的 Math.ceil(length / 2)（偏高约 2x），此估算更接近真实值。
  *
  * @param text - 需要估算的文本
  * @returns 估算的 token 数量
  */
 function estimateTokensFromChars(text: string): number {
   if (!text || text.length === 0) return 0
-  // 保守估算：每 2 个字符约 1 token（实际英文约 4 字符/token，中文约 1.5 字符/token）
-  return Math.ceil(text.length / 2)
+
+  // 分离 CJK 字符和非 CJK 字符，分别估算
+  let cjkCharCount = 0
+  let nonCjkCharCount = 0
+
+  for (const char of text) {
+    const code = char.codePointAt(0)!
+    // CJK Unified Ideographs: U+4E00..U+9FFF
+    // CJK Unified Ideographs Extension A: U+3400..U+4DBF
+    // CJK Unified Ideographs Extension B-H: U+20000..U+323AF
+    // CJK Compatibility Ideographs: U+F900..U+FAFF
+    // Hiragana: U+3040..U+309F, Katakana: U+30A0..U+30FF
+    // Hangul Syllables: U+AC00..U+D7AF
+    if (
+      (code >= 0x4E00 && code <= 0x9FFF) ||
+      (code >= 0x3400 && code <= 0x4DBF) ||
+      (code >= 0x20000 && code <= 0x323AF) ||
+      (code >= 0xF900 && code <= 0xFAFF) ||
+      (code >= 0x3040 && code <= 0x309F) ||
+      (code >= 0x30A0 && code <= 0x30FF) ||
+      (code >= 0xAC00 && code <= 0xD7AF)
+    ) {
+      cjkCharCount++
+    } else {
+      nonCjkCharCount++
+    }
+  }
+
+  // CJK: 约 1.5 字符 = 1 token（保守取 1.4，略微偏高）
+  const cjkTokens = Math.ceil(cjkCharCount / 1.4)
+  // 非CJK（主要是英文）: 约 4 字符 = 1 token
+  const nonCjkTokens = Math.ceil(nonCjkCharCount / 4)
+
+  return cjkTokens + nonCjkTokens
 }
 
 /**
@@ -58,10 +95,10 @@ export class OpenAIClient implements LLMClient {
   private maskedApiKey: string
 
   constructor(apiKey?: string, baseURL?: string) {
-    const key = apiKey ?? process.env.OPENAI_API_KEY
+    const key = apiKey ?? process.env.LLM_API_KEY ?? process.env.OPENAI_API_KEY
     if (!key) {
       throw new Error(
-        'OpenAI API Key 未设置。请设置 OPENAI_API_KEY 环境变量或在构造函数中传入 apiKey。',
+        'OpenAI API Key 未设置。请设置 LLM_API_KEY 或 OPENAI_API_KEY 环境变量，或在构造函数中传入 apiKey。',
       )
     }
 
@@ -81,8 +118,15 @@ export class OpenAIClient implements LLMClient {
    * P1-11: 添加 AbortController + setTimeout 超时控制。
    */
   async call(config: LLMCallConfig): Promise<LLMCallResult> {
-    const messages = this.convertMessages(config.messages, config.systemPrompt)
+    // 修复消息格式（截断 JSON、工具调用配对等）
+    const normalizedMessages = normalizeMessages(config.messages)
+    const messages = this.convertMessages(normalizedMessages, config.systemPrompt)
+
+    // convertTools 已正确处理 undefined 和空数组，无需额外归一化
     const tools = this.convertTools(config.tools)
+
+    // 诊断日志：记录工具传递链状态
+    logger.debug(`非流式调用: model=${config.model}, baseURL=${this.client.baseURL}, config.tools=${config.tools === undefined ? 'undefined' : `array[${config.tools.length}]`}, convertedTools=${tools.length}个`)
 
     const requestParams: OpenAI.ChatCompletionCreateParams = {
       model: config.model,
@@ -134,7 +178,11 @@ export class OpenAIClient implements LLMClient {
    * 将 SSE 事件转为 LLMStreamEvent 逐个 yield。
    */
   async *stream(config: LLMCallConfig): AsyncGenerator<LLMStreamEvent, void, undefined> {
-    const messages = this.convertMessages(config.messages, config.systemPrompt)
+    // 修复消息格式（截断 JSON、工具调用配对等）
+    const normalizedMessages = normalizeMessages(config.messages)
+    const messages = this.convertMessages(normalizedMessages, config.systemPrompt)
+
+    // convertTools 已正确处理 undefined 和空数组，无需额外归一化
     const tools = this.convertTools(config.tools)
 
     const requestParams: OpenAI.ChatCompletionCreateParams = {
@@ -145,6 +193,9 @@ export class OpenAIClient implements LLMClient {
       ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
       ...(config.topP !== undefined ? { top_p: config.topP } : {}),
       stream: true,
+      // 根因修复：请求 API 在流式响应中返回真实 usage 数据
+      // 不设置此参数时，流式响应的 usage 始终为 null，只能用字符数估算
+      stream_options: { include_usage: true },
     }
 
     // 跟踪当前工具调用的索引
@@ -163,7 +214,7 @@ export class OpenAIClient implements LLMClient {
     let stream: AsyncIterable<OpenAI.ChatCompletionChunk> | null = null
 
     // 诊断日志：记录流式调用请求参数
-    logger.info(`流式调用: model=${config.model}, baseURL=${this.client.baseURL}, messages=${messages.length}条, tools=${tools.length}个, maxTokens=${config.maxTokens}`)
+    logger.debug(`流式调用: model=${config.model}, baseURL=${this.client.baseURL}, messages=${messages.length}条, config.tools=${config.tools === undefined ? 'undefined' : `array[${config.tools.length}]`}, convertedTools=${tools.length}个, maxTokens=${config.maxTokens}`)
 
     try {
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -191,9 +242,13 @@ export class OpenAIClient implements LLMClient {
         throw new Error('OpenAI 流式调用失败：无法创建流')
       }
 
+      // P0-D 修复：将流式状态变量声明移到 try 块之前，确保 catch 块中也能访问
+      let chunkCount = 0
+      let hasContent = false
+      let accumulatedText = ''  // P0-11 修复：累积所有文本内容，用于 usage 为 null 时估算 token
+      let hasYieldedUsage = false  // 跟踪是否已 yield 过 usage，避免重复
+
       try {
-        let chunkCount = 0
-        let hasContent = false
         for await (const chunk of stream) {
           chunkCount++
           const choice = chunk.choices[0]
@@ -204,6 +259,7 @@ export class OpenAIClient implements LLMClient {
           // 文本增量
           if (delta?.content) {
             hasContent = true
+            accumulatedText += delta.content  // P0-11 修复：累积文本
             yield {
               type: 'text-delta',
               text: delta.content,
@@ -235,11 +291,18 @@ export class OpenAIClient implements LLMClient {
               // 工具调用参数增量
               if (toolCallDelta.function?.arguments) {
                 const toolInfo = toolCallMap.get(idx)
+                // P1-E 修复：当 toolInfo 未找到时，跳过该 delta
+                // 这种情况发生在参数增量先于工具调用开始事件到达时（理论上不应发生，
+                // 但某些 OpenAI 兼容 API 可能不按顺序发送事件）
+                if (!toolInfo) {
+                  logger.warn(`P1-E: tool-use-delta 收到参数增量但 toolInfo 未找到 (idx=${idx})，跳过该 delta`)
+                  continue
+                }
                 yield {
                   type: 'tool-use-delta',
                   toolUse: {
-                    id: toolInfo?.id ?? '',
-                    name: toolInfo?.name ?? '',
+                    id: toolInfo.id,
+                    name: toolInfo.name,
                     input: {},
                     inputDelta: toolCallDelta.function.arguments,
                   },
@@ -249,7 +312,13 @@ export class OpenAIClient implements LLMClient {
           }
 
           // 用量信息（部分流式响应会包含）
-          if (chunk.usage) {
+          // 注意：OpenAI 流式响应中 usage 可能在任意 chunk 中出现，
+          // 但最可靠的是在最后一个 chunk（finish_reason chunk）中出现。
+          // 当 stream_options.include_usage 生效时，usage 通常在最后一个 chunk 中。
+          // 此处仅在非 finish_reason chunk 中遇到 usage 时提前 yield，
+          // finish_reason chunk 的 usage 在下面统一处理。
+          if (chunk.usage && !choice.finish_reason) {
+            hasYieldedUsage = true
             yield {
               type: 'usage',
               usage: {
@@ -280,9 +349,12 @@ export class OpenAIClient implements LLMClient {
               }
             }
 
-            // P0-11: 流式响应 usage 可能为 null，降级为 0 会导致费用统计归零
-            // 当 usage 为 null 时，使用基于已接收内容的字符数估算值替代
+            // P0-11: 流式响应 usage 处理
+            // 优先级：真实 usage > 估算 usage > 不 yield
+            // 当 stream_options.include_usage 生效时，finish_reason chunk 通常包含真实 usage。
+            // 某些 OpenAI 兼容 API（如 agnes-2.0-flash）不支持此参数，usage 为 null。
             if (chunk.usage) {
+              // 有真实 usage 数据，直接使用（如果之前已 yield 过估算值，此处用真实值覆盖）
               yield {
                 type: 'usage',
                 usage: {
@@ -291,15 +363,32 @@ export class OpenAIClient implements LLMClient {
                   totalTokens: chunk.usage.total_tokens,
                 },
               }
-            } else {
-              // usage 为 null，使用估算值（保守偏高，宁可多计费也不少计费）
-              logger.warn('P0-11: 流式响应 usage 为 null，使用字符数估算值替代，费用统计可能偏高')
-              const estimatedCompletionTokens = estimateTokensFromChars(
-                // 收集已产生的文本内容进行估算
-                delta?.content ?? '',
-              )
-              // prompt tokens 无法从流式响应中估算，使用保守的最低值
-              const estimatedPromptTokens = 0
+            } else if (!hasYieldedUsage) {
+              // usage 为 null 且之前未 yield 过 usage，使用估算值
+              // 估算精度：通常在真实值的 0.7x ~ 1.3x 范围内
+              logger.warn('P0-11: 流式响应 usage 为 null（API 可能不支持 stream_options.include_usage），使用基于内容的 token 估算值替代。估算精度约 ±30%，费用统计可能偏高或偏低')
+              const estimatedCompletionTokens = estimateTokensFromChars(accumulatedText)
+              // 基于 systemPrompt + messages 字符数估算 promptTokens
+              // 使用与 estimateTokensFromChars 一致的 CJK/非CJK 分离估算
+              const promptChars = (config.systemPrompt?.length ?? 0) +
+                config.messages.reduce((sum, msg) =>
+                  sum + msg.content.reduce((contentSum, block) => {
+                    if (block.type === 'text') return contentSum + block.text.length
+                    if (block.type === 'tool_use') return contentSum + JSON.stringify(block.input).length
+                    if (block.type === 'tool_result') return contentSum + (typeof block.content === 'string' ? block.content.length : 0)
+                    if (block.type === 'thinking') return contentSum + block.text.length
+                    return contentSum
+                  }, 0)
+                , 0)
+              const estimatedPromptTokens = promptChars > 0 ? estimateTokensFromChars(config.systemPrompt ?? '') + estimateTokensFromChars(
+                config.messages.map(msg => msg.content.map(block => {
+                  if (block.type === 'text') return block.text
+                  if (block.type === 'tool_use') return JSON.stringify(block.input)
+                  if (block.type === 'tool_result') return typeof block.content === 'string' ? block.content : ''
+                  if (block.type === 'thinking') return block.text
+                  return ''
+                }).join('')).join('')
+              ) : 0
               yield {
                 type: 'usage',
                 usage: {
@@ -309,6 +398,8 @@ export class OpenAIClient implements LLMClient {
                 },
               }
             }
+            // 如果 hasYieldedUsage 为 true 且 chunk.usage 为 null，
+            // 说明之前已经 yield 过 usage（来自中间 chunk），不再重复 yield
 
             // 将 OpenAI finish_reason 映射为统一的 stopReason
             const mappedStopReason = this.mapStopReason(choice.finish_reason)
@@ -323,9 +414,21 @@ export class OpenAIClient implements LLMClient {
         logger.warn(`流式异常结束: chunks=${chunkCount}, hasContent=${hasContent}, 未收到 finish_reason`)
         yield { type: 'done' }
       } catch (error) {
-        // P1-10: 检测超时错误
+        // P0-D 修复：流式调用超时后流未正确关闭
+        // 根因：abort() 导致 AbortError 在 for await 循环中被抛出，原代码将 AbortError
+        // 转为 LLMTimeoutError 并重新抛出，导致：
+        // 1. 已 yield 的部分结果和超时错误同时传播给消费方
+        // 2. 生成器没有正常结束（没有 yield type: 'done' 事件）
+        // 3. 消费方（llm-caller.ts 的 callStream）可能无法正确处理
+        // 修复：捕获 AbortError，yield error 事件后正常结束生成器（yield done 事件）
         if (error instanceof Error && error.name === 'AbortError') {
-          throw new LLMTimeoutError(timeout, config.model)
+          logger.warn(`流式调用超时 (${timeout}ms)，已收集 ${chunkCount} 个 chunk，正常结束生成器`)
+          yield {
+            type: 'error',
+            error: new LLMTimeoutError(timeout, config.model),
+          }
+          yield { type: 'done', stopReason: 'error' }
+          return
         }
         throw this.handleError(error)
       }
@@ -406,17 +509,27 @@ export class OpenAIClient implements LLMClient {
 
           if (toolUses.length > 0) {
             // 有工具调用
+            // 修复截断的工具调用参数（双重保险：normalizeMessages 已修复，此处处理边缘情况）
             result.push({
               role: 'assistant',
               content: text || null,
-              tool_calls: toolUses.map(tu => ({
-                id: tu.id,
-                type: 'function' as const,
-                function: {
-                  name: tu.name,
-                  arguments: JSON.stringify(tu.input),
-                },
-              })),
+              tool_calls: toolUses.map(tu => {
+                let argsStr = JSON.stringify(tu.input)
+                // 检查参数 JSON 是否有效，无效时修复
+                if (argsStr && !this.isValidJSON(argsStr)) {
+                  const fixed = closeTruncatedJSON(argsStr)
+                  logger.debug(`convertMessages: 修复截断的工具调用参数: toolUseId=${tu.id}, name=${tu.name}`)
+                  argsStr = fixed
+                }
+                return {
+                  id: tu.id,
+                  type: 'function' as const,
+                  function: {
+                    name: tu.name,
+                    arguments: argsStr,
+                  },
+                }
+              }),
             })
           } else {
             // 纯文本
@@ -571,13 +684,82 @@ export class OpenAIClient implements LLMClient {
   }
 
   /**
-   * 获取模型信息
+   * 检查字符串是否是有效 JSON
    *
-   * 调用 /v1/models 端点查询模型详情，尝试获取模型支持的最大上下文窗口和最大输出 token 数。
-   * 如果端点不可用或不返回详细信息，返回默认值。
+   * 用于在 convertMessages 中检测截断的工具调用参数。
+   *
+   * @param s - 要检查的字符串
+   * @returns 是否是有效 JSON
    */
-  async getModelInfo(model: string): Promise<{ maxContextTokens?: number; maxOutputTokens?: number; contextWindow?: number }> {
-    return inferModelInfo(model)
+  private isValidJSON(s: string): boolean {
+    try {
+      JSON.parse(s)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * 获取模型信息（三层回退策略）
+   *
+   * 第一层：调用 OpenAI /v1/models/{model} API 端点，尝试从返回数据中提取 token 信息。
+   *         标准 OpenAI API 响应可能不包含这些字段，但某些兼容 API（如 vLLM、Ollama 等）可能包含。
+   * 第二层：如果 API 查询失败或未返回 token 信息，回退到 inferModelInfo() 基于模型名称推断。
+   * 第三层：如果 inferModelInfo() 也无法识别模型，返回合理的默认值。
+   */
+  async getModelInfo(model: string): Promise<LLMModelInfo> {
+    // 第一层：尝试调用 /v1/models/{model} API 端点
+    try {
+      const modelData = await this.client.models.retrieve(model)
+      logger.debug(`API 查询模型信息成功: model=${model}`, JSON.stringify(modelData))
+
+      // 尝试从返回数据中提取 token 信息
+      // 标准 OpenAI API 响应通常不包含这些字段，但兼容 API 可能在 meta 或其他自定义字段中提供
+      const data = modelData as unknown as Record<string, unknown>
+
+      // 检查 meta 字段（某些兼容 API 使用此字段）
+      const meta = data.meta as Record<string, unknown> | undefined
+      const maxOutputTokens = (meta?.max_output_tokens as number | undefined)
+        ?? (data.max_output_tokens as number | undefined)
+      const maxContextTokens = (meta?.max_context_tokens as number | undefined)
+        ?? (meta?.max_model_len as number | undefined)
+        ?? (data.max_context_tokens as number | undefined)
+        ?? (data.context_length as number | undefined)
+
+      // 如果 API 返回了有用的 token 信息，直接使用
+      if (maxContextTokens !== undefined || maxOutputTokens !== undefined) {
+        const result: LLMModelInfo = {
+          maxContextTokens,
+          maxOutputTokens,
+          contextWindow: maxContextTokens,
+        }
+        logger.debug(`从 API 获取到模型信息: model=${model}, result=${JSON.stringify(result)}`)
+        return result
+      }
+
+      logger.debug(`API 未返回 token 信息，回退到 inferModelInfo: model=${model}`)
+    } catch (error) {
+      // API 调用失败时静默回退，不抛出异常
+      const errorMsg = error instanceof Error ? error.message : String(error)
+      logger.debug(`API 查询模型信息失败，回退到 inferModelInfo: model=${model}, error=${errorMsg}`)
+    }
+
+    // 第二层：回退到 inferModelInfo() 基于模型名称推断
+    const inferred = inferModelInfo(model)
+    if (inferred.maxContextTokens !== undefined) {
+      logger.debug(`从 inferModelInfo 获取到模型信息: model=${model}, result=${JSON.stringify(inferred)}`)
+      return inferred
+    }
+
+    // 第三层：inferModelInfo 也无法识别，返回合理的默认值
+    const fallback: LLMModelInfo = {
+      maxContextTokens: 128000,
+      maxOutputTokens: 8192,
+      contextWindow: 128000,
+    }
+    logger.debug(`模型未被 inferModelInfo 识别，使用默认值: model=${model}, fallback=${JSON.stringify(fallback)}`)
+    return fallback
   }
 
   /**

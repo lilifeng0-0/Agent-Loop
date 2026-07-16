@@ -12,8 +12,8 @@
  */
 
 import { Router } from 'express'
-import { loadCredentials, getAllCredentials } from '../utils/credential-store'
-import { createLogger } from '../../utils/logger'
+import { loadCredentials, getAllCredentials } from '../utils/credential-store.js'
+import { createLogger } from '../../utils/logger.js'
 
 const logger = createLogger('ModelsRoute')
 
@@ -31,18 +31,13 @@ interface ModelItem {
   baseURL?: string
 }
 
-/** 模型列表响应 */
-interface ModelsListResponse {
-  models: ModelItem[]
-}
-
 /** 创建 Models 路由 */
 export function createModelsRouter(): Router {
   const router = Router()
 
-  router.get('/', (_req, res) => {
+  router.get('/', async (_req, res) => {
     try {
-      loadCredentials()
+      await loadCredentials()
       const allCreds = getAllCredentials()
 
       const models: ModelItem[] = []
@@ -56,8 +51,8 @@ export function createModelsRouter(): Router {
         })
       }
 
-      const response: ModelsListResponse = { models }
-      res.json(response)
+      // 返回裸数组，与 skills 列表接口 (GET /api/skills) 保持一致
+      res.json(models)
     } catch (error) {
       logger.error('获取模型列表失败:', error)
       res.status(500).json({

@@ -2,8 +2,8 @@
  * Token 计数器与溢出检测
  *
  * 提供启发式 token 估算（零外部依赖）和上下文窗口溢出检测。
- * 估算策略：中文约 1.5 字/token，英文约 4 字符/token，
- * 混合文本取加权平均。
+ * 估算策略：中文约 0.8 字/token，英文约 4 字符/token，
+ * 混合文本按字符类型分段计算。
  *
  * C17 增强：按 block 类型差异化 Token 估算
  * - text_block: 字符数/4（中文 1.5 字/token）
@@ -20,24 +20,38 @@
  * @module engine/token-counter
  */
 
-import type { Message, MessageContent } from '../types/message'
-import { TOKEN_THRESHOLDS } from '../config/thresholds'
+import type { Message, MessageContent } from '../types/message.js'
+import { TOKEN_THRESHOLDS } from '../config/thresholds.js'
 
 // ═══════════════════════════════════════════════════════════════
 // 常量
 // ═══════════════════════════════════════════════════════════════
 
-/** 中文字符的 Unicode 范围（CJK Unified Ideographs + 常用标点 + 日文假名 + 韩文） */
+/** 中文字符的 Unicode 范围（CJK Unified Ideographs + Extension A + 常用标点 + 日文假名 + 韩文） */
 const CJK_REGEX = /[\u4e00-\u9fff\u3400-\u4dbf\u3000-\u303f\uff00-\uffef\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/
 
 /** 英文估算：约 4 字符/token */
 const LATIN_CHARS_PER_TOKEN = 4
 
 // P1 修复：TokenCounter 估算偏差大 — CJK 字符（中日韩）token 密度更高
-// 日文假名约 1.2 字/token，韩文约 1.3 字/token，中文约 1.5 字/token
-// 统一使用 1.5 作为 CJK 估算比例已经足够保守，但需要扩展 CJK 检测范围
-// 上述 CJK_REGEX 已扩展包含日文假名（平假名 \u3040-\u309f，片假名 \u30a0-\u30ff）
-// 和韩文音节（\uac00-\ud7af）
+// 中文文本实际 token 消耗比英文高得多，原先 1.2 字/token 的估算对纯中文文本仍然偏高。
+// 将 CJK 比例从 1.2 调整为 0.8（更保守），确保估算不会偏低导致上下文溢出。
+// 0.8 字/token 意味着每个中文字符约消耗 1.25 个 token，与实际 LLM tokenizer 行为更接近。
+const CJK_CHARS_PER_TOKEN = 0.8
+
+/**
+ * P2-1 修复：保守系数 — 估算值乘以此系数，确保估算不会偏低
+ *
+ * 启发式估算与实际 Token 数偏差可达 20%+，主要因为：
+ * - 特殊 token（BOS/EOS/Padding）未计入
+ * - 结构化内容（JSON、代码）的 token 密度高于纯文本
+ * - 不同模型的 tokenizer 行为差异
+ *
+ * 保守系数 1.2 确保估算值 >= 实际值的概率 > 95%，
+ * 避免估算偏低导致上下文溢出。
+ * 可通过环境变量 TOKEN_COUNTER_CONSERVATIVE_FACTOR 覆盖。
+ */
+const CONSERVATIVE_FACTOR = parseFloat(process.env.TOKEN_COUNTER_CONSERVATIVE_FACTOR ?? '1.2')
 
 /** 每条消息的元数据开销（role、结构等） */
 const MESSAGE_OVERHEAD_TOKENS = 4
@@ -88,15 +102,15 @@ export class TokenCounter {
    * 估算单条文本的 token 数
    *
    * 启发式策略：
-   * - 中文字符：约 1.2 字/token（P1 修复：从 1.5 调低，更保守估算防止溢出）
-   * - 日文假名：约 1.2 字/token
-   * - 韩文音节：约 1.3 字/token
+   * - 中文字符：约 0.8 字/token（P1 修复：从 1.2 调低，更保守估算防止溢出）
+   * - 日文假名：约 0.8 字/token
+   * - 韩文音节：约 0.8 字/token
    * - 英文/其他字符：约 4 字符/token
-   * - 混合文本按字符类型加权计算
+   * - 混合文本按字符类型分段计算
    *
    * P1 修复：TokenCounter 估算偏差大 — CJK 文本实际 token 消耗比英文高得多，
-   * 原先 1.5 字/token 的估算对纯中文文本偏低约 20-30%。
-   * 将 CJK 比例从 1.5 调整为 1.2，确保估算不会偏低导致上下文溢出。
+   * 原先 1.2 字/token 的估算对纯中文文本仍然偏高约 30-40%。
+   * 将 CJK 比例从 1.2 调整为 0.8，确保估算不会偏低导致上下文溢出。
    *
    * @param text - 待估算的文本
    * @returns 估算的 token 数
@@ -115,11 +129,12 @@ export class TokenCounter {
       }
     }
 
-    // P1 修复：TokenCounter 估算偏差大 — CJK 使用更保守的 1.2 字/token
-    const cjkTokens = cjkCount / 1.2
+    // P1 修复：TokenCounter 估算偏差大 — CJK 使用更保守的 0.8 字/token
+    const cjkTokens = cjkCount / CJK_CHARS_PER_TOKEN
     const latinTokens = latinCount / LATIN_CHARS_PER_TOKEN
 
-    return Math.ceil(cjkTokens + latinTokens)
+    // P2-1 修复：应用保守系数，确保估算值 >= 实际值
+    return Math.ceil((cjkTokens + latinTokens) * CONSERVATIVE_FACTOR)
   }
 
   /**

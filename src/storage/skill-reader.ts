@@ -9,10 +9,10 @@
 
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import type { SkillId } from '../types/skill'
+import type { SkillId } from '../types/skill.js'
 import { validateFilePath } from '../tools/path-validator.js'
-import { createLogger } from '../utils/logger'
-import { CONTEXT_TRAVERSAL_THRESHOLDS } from '../config/thresholds'
+import { createLogger } from '../utils/logger.js'
+import { CONTEXT_TRAVERSAL_THRESHOLDS } from '../config/thresholds.js'
 
 const logger = createLogger('SkillReader')
 
@@ -76,15 +76,25 @@ export class SkillReader {
    * 解析为结构化的 ParsedSkill 对象。
    * 读取后自动进行内容校验，格式严重错误时抛出异常。
    *
+   * P2-15 修复：解析失败时返回最小 Skill 对象而非抛出异常
+   * P2-17 修复：直接读取文件内容后解析，不做 stat+read 两步操作
+   *
    * @param skillDir - Skill 目录名（即 Skill ID）
    * @returns 解析后的 Skill 数据
-   * @throws 如果文件不存在或内容校验存在致命错误
+   * @throws 如果文件不存在
    */
   async read(skillDir: string): Promise<ParsedSkill> {
     const skillMdPath = path.join(this.skillsDir, skillDir, 'SKILL.md')
 
-    // 读取文件内容
-    const rawContent = await this.readFile(skillMdPath)
+    // P2-17 修复：直接读取文件内容，不做 stat+read 两步操作
+    // 原因：stat 和 read 之间存在 TOCTOU 时间窗口，文件可能被修改
+    let rawContent: string
+    try {
+      rawContent = await fs.promises.readFile(skillMdPath, 'utf-8')
+    } catch (error) {
+      const err = error as NodeJS.ErrnoException
+      throw new Error(`无法读取文件 "${skillMdPath}"：${err.message}`)
+    }
 
     // 内容校验
     const validation = this.validateSkillContent(rawContent, skillDir)
@@ -100,8 +110,23 @@ export class SkillReader {
       throw new Error(`Skill "${skillDir}" 内容校验失败：${errorDetail}`)
     }
 
-    // 解析 markdown
-    return this.parseSkillMarkdown(rawContent, skillDir)
+    // P2-15 修复：解析失败时返回最小 Skill 对象而非抛出异常
+    try {
+      return this.parseSkillMarkdown(rawContent, skillDir)
+    } catch (error) {
+      logger.error(
+        `P2-15: Skill "${skillDir}" 解析异常，返回最小 Skill 对象: ${error instanceof Error ? error.message : String(error)}`
+      )
+      return {
+        id: skillDir as SkillId,
+        version: 1,
+        description: `（解析失败的 Skill: ${error instanceof Error ? error.message : String(error)}）`,
+        subResources: [],
+        params: {},
+        strategyContent: '',
+        rawContent,
+      }
+    }
   }
 
   /**
@@ -109,12 +134,22 @@ export class SkillReader {
    *
    * 读取后自动进行内容校验，格式严重错误时抛出异常。
    *
+   * P2-15 修复：解析失败时返回最小 Skill 对象
+   * P2-17 修复：直接读取文件内容，不做 stat+read 两步操作
+   *
    * @param skillDir - Skill 目录名
    * @returns 解析后的 Skill 数据
    */
   readSync(skillDir: string): ParsedSkill {
     const skillMdPath = path.join(this.skillsDir, skillDir, 'SKILL.md')
-    const rawContent = fs.readFileSync(skillMdPath, 'utf-8')
+
+    // P2-17 修复：直接读取文件内容
+    let rawContent: string
+    try {
+      rawContent = fs.readFileSync(skillMdPath, 'utf-8')
+    } catch (error) {
+      throw new Error(`无法读取文件 "${skillMdPath}"：${error instanceof Error ? error.message : String(error)}`)
+    }
 
     // 内容校验
     const validation = this.validateSkillContent(rawContent, skillDir)
@@ -130,7 +165,23 @@ export class SkillReader {
       throw new Error(`Skill "${skillDir}" 内容校验失败：${errorDetail}`)
     }
 
-    return this.parseSkillMarkdown(rawContent, skillDir)
+    // P2-15 修复：解析失败时返回最小 Skill 对象
+    try {
+      return this.parseSkillMarkdown(rawContent, skillDir)
+    } catch (error) {
+      logger.error(
+        `P2-15: Skill "${skillDir}" 同步解析异常，返回最小 Skill 对象: ${error instanceof Error ? error.message : String(error)}`
+      )
+      return {
+        id: skillDir as SkillId,
+        version: 1,
+        description: `（解析失败的 Skill: ${error instanceof Error ? error.message : String(error)}）`,
+        subResources: [],
+        params: {},
+        strategyContent: '',
+        rawContent,
+      }
+    }
   }
 
   /**

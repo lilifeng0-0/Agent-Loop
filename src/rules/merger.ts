@@ -221,11 +221,14 @@ export function resolveConflicts(
       if (!keyToEntries.has(key)) {
         keyToEntries.set(key, [])
       }
-      keyToEntries.get(key)!.push({
-        value,
-        priority: rule.priority,
-        source: rule.source,
-      })
+      const entries = keyToEntries.get(key)
+      if (entries) {
+        entries.push({
+          value,
+          priority: rule.priority,
+          source: rule.source,
+        })
+      }
     }
   }
 
@@ -251,6 +254,7 @@ export function resolveConflicts(
     const lowEntry = entries[0]          // 排序后第一个 = 最低优先级
     const highEntry = entries[entries.length - 1] // 最后一个 = 最高优先级
 
+    if (!lowEntry || !highEntry) continue
     if (!valuesConflict(key, lowEntry.value, highEntry.value)) continue
 
     const resolution = determineResolution(key, lowEntry.value, highEntry.value)
@@ -390,6 +394,7 @@ export class RuleMerger {
 
     for (let i = 0; i < sorted.length; i++) {
       const rule = sorted[i]
+      if (!rule) continue
       const priorityLabel = RULE_PRIORITY_LABELS[rule.priority]
       const description = rule.frontmatter.description
         ? ` — ${rule.frontmatter.description}`

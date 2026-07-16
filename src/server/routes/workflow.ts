@@ -12,12 +12,12 @@
  */
 
 import { Router } from 'express'
-import type { SkillRegistryImpl, SkillEntry } from '../../skills/skill-registry'
-import type { AgentLoopPhase } from '../../skills/skill-manifest'
+import type { SkillRegistryImpl, SkillEntry } from '../../skills/skill-registry.js'
+import type { AgentLoopPhase } from '../../skills/skill-manifest.js'
 
-import { ConfigMergerImpl, type SkillRegistryConfig, type SkillConfigOverride } from '../../skills/config-merger'
-import { PHASE_DISPLAY_CONFIGS } from '../../skills/builtin-phase-map'
-import { createLogger } from '../../utils/logger'
+import { ConfigMergerImpl, type SkillRegistryConfig, type SkillConfigOverride } from '../../skills/config-merger.js'
+import { PHASE_DISPLAY_CONFIGS } from '../../skills/builtin-phase-map.js'
+import { createLogger } from '../../utils/logger.js'
 
 const logger = createLogger('WorkflowRoute')
 
@@ -124,13 +124,16 @@ function buildInterceptionPointsFromRegistry(registry: SkillRegistryImpl): Workf
   const entries = registry.listAvailable()
 
   // 按 phase 分组 Skill
-  const phaseToSkills = new Map<AgentLoopPhase, SkillEntry[]>()
+    const phaseToSkills = new Map<AgentLoopPhase, SkillEntry[]>()
   for (const entry of entries) {
     const phase = entry.manifest.phase ?? 'postprocess'
     if (!phaseToSkills.has(phase)) {
       phaseToSkills.set(phase, [])
     }
-    phaseToSkills.get(phase)!.push(entry)
+    const skillsList = phaseToSkills.get(phase)
+    if (skillsList) {
+      skillsList.push(entry)
+    }
   }
 
   // 从 PHASE_DISPLAY_CONFIGS 获取所有阶段定义
@@ -179,9 +182,12 @@ function buildInterceptionPointsFromRegistry(registry: SkillRegistryImpl): Workf
 function buildDefaultEdges(): WorkflowExport['edges'] {
   const edges: WorkflowExport['edges'] = []
   for (let i = 0; i < PHASE_DISPLAY_CONFIGS.length - 1; i++) {
+    const source = PHASE_DISPLAY_CONFIGS[i]
+    const target = PHASE_DISPLAY_CONFIGS[i + 1]
+    if (!source || !target) continue
     edges.push({
-      source: PHASE_DISPLAY_CONFIGS[i].phase,
-      target: PHASE_DISPLAY_CONFIGS[i + 1].phase,
+      source: source.phase,
+      target: target.phase,
       type: 'sequential',
     })
   }

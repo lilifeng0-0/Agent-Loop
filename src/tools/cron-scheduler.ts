@@ -6,7 +6,7 @@
  * 持久化到 .claude/scheduled_tasks.json。
  *
  * 画布上体现为"定时触发"节点，可连接任何工作流。
- * 这是 skill-canvas 独特价值：定时触发→数据采集→分析→通知串成完整流水线。
+ * 这是 EvoForge 独特价值：定时触发→数据采集→分析→通知串成完整流水线。
  *
  * @module tools/cron-scheduler
  */
@@ -22,8 +22,8 @@ import type {
   CronSchedulerConfig,
   CronTaskStore,
 } from './cron-types.js'
-import { createLogger } from '../utils/logger'
-import { getConfig } from '../config/loader'
+import { createLogger } from '../utils/logger.js'
+import { getConfig } from '../config/loader.js'
 
 const logger = createLogger('CronScheduler')
 
@@ -63,11 +63,11 @@ export function parseCronExpression(expression: string): ParsedCronExpression {
   const [minuteStr, hourStr, dayOfMonthStr, monthStr, dayOfWeekStr] = fields
 
   return {
-    minute: parseField(minuteStr, 0, 59, '分钟'),
-    hour: parseField(hourStr, 0, 23, '小时'),
-    dayOfMonth: parseField(dayOfMonthStr, 1, 31, '日'),
-    month: parseField(monthStr, 1, 12, '月'),
-    dayOfWeek: parseField(dayOfWeekStr, 0, 6, '周'),
+    minute: parseField(minuteStr ?? '', 0, 59, '分钟'),
+    hour: parseField(hourStr ?? '', 0, 23, '小时'),
+    dayOfMonth: parseField(dayOfMonthStr ?? '', 1, 31, '日'),
+    month: parseField(monthStr ?? '', 1, 12, '月'),
+    dayOfWeek: parseField(dayOfWeekStr ?? '', 0, 6, '周'),
   }
 }
 
@@ -85,7 +85,7 @@ function parseField(field: string, min: number, max: number, fieldName: string):
     // 步进模式：*/N 或 range/N
     if (trimmed.includes('/')) {
       const [rangeStr, stepStr] = trimmed.split('/')
-      const step = parseInt(stepStr!, 10)
+      const step = parseInt(stepStr ?? '', 10)
       if (isNaN(step) || step <= 0) {
         throw new Error(`Cron ${fieldName}字段步进值无效: "${stepStr}"`)
       }
@@ -94,8 +94,8 @@ function parseField(field: string, min: number, max: number, fieldName: string):
       let rangeMax = max
 
       if (rangeStr !== '*') {
-        const [rangeStartStr, rangeEndStr] = rangeStr!.split('-')
-        rangeMin = parseInt(rangeStartStr!, 10)
+        const [rangeStartStr, rangeEndStr] = (rangeStr ?? '').split('-')
+        rangeMin = parseInt(rangeStartStr ?? '', 10)
         rangeMax = rangeEndStr ? parseInt(rangeEndStr, 10) : rangeMin
         if (isNaN(rangeMin) || isNaN(rangeMax)) {
           throw new Error(`Cron ${fieldName}字段范围无效: "${rangeStr}"`)
@@ -113,8 +113,8 @@ function parseField(field: string, min: number, max: number, fieldName: string):
     // 范围模式：N-M
     if (trimmed.includes('-')) {
       const [startStr, endStr] = trimmed.split('-')
-      const start = parseInt(startStr!, 10)
-      const end = parseInt(endStr!, 10)
+      const start = parseInt(startStr ?? '', 10)
+      const end = parseInt(endStr ?? '', 10)
       if (isNaN(start) || isNaN(end)) {
         throw new Error(`Cron ${fieldName}字段范围无效: "${trimmed}"`)
       }
@@ -547,6 +547,7 @@ export class CronScheduler {
       }
     } catch (error) {
       // 执行失败
+      logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
       task.lastRunAt = startTime
       task.executionCount++
       task.lastResult = {

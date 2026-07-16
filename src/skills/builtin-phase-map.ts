@@ -9,7 +9,7 @@
  * @module skills/builtin-phase-map
  */
 
-import type { AgentLoopPhase } from './skill-manifest'
+import type { AgentLoopPhase } from './skill-manifest.js'
 
 // ─── 阶段分配类型 ──────────────────────────────────────────
 
@@ -36,7 +36,7 @@ interface PhaseAssignment {
  *   compose-brainstorm(6), compose-plan(7), compose-ask(8)
  *
  * security（权限与安全）:
- *   behavior-institutionalization(0), blast-radius-permission(1), permission(2)
+ *   advisor-review(0), behavior-institutionalization(1), blast-radius-permission(2), permission(3)
  *
  * tool-execution（工具执行）:
  *   hook-governance(0), tool-runtime-pipeline(1), tool-execution(2), skill-workflow(3),
@@ -60,9 +60,10 @@ export const BUILTIN_PHASE_MAP: Record<string, PhaseAssignment> = {
   'prompt-optimize':              { phase: 'preprocess',      orderInPhase: 5 },
 
   // ─── 权限与安全阶段 ────────────────────────────────────
-  'behavior-institutionalization': { phase: 'security',   orderInPhase: 0 },
-  'blast-radius-permission':       { phase: 'security',   orderInPhase: 1 },
-  'permission':                    { phase: 'security',   orderInPhase: 2 },
+  'advisor-review':                { phase: 'security',   orderInPhase: 0 },
+  'behavior-institutionalization': { phase: 'security',   orderInPhase: 1 },
+  'blast-radius-permission':       { phase: 'security',   orderInPhase: 2 },
+  'permission':                    { phase: 'security',   orderInPhase: 3 },
 
   // ─── 工具执行阶段 ──────────────────────────────────────
   'hook-governance-layer':     { phase: 'tool-execution',  orderInPhase: 0 },

@@ -16,6 +16,7 @@ import { useEffect, useCallback } from 'react'
 import { useV2Store } from '../store/useV2Store'
 import { wsClient } from '../services/ws-client'
 import { CheckpointTimeline } from './CheckpointTimeline'
+import { s } from './settings/shared'
 import type { CheckpointRecord, CheckpointError } from '../types/v2'
 
 // ===== V2 WebSocket 事件常量 =====
@@ -55,19 +56,19 @@ function CheckpointProgressBar() {
   return (
     <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--color-border)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <div className="animate-pulse" style={{ width: 8, height: 8, borderRadius: 6, background: 'var(--color-warning)' }} />
-        <span style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>
+        <div className="animate-pulse" style={{ width: 8, height: 8, borderRadius: 6, ...s.warning, background: 'var(--color-warning)' }} />
+        <span style={{ ...s.text2xs, ...s.textSecondary }}>
           正在写入 Checkpoint...
         </span>
-        <span style={{ fontSize: 13, color: 'var(--color-text-tertiary)', fontFamily: 'var(--font-mono)' }}>
+        <span style={{ ...s.text2xs, ...s.textTertiary, fontFamily: 'var(--font-mono)' }}>
           {progress.sessionId.slice(0, 8)}
         </span>
-        <div style={{ flex: 1, height: 6, background: 'var(--color-canvas)', borderRadius: 6, overflow: 'hidden', marginLeft: 8 }}>
+        <div style={{ flex: 1, height: 6, ...s.canvas, borderRadius: 6, overflow: 'hidden', marginLeft: 8 }}>
           <div
             style={{ height: '100%', background: 'var(--color-accent)', borderRadius: 6, transition: 'all 150ms ease', width: `${progress.progress}%` }}
           />
         </div>
-        <span style={{ fontSize: 13, color: 'var(--color-text-tertiary)' }}>{progress.progress}%</span>
+        <span style={{ ...s.text2xs, ...s.textTertiary }}>{progress.progress}%</span>
       </div>
     </div>
   )
@@ -90,14 +91,14 @@ function RecentErrorBanner() {
 
   return (
     <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--color-border)', background: 'rgba(239, 68, 68, 0.15)' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-        <span style={{ color: 'var(--color-danger)' }}>❌</span>
-        <span style={{ color: 'var(--color-danger)' }}>Checkpoint 写入失败</span>
-        <span style={{ color: 'var(--color-text-tertiary)', marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 13 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, ...s.text2xs }}>
+        <span style={{ ...s.danger }}>❌</span>
+        <span style={{ ...s.danger }}>Checkpoint 写入失败</span>
+        <span style={{ ...s.textTertiary, marginLeft: 'auto', fontFamily: 'var(--font-mono)' }}>
           {recentError.sessionId.slice(0, 8)}
         </span>
       </div>
-      <div style={{ fontSize: 14, color: 'rgba(239, 68, 68, 0.8)', marginTop: 2 }}>
+      <div style={{ ...s.textXs, color: 'rgba(239, 68, 68, 0.8)', marginTop: 2 }}>
         {recentError.error}
       </div>
     </div>
@@ -120,6 +121,7 @@ export function CheckpointPanel() {
   const setCheckpointLoading = useV2Store((s) => s.setCheckpointLoading)
   const setCheckpointExpandedSessionId = useV2Store((s) => s.setCheckpointExpandedSessionId)
   const checkpointAvailable = useV2Store((s) => s.checkpointAvailable)
+  const checkpointDiagnostic = useV2Store((s) => s.checkpointDiagnostic)
   const setCheckpointAvailable = useV2Store((s) => s.setCheckpointAvailable)
 
   // 初始化加载历史记录
@@ -235,11 +237,16 @@ export function CheckpointPanel() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       {/* 标题栏 */}
-      <div style={{ height: 40, padding: '0 8px', borderBottom: '1px solid var(--color-border)', display: 'flex', alignItems: 'center', gap: 8, background: 'var(--color-panel)', fontSize: 16, fontWeight: 500, color: 'var(--color-text)', flexShrink: 0 }}>
-        <span style={{ color: 'var(--color-text)' }}>Checkpoint</span>
-        <span style={{ color: 'var(--color-text-tertiary)', marginLeft: 'auto' }}>
-          {checkpointRecords.length} 条记录
-        </span>
+      <div style={{ padding: '24px 24px 0', flexShrink: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ ...s.textBase, ...s.semibold, ...s.text }}>Checkpoint</span>
+          <span style={{ ...s.textSm, ...s.textTertiary, marginLeft: 'auto' }}>
+            {checkpointRecords.length} 条记录
+          </span>
+        </div>
+        <div style={{ ...s.textSm, ...s.textTertiary, marginTop: 4 }}>
+          查看 Checkpoint 写入进度、历史记录与错误信息
+        </div>
       </div>
 
       {/* 写入进度条 */}
@@ -249,10 +256,12 @@ export function CheckpointPanel() {
       <RecentErrorBanner />
 
       {/* 时间线 */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: 12 }}>
+      <div style={{ flex: 1, overflowY: 'auto', padding: '16px 24px 24px' }}>
         {!checkpointAvailable ? (
-          <div style={{ textAlign: 'center', color: 'var(--color-text-tertiary)', fontSize: 13, padding: '24px 0' }}>
-            Checkpoint 功能未启用（后端 ForkAgentManager 未配置）
+          <div style={{ ...s.textSm, ...s.textTertiary, textAlign: 'center', padding: '24px 0' }}>
+            {checkpointDiagnostic && checkpointDiagnostic !== 'ok'
+              ? checkpointDiagnostic
+              : 'Checkpoint 功能未启用（后端 ForkAgentManager 未配置）'}
           </div>
         ) : checkpointLoading ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -271,7 +280,7 @@ export function CheckpointPanel() {
       </div>
 
       {/* 底部操作栏 */}
-      <div style={{ padding: '12px 16px', borderTop: '1px solid var(--color-border)' }}>
+      <div style={{ padding: '12px 24px', borderTop: '1px solid var(--color-border)' }}>
         <button
           onClick={handleTriggerCheckpoint}
           disabled={checkpointWriting}
@@ -279,8 +288,8 @@ export function CheckpointPanel() {
             width: '100%',
             padding: '12px 0',
             borderRadius: 6,
-            fontSize: 14,
-            fontWeight: 500,
+            ...s.textXs,
+            ...s.medium,
             transition: 'all 150ms ease',
             border: 'none',
             cursor: checkpointWriting ? 'not-allowed' : 'pointer',

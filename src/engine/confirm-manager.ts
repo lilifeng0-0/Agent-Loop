@@ -14,10 +14,10 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import type { WsMessage, ConfirmRequestData, ConfirmResponseData } from '../server/types'
-import { InteractiveEvents } from '../server/types'
-import { createLogger } from '../utils/logger'
-import { DEFAULT_CONFIRM_TIMEOUT } from '../config/llm'
+import type { WsMessage, ConfirmRequestData, ConfirmResponseData } from '../server/types.js'
+import { InteractiveEvents } from '../server/types.js'
+import { createLogger } from '../utils/logger.js'
+import { DEFAULT_CONFIRM_TIMEOUT } from '../config/llm.js'
 
 const logger = createLogger('ConfirmManager')
 
@@ -38,6 +38,10 @@ interface PendingRequest {
 export interface ConfirmManagerOptions {
   /** P1-15: 超时回调 — 当确认请求超时时通知用户 */
   onTimeout?: (requestId: string, toolName: string) => void
+  /** P2-3: 断连检测回调 — 当检测到 WebSocket 断连时通知 */
+  onDisconnect?: () => void
+  /** P2-3: 重连回调 — 当检测到 WebSocket 重连时通知 */
+  onReconnect?: () => void
 }
 
 /**
@@ -71,6 +75,15 @@ export class ConfirmManager {
   /** P1-15: 超时回调 — 当确认请求超时时通知用户 */
   private onTimeout?: (requestId: string, toolName: string) => void
 
+  /** P2-3: 断连检测回调 — 当检测到 WebSocket 断连时通知 */
+  private onDisconnect?: () => void
+
+  /** P2-3: 重连回调 — 当检测到 WebSocket 重连时通知 */
+  private onReconnect?: () => void
+
+  /** P2-3: 是否处于断连状态 */
+  private disconnected = false
+
   /**
    * 创建 ConfirmManager 实例
    *
@@ -80,6 +93,56 @@ export class ConfirmManager {
   constructor(sendToClient: (event: WsMessage, requestId?: string) => void, options?: ConfirmManagerOptions) {
     this.sendToClient = sendToClient
     this.onTimeout = options?.onTimeout
+    this.onDisconnect = options?.onDisconnect
+    this.onReconnect = options?.onReconnect
+  }
+
+  /**
+   * P2-3 修复：通知 WebSocket 断连
+   *
+   * 当 WebSocket 连接断开时调用此方法。
+   * 断连后 pending 的确认请求不会被自动拒绝（等待重连后重新发送），
+   * 但会标记断连状态，防止在断连期间发送新的确认请求失败。
+   */
+  notifyDisconnect(): void {
+    this.disconnected = true
+    logger.warn(`ConfirmManager: WebSocket 断连，${this.pendingRequests.size} 个 pending 请求等待重连`)
+    if (this.onDisconnect) {
+      try { this.onDisconnect() } catch { /* 回调失败不影响主流程 */ }
+    }
+  }
+
+  /**
+   * P2-3 修复：通知 WebSocket 重连
+   *
+   * 当 WebSocket 重新连接时调用此方法。
+   * 重连后会重新发送所有未超时的 pending 确认请求，
+   * 确保用户在重连后仍能看到需要确认的请求。
+   */
+  notifyReconnect(): void {
+    this.disconnected = false
+    logger.info(`ConfirmManager: WebSocket 重连，重新发送 ${this.pendingRequests.size} 个 pending 请求`)
+
+    // 重新发送所有未超时的 pending 请求
+    for (const [requestId, pending] of this.pendingRequests) {
+      if (!pending.resolved) {
+        try {
+          this.sendToClient({
+            type: InteractiveEvents.CONFIRM_REQUEST,
+            data: {
+              requestId,
+              message: `[重连后重新发送] 请确认操作`,
+            },
+          }, requestId)
+        } catch (error) {
+          logger.warn(`重新发送确认请求失败 (requestId=${requestId}): ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    }
+
+    if (this.onReconnect) {
+      try { this.onReconnect() } catch { /* 回调失败不影响主流程 */ }
+    }
   }
 
   /**

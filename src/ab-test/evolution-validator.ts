@@ -15,13 +15,14 @@
  * @module ab-test/evolution-validator
  */
 
-import type { SkillVersion } from '../types/version'
-import type { SkillId } from '../types/skill'
-import type { ExecutionEvent } from '../types/context'
-import type { Message } from '../types/message'
-import type { ABTestConfig, ABTestResult, TestTask, ValidationResult, MetricType } from './types'
-import { ABTestRunner, type SkillExecutor } from './runner'
-import { createLogger } from '../utils/logger'
+import type { SkillVersion } from '../types/version.js'
+import type { SkillId } from '../types/skill.js'
+import type { ExecutionEvent } from '../types/context.js'
+import type { Message } from '../types/message.js'
+import type { SkillPatch, PatchValidation, PatchValidationDetails } from '../types/patch.js'
+import type { ABTestConfig, ABTestResult, TestTask, ValidationResult, MetricType } from './types.js'
+import { ABTestRunner, type SkillExecutor } from './runner.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('EvolutionValidator')
 
@@ -227,6 +228,303 @@ export class EvolutionValidator {
       summary,
       validatedAt: Date.now(),
     }
+  }
+
+  /**
+   * 验证 Patch 效果（集成到进化管线）
+   *
+   * 对 SkillPatch 运行 A/B 测试，判断是否应该采纳该 Patch。
+   * 这是进化管线集成的核心入口方法。
+   *
+   * 与 validateEvolution() 的区别：
+   * - validateEvolution() 接收两个 SkillVersion，适用于通用场景
+   * - validatePatch() 接收 SkillPatch，自动从 Patch 生成测试配置
+   * - validatePatch() 支持模拟验证（无 LLM 时使用规则引擎验证）
+   * - validatePatch() 返回 PatchValidation 格式，与进化管线统一
+   *
+   * @param patch - Skill Patch
+   * @param currentSkillVersion - 当前 Skill 的版本信息
+   * @param skillRegistry - Skill 注册表（可选，用于获取额外信息）
+   * @returns Patch 验证结果
+   */
+  async validatePatch(
+    patch: SkillPatch,
+    currentSkillVersion: SkillVersion,
+    _skillRegistry?: unknown,
+  ): Promise<PatchValidation> {
+    const startTime = Date.now()
+
+    try {
+      // 1. 自动生成测试任务（优先从历史记录，不足时从 Patch 诊断补充）
+      const historyTasks = this.generateTestTasks(patch.skillId)
+      const patchTasks = this.generateTestTasksFromPatch(patch)
+      const taskSet = [...historyTasks, ...patchTasks]
+
+      // 如果没有测试任务，降级到模拟验证
+      if (taskSet.length === 0) {
+        logger.warn(`Patch ${patch.id} 无法生成测试任务，降级到模拟验证`)
+        return this.simulatedPatchValidation(patch)
+      }
+
+      // 2. 构建实验组版本
+      const newVersion: SkillVersion = {
+        skillId: patch.skillId,
+        version: patch.baseVersion + 1,
+        parentVersion: currentSkillVersion.version,
+        createdAt: Date.now(),
+        metrics: {
+          successRate: 0,
+          avgDuration: 0,
+          avgTokenCost: 0,
+          sampleSize: 0,
+          lastUpdated: Date.now(),
+        },
+        status: 'active',
+        crossBackendStatus: 'unverified',
+      }
+
+      // 3. 构建 A/B 测试配置
+      const testConfig: ABTestConfig = {
+        testId: `patch-${patch.id}-ab-${Date.now()}`,
+        skillId: patch.skillId,
+        variantA: currentSkillVersion,
+        variantB: newVersion,
+        taskSet,
+        sampleSize: this.config.sampleSize,
+        metrics: this.config.metrics,
+        significanceLevel: this.config.significanceLevel,
+        runMode: this.config.runMode,
+      }
+
+      // 4. 带超时保护的 A/B 测试执行
+      const testResult = await this.runTestWithTimeout(testConfig)
+
+      // 5. 将 A/B 测试结果转换为 PatchValidation
+      return this.convertToPatchValidation(testResult, patch)
+
+    } catch (error) {
+      const elapsed = Date.now() - startTime
+      const errorMsg = error instanceof Error ? error.message : String(error)
+
+      // 超时或执行失败，降级到模拟验证
+      logger.warn(
+        `Patch ${patch.id} A/B 测试执行失败 (${elapsed}ms)，降级到模拟验证: ${errorMsg}`,
+      )
+
+      return this.simulatedPatchValidation(patch)
+    }
+  }
+
+  /**
+   * 带超时保护的 A/B 测试执行
+   *
+   * 为 A/B 测试添加超时保护，防止长时间运行阻塞进化管线。
+   * 超时后自动降级到模拟验证。
+   *
+   * @param config - A/B 测试配置
+   * @returns A/B 测试结果
+   */
+  private async runTestWithTimeout(config: ABTestConfig): Promise<ABTestResult> {
+    const timeoutMs = this.config.taskTimeout
+
+    const testPromise = this.runner.runTest(config)
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      setTimeout(() => {
+        reject(new Error(`A/B 测试执行超时（${timeoutMs}ms）`))
+      }, timeoutMs)
+    })
+
+    return Promise.race([testPromise, timeoutPromise])
+  }
+
+  /**
+   * 将 A/B 测试结果转换为 PatchValidation
+   *
+   * @param result - A/B 测试结果
+   * @param patch - 原始 Patch
+   * @returns Patch 验证结果
+   */
+  private convertToPatchValidation(result: ABTestResult, patch: SkillPatch): PatchValidation {
+    const shouldAdopt = result.recommendation === 'adopt'
+    const isSignificant = result.statisticalSignificance.isSignificant
+    const effectSize = result.statisticalSignificance.effectSize
+
+    // 构建回放结果（从 A/B 测试结果中提取）
+    const replayResults = result.variantBResults.taskResults.map((taskResult, index) => ({
+      logId: taskResult.taskId,
+      originalSuccess: index < result.variantAResults.taskResults.length
+        ? result.variantAResults.taskResults[index]!.success
+        : false,
+      replaySuccess: taskResult.success,
+      delta: taskResult.success ? 1 : -1,
+    }))
+
+    // 检测回归：实验组在对照组成功的场景上失败
+    const hasRegression = replayResults.some(
+      r => r.originalSuccess && !r.replaySuccess,
+    )
+
+    // 计算验证分数
+    const score = shouldAdopt
+      ? Math.min(1, Math.abs(effectSize))
+      : isSignificant
+        ? -Math.min(1, Math.abs(effectSize))
+        : 0
+
+    const passed = shouldAdopt && !hasRegression
+
+    const details: PatchValidationDetails = {
+      replayResults,
+      hasRegression,
+      withinBudget: patch.editMagnitude <= 0.5,
+    }
+
+    return {
+      passed,
+      score,
+      details,
+      failureReason: passed
+        ? undefined
+        : this.buildPatchValidationFailureReason(result, hasRegression),
+    }
+  }
+
+  /**
+   * 构建 Patch 验证失败原因
+   *
+   * @param result - A/B 测试结果
+   * @param hasRegression - 是否存在回归
+   * @returns 失败原因描述
+   */
+  private buildPatchValidationFailureReason(
+    result: ABTestResult,
+    hasRegression: boolean,
+  ): string {
+    const reasons: string[] = []
+
+    if (result.recommendation === 'reject') {
+      reasons.push('A/B 测试建议拒绝新版本')
+    } else if (result.recommendation === 'inconclusive') {
+      reasons.push('A/B 测试结果不明确，需要更多数据')
+    }
+
+    if (!result.statisticalSignificance.isSignificant) {
+      reasons.push(`差异不具统计显著性 (p=${result.statisticalSignificance.pValue.toFixed(4)})`)
+    }
+
+    if (hasRegression) {
+      reasons.push('新版本在部分场景上引入回归')
+    }
+
+    if (result.confidence < 0.5) {
+      reasons.push(`置信度过低 (${(result.confidence * 100).toFixed(1)}%)`)
+    }
+
+    return reasons.length > 0
+      ? `A/B 测试未通过: ${reasons.join('；')}`
+      : 'A/B 测试未通过'
+  }
+
+  /**
+   * 模拟验证（无 LLM 时的降级方案）
+   *
+   * 当 A/B 测试无法执行（无 SkillExecutor、超时等）时，
+   * 使用规则引擎进行简单的模拟验证。
+   *
+   * 模拟验证逻辑：
+   * - 检查 Patch 的修改幅度是否在学习率预算内
+   * - 检查 Patch 是否有诊断依据
+   * - 检查 Patch 的变更描述是否合理
+   *
+   * @param patch - Skill Patch
+   * @returns 模拟验证结果
+   */
+  private simulatedPatchValidation(patch: SkillPatch): PatchValidation {
+    // 检查修改幅度
+    const withinBudget = patch.editMagnitude <= 0.5
+
+    // 检查是否有诊断依据
+    const hasDiagnosis = !!patch.diagnosis && !!patch.diagnosis.problem
+
+    // 检查变更描述是否合理
+    const hasValidChanges = patch.changes.length > 0
+      && patch.changes.some(c => c.description && c.description.length > 0)
+
+    // 简单的规则判断
+    const passed = withinBudget && (hasDiagnosis || hasValidChanges)
+
+    return {
+      passed,
+      score: passed ? 0.1 : -0.1, // 模拟验证分数较低
+      details: {
+        replayResults: [],
+        hasRegression: false,
+        withinBudget,
+      },
+      failureReason: passed
+        ? undefined
+        : `模拟验证未通过: ${!withinBudget ? '修改幅度超出预算；' : ''}${!hasDiagnosis ? '无诊断依据；' : ''}${!hasValidChanges ? '无有效变更描述' : ''}`,
+    }
+  }
+
+  /**
+   * 从 Patch 生成测试任务
+   *
+   * 基于 Patch 的诊断信息和变更描述生成测试任务。
+   * 作为历史记录的补充，确保测试任务覆盖 Patch 的修改内容。
+   *
+   * @param patch - Skill Patch
+   * @returns 测试任务列表
+   */
+  private generateTestTasksFromPatch(patch: SkillPatch): TestTask[] {
+    const tasks: TestTask[] = []
+
+    // 从诊断信息中生成测试任务
+    if (patch.diagnosis) {
+      const problem = patch.diagnosis.problem || '未知问题'
+      tasks.push({
+        taskId: `task-patch-${patch.id}-diagnosis`,
+        description: `基于诊断的测试任务：${problem}`,
+        input: [{
+          role: 'user',
+          content: [{ type: 'text', text: problem }],
+          timestamp: Date.now(),
+        }],
+        timeout: this.config.taskTimeout,
+      })
+
+      if (patch.diagnosis.suggestedFix) {
+        tasks.push({
+          taskId: `task-patch-${patch.id}-fix`,
+          description: `基于修复建议的测试任务：${patch.diagnosis.suggestedFix}`,
+          input: [{
+            role: 'user',
+            content: [{ type: 'text', text: patch.diagnosis.suggestedFix }],
+            timestamp: Date.now(),
+          }],
+          timeout: this.config.taskTimeout,
+        })
+      }
+    }
+
+    // 从变更描述中生成测试任务
+    for (let i = 0; i < patch.changes.length; i++) {
+      const change = patch.changes[i]!
+      if (change.description) {
+        tasks.push({
+          taskId: `task-patch-${patch.id}-change-${i}`,
+          description: `基于变更的测试任务：${change.description}`,
+          input: [{
+            role: 'user',
+            content: [{ type: 'text', text: change.description }],
+            timestamp: Date.now(),
+          }],
+          timeout: this.config.taskTimeout,
+        })
+      }
+    }
+
+    return tasks
   }
 
   /**

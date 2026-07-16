@@ -16,11 +16,11 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import * as crypto from 'node:crypto'
-import type { Message } from '../types/message'
-import { AgentMemory, type AgentMemoryScope } from './agent-memory'
-import { createLogger } from '../utils/logger'
-import { PATHS } from '../config/paths'
-import { getConfig } from '../config/loader'
+import type { Message } from '../types/message.js'
+import { AgentMemory, type AgentMemoryScope } from './agent-memory.js'
+import { createLogger } from '../utils/logger.js'
+import { PATHS } from '../config/paths.js'
+import { getConfig } from '../config/loader.js'
 
 const logger = createLogger('ExtractMemories')
 
@@ -346,19 +346,24 @@ export class MemoryExtractor {
     const entries: string[] = []
 
     for (const message of messages) {
-      // 只处理 assistant 消息中的有价值内容
-      if (message.role !== 'assistant') continue
-
       for (const block of message.content) {
         if (block.type !== 'text') continue
 
         const text = block.text.trim()
         if (!text) continue
 
-        // 识别记忆模式
-        const patterns = this.identifyMemoryPatterns(text)
-        for (const pattern of patterns) {
-          entries.push(pattern)
+        if (message.role === 'user') {
+          // 从用户消息中提取隐含的身份/位置/偏好信息
+          const userPatterns = this.identifyUserMessagePatterns(text)
+          for (const pattern of userPatterns) {
+            entries.push(pattern)
+          }
+        } else if (message.role === 'assistant') {
+          // 从助手消息中提取技术决策、修复记录等
+          const patterns = this.identifyMemoryPatterns(text)
+          for (const pattern of patterns) {
+            entries.push(pattern)
+          }
         }
       }
     }
@@ -465,6 +470,97 @@ export class MemoryExtractor {
         const key = `tech:${content}`
         if (!seen.has(key)) {
           entries.push(`- **技术选型**: ${content}`)
+          seen.add(key)
+        }
+      }
+    }
+
+    return entries
+  }
+
+  /**
+   * 从用户消息中识别隐含的身份/位置/偏好信息
+   *
+   * 用户消息中常包含隐含的位置和身份信息，例如：
+   * - "上海天气如何" → 用户在上海
+   * - "帮我订北京的机票" → 用户要去北京
+   * - "我用的 Mac" → 用户偏好 Mac
+   * - "我是一名前端开发者" → 用户身份
+   *
+   * 这些信息对跨会话记忆至关重要，但当前正则模式无法捕获。
+   *
+   * @param text - 用户消息文本
+   * @returns 识别到的记忆条目列表
+   */
+  private identifyUserMessagePatterns(text: string): string[] {
+    const entries: string[] = []
+    const seen = new Set<string>()
+
+    // ─── 位置信息提取 ─────────────────────────────────
+    // 模式1："[城市名]天气/气温/温度" → 用户在该城市
+    const locationWeatherPattern = /([北京上海广州深圳成都杭州南京武汉西安重庆天津苏州长沙郑州东莞青岛沈阳宁波昆明大连厦门合肥佛山福州哈尔滨济南温州长春石家庄常州泉州南宁贵阳太原乌鲁木齐呼和浩特拉萨兰州银川西宁][市区县]?|[\u4e00-\u9fa5]{2,6}(?:市|区|县))\s*(?:天气|气温|温度|下雨|台风|暴雨|下雪)/g
+    let match: RegExpExecArray | null
+    while ((match = locationWeatherPattern.exec(text)) !== null) {
+      const location = match[1]!.trim()
+      if (location && location.length >= 2) {
+        const key = `location:${location}`
+        if (!seen.has(key)) {
+          entries.push(`- **用户偏好**: 所在地区为${location}`)
+          seen.add(key)
+        }
+      }
+    }
+
+    // 模式2："我在[地点]" / "我住[地点]" / "我来自[地点]"
+    const locationExplicitPattern = /我\s*(?:在|住|来自|到|去|位于)\s*([\u4e00-\u9fa5]{2,10}(?:市|区|县|省|镇|村)?)/g
+    while ((match = locationExplicitPattern.exec(text)) !== null) {
+      const location = match[1]!.trim()
+      if (location && location.length >= 2) {
+        const key = `location:${location}`
+        if (!seen.has(key)) {
+          entries.push(`- **用户偏好**: 所在地区为${location}`)
+          seen.add(key)
+        }
+      }
+    }
+
+    // ─── 身份信息提取 ─────────────────────────────────
+    // 模式3："我是[职业/角色]" / "我是一名[职业]"
+    const identityPattern = /我(?:是|是一名|是一个|作为)\s*([\u4e00-\u9fa5]{2,15}(?:者|师|员|人|开发|工程师|设计师|经理|学生|老师|教授|医生|律师|架构师|产品|运营|管理))/g
+    while ((match = identityPattern.exec(text)) !== null) {
+      const identity = match[1]!.trim()
+      if (identity && identity.length >= 2) {
+        const key = `identity:${identity}`
+        if (!seen.has(key)) {
+          entries.push(`- **用户偏好**: 职业身份为${identity}`)
+          seen.add(key)
+        }
+      }
+    }
+
+    // ─── 隐含偏好提取 ─────────────────────────────────
+    // 模式4："我用[技术/工具]" / "我的[设备/系统]"
+    const toolPreferencePattern = /我(?:用|使用|用的是|习惯用|喜欢用)\s*([\u4e00-\u9fa5a-zA-Z0-9\s]{2,20})/g
+    while ((match = toolPreferencePattern.exec(text)) !== null) {
+      const preference = match[1]!.trim().replace(/[。,.！!？?]+$/, '')
+      // 过滤掉太短或无意义的内容
+      if (preference && preference.length >= 2 && preference.length <= 20) {
+        const key = `tool-pref:${preference}`
+        if (!seen.has(key)) {
+          entries.push(`- **用户偏好**: 使用${preference}`)
+          seen.add(key)
+        }
+      }
+    }
+
+    // 模式5："[城市名]的[事物]" → 隐含用户关注该城市
+    const locationInterestPattern = /([北京上海广州深圳成都杭州南京武汉西安重庆天津苏州长沙郑州东莞青岛沈阳宁波昆明大连厦门合肥佛山福州哈尔滨济南温州长春石家庄常州泉州南宁贵阳太原乌鲁木齐呼和浩特拉萨兰州银川西宁][市区县]?)\s*的/g
+    while ((match = locationInterestPattern.exec(text)) !== null) {
+      const location = match[1]!.trim()
+      if (location && location.length >= 2) {
+        const key = `location-interest:${location}`
+        if (!seen.has(key)) {
+          entries.push(`- **用户偏好**: 关注地区${location}`)
           seen.add(key)
         }
       }

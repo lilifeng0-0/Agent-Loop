@@ -1,0 +1,1360 @@
+
+<!doctype html>
+<html lang="en">
+
+<head>
+    <title>Code coverage report for src/config/skill-configs.ts</title>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="../../prettify.css" />
+    <link rel="stylesheet" href="../../base.css" />
+    <link rel="shortcut icon" type="image/x-icon" href="../../favicon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style type='text/css'>
+        .coverage-summary .sorter {
+            background-image: url(../../sort-arrow-sprite.png);
+        }
+    </style>
+</head>
+    
+<body>
+<div class='wrapper'>
+    <div class='pad1'>
+        <h1><a href="../../index.html">All files</a> / <a href="index.html">src/config</a> skill-configs.ts</h1>
+        <div class='clearfix'>
+            
+            <div class='fl pad1y space-right2'>
+                <span class="strong">0% </span>
+                <span class="quiet">Statements</span>
+                <span class='fraction'>0/425</span>
+            </div>
+        
+            
+            <div class='fl pad1y space-right2'>
+                <span class="strong">0% </span>
+                <span class="quiet">Branches</span>
+                <span class='fraction'>0/1</span>
+            </div>
+        
+            
+            <div class='fl pad1y space-right2'>
+                <span class="strong">0% </span>
+                <span class="quiet">Functions</span>
+                <span class='fraction'>0/1</span>
+            </div>
+        
+            
+            <div class='fl pad1y space-right2'>
+                <span class="strong">0% </span>
+                <span class="quiet">Lines</span>
+                <span class='fraction'>0/425</span>
+            </div>
+        
+            
+        </div>
+        <p class="quiet">
+            Press <em>n</em> or <em>j</em> to go to the next uncovered block, <em>b</em>, <em>p</em> or <em>k</em> for the previous block.
+        </p>
+        <template id="filterTemplate">
+            <div class="quiet">
+                Filter:
+                <input type="search" id="fileSearch">
+            </div>
+        </template>
+    </div>
+    <div class='status-line low'></div>
+    <pre><table class="coverage">
+<tr><td class="line-count quiet"><a name='L1'></a><a href='#L1'>1</a>
+<a name='L2'></a><a href='#L2'>2</a>
+<a name='L3'></a><a href='#L3'>3</a>
+<a name='L4'></a><a href='#L4'>4</a>
+<a name='L5'></a><a href='#L5'>5</a>
+<a name='L6'></a><a href='#L6'>6</a>
+<a name='L7'></a><a href='#L7'>7</a>
+<a name='L8'></a><a href='#L8'>8</a>
+<a name='L9'></a><a href='#L9'>9</a>
+<a name='L10'></a><a href='#L10'>10</a>
+<a name='L11'></a><a href='#L11'>11</a>
+<a name='L12'></a><a href='#L12'>12</a>
+<a name='L13'></a><a href='#L13'>13</a>
+<a name='L14'></a><a href='#L14'>14</a>
+<a name='L15'></a><a href='#L15'>15</a>
+<a name='L16'></a><a href='#L16'>16</a>
+<a name='L17'></a><a href='#L17'>17</a>
+<a name='L18'></a><a href='#L18'>18</a>
+<a name='L19'></a><a href='#L19'>19</a>
+<a name='L20'></a><a href='#L20'>20</a>
+<a name='L21'></a><a href='#L21'>21</a>
+<a name='L22'></a><a href='#L22'>22</a>
+<a name='L23'></a><a href='#L23'>23</a>
+<a name='L24'></a><a href='#L24'>24</a>
+<a name='L25'></a><a href='#L25'>25</a>
+<a name='L26'></a><a href='#L26'>26</a>
+<a name='L27'></a><a href='#L27'>27</a>
+<a name='L28'></a><a href='#L28'>28</a>
+<a name='L29'></a><a href='#L29'>29</a>
+<a name='L30'></a><a href='#L30'>30</a>
+<a name='L31'></a><a href='#L31'>31</a>
+<a name='L32'></a><a href='#L32'>32</a>
+<a name='L33'></a><a href='#L33'>33</a>
+<a name='L34'></a><a href='#L34'>34</a>
+<a name='L35'></a><a href='#L35'>35</a>
+<a name='L36'></a><a href='#L36'>36</a>
+<a name='L37'></a><a href='#L37'>37</a>
+<a name='L38'></a><a href='#L38'>38</a>
+<a name='L39'></a><a href='#L39'>39</a>
+<a name='L40'></a><a href='#L40'>40</a>
+<a name='L41'></a><a href='#L41'>41</a>
+<a name='L42'></a><a href='#L42'>42</a>
+<a name='L43'></a><a href='#L43'>43</a>
+<a name='L44'></a><a href='#L44'>44</a>
+<a name='L45'></a><a href='#L45'>45</a>
+<a name='L46'></a><a href='#L46'>46</a>
+<a name='L47'></a><a href='#L47'>47</a>
+<a name='L48'></a><a href='#L48'>48</a>
+<a name='L49'></a><a href='#L49'>49</a>
+<a name='L50'></a><a href='#L50'>50</a>
+<a name='L51'></a><a href='#L51'>51</a>
+<a name='L52'></a><a href='#L52'>52</a>
+<a name='L53'></a><a href='#L53'>53</a>
+<a name='L54'></a><a href='#L54'>54</a>
+<a name='L55'></a><a href='#L55'>55</a>
+<a name='L56'></a><a href='#L56'>56</a>
+<a name='L57'></a><a href='#L57'>57</a>
+<a name='L58'></a><a href='#L58'>58</a>
+<a name='L59'></a><a href='#L59'>59</a>
+<a name='L60'></a><a href='#L60'>60</a>
+<a name='L61'></a><a href='#L61'>61</a>
+<a name='L62'></a><a href='#L62'>62</a>
+<a name='L63'></a><a href='#L63'>63</a>
+<a name='L64'></a><a href='#L64'>64</a>
+<a name='L65'></a><a href='#L65'>65</a>
+<a name='L66'></a><a href='#L66'>66</a>
+<a name='L67'></a><a href='#L67'>67</a>
+<a name='L68'></a><a href='#L68'>68</a>
+<a name='L69'></a><a href='#L69'>69</a>
+<a name='L70'></a><a href='#L70'>70</a>
+<a name='L71'></a><a href='#L71'>71</a>
+<a name='L72'></a><a href='#L72'>72</a>
+<a name='L73'></a><a href='#L73'>73</a>
+<a name='L74'></a><a href='#L74'>74</a>
+<a name='L75'></a><a href='#L75'>75</a>
+<a name='L76'></a><a href='#L76'>76</a>
+<a name='L77'></a><a href='#L77'>77</a>
+<a name='L78'></a><a href='#L78'>78</a>
+<a name='L79'></a><a href='#L79'>79</a>
+<a name='L80'></a><a href='#L80'>80</a>
+<a name='L81'></a><a href='#L81'>81</a>
+<a name='L82'></a><a href='#L82'>82</a>
+<a name='L83'></a><a href='#L83'>83</a>
+<a name='L84'></a><a href='#L84'>84</a>
+<a name='L85'></a><a href='#L85'>85</a>
+<a name='L86'></a><a href='#L86'>86</a>
+<a name='L87'></a><a href='#L87'>87</a>
+<a name='L88'></a><a href='#L88'>88</a>
+<a name='L89'></a><a href='#L89'>89</a>
+<a name='L90'></a><a href='#L90'>90</a>
+<a name='L91'></a><a href='#L91'>91</a>
+<a name='L92'></a><a href='#L92'>92</a>
+<a name='L93'></a><a href='#L93'>93</a>
+<a name='L94'></a><a href='#L94'>94</a>
+<a name='L95'></a><a href='#L95'>95</a>
+<a name='L96'></a><a href='#L96'>96</a>
+<a name='L97'></a><a href='#L97'>97</a>
+<a name='L98'></a><a href='#L98'>98</a>
+<a name='L99'></a><a href='#L99'>99</a>
+<a name='L100'></a><a href='#L100'>100</a>
+<a name='L101'></a><a href='#L101'>101</a>
+<a name='L102'></a><a href='#L102'>102</a>
+<a name='L103'></a><a href='#L103'>103</a>
+<a name='L104'></a><a href='#L104'>104</a>
+<a name='L105'></a><a href='#L105'>105</a>
+<a name='L106'></a><a href='#L106'>106</a>
+<a name='L107'></a><a href='#L107'>107</a>
+<a name='L108'></a><a href='#L108'>108</a>
+<a name='L109'></a><a href='#L109'>109</a>
+<a name='L110'></a><a href='#L110'>110</a>
+<a name='L111'></a><a href='#L111'>111</a>
+<a name='L112'></a><a href='#L112'>112</a>
+<a name='L113'></a><a href='#L113'>113</a>
+<a name='L114'></a><a href='#L114'>114</a>
+<a name='L115'></a><a href='#L115'>115</a>
+<a name='L116'></a><a href='#L116'>116</a>
+<a name='L117'></a><a href='#L117'>117</a>
+<a name='L118'></a><a href='#L118'>118</a>
+<a name='L119'></a><a href='#L119'>119</a>
+<a name='L120'></a><a href='#L120'>120</a>
+<a name='L121'></a><a href='#L121'>121</a>
+<a name='L122'></a><a href='#L122'>122</a>
+<a name='L123'></a><a href='#L123'>123</a>
+<a name='L124'></a><a href='#L124'>124</a>
+<a name='L125'></a><a href='#L125'>125</a>
+<a name='L126'></a><a href='#L126'>126</a>
+<a name='L127'></a><a href='#L127'>127</a>
+<a name='L128'></a><a href='#L128'>128</a>
+<a name='L129'></a><a href='#L129'>129</a>
+<a name='L130'></a><a href='#L130'>130</a>
+<a name='L131'></a><a href='#L131'>131</a>
+<a name='L132'></a><a href='#L132'>132</a>
+<a name='L133'></a><a href='#L133'>133</a>
+<a name='L134'></a><a href='#L134'>134</a>
+<a name='L135'></a><a href='#L135'>135</a>
+<a name='L136'></a><a href='#L136'>136</a>
+<a name='L137'></a><a href='#L137'>137</a>
+<a name='L138'></a><a href='#L138'>138</a>
+<a name='L139'></a><a href='#L139'>139</a>
+<a name='L140'></a><a href='#L140'>140</a>
+<a name='L141'></a><a href='#L141'>141</a>
+<a name='L142'></a><a href='#L142'>142</a>
+<a name='L143'></a><a href='#L143'>143</a>
+<a name='L144'></a><a href='#L144'>144</a>
+<a name='L145'></a><a href='#L145'>145</a>
+<a name='L146'></a><a href='#L146'>146</a>
+<a name='L147'></a><a href='#L147'>147</a>
+<a name='L148'></a><a href='#L148'>148</a>
+<a name='L149'></a><a href='#L149'>149</a>
+<a name='L150'></a><a href='#L150'>150</a>
+<a name='L151'></a><a href='#L151'>151</a>
+<a name='L152'></a><a href='#L152'>152</a>
+<a name='L153'></a><a href='#L153'>153</a>
+<a name='L154'></a><a href='#L154'>154</a>
+<a name='L155'></a><a href='#L155'>155</a>
+<a name='L156'></a><a href='#L156'>156</a>
+<a name='L157'></a><a href='#L157'>157</a>
+<a name='L158'></a><a href='#L158'>158</a>
+<a name='L159'></a><a href='#L159'>159</a>
+<a name='L160'></a><a href='#L160'>160</a>
+<a name='L161'></a><a href='#L161'>161</a>
+<a name='L162'></a><a href='#L162'>162</a>
+<a name='L163'></a><a href='#L163'>163</a>
+<a name='L164'></a><a href='#L164'>164</a>
+<a name='L165'></a><a href='#L165'>165</a>
+<a name='L166'></a><a href='#L166'>166</a>
+<a name='L167'></a><a href='#L167'>167</a>
+<a name='L168'></a><a href='#L168'>168</a>
+<a name='L169'></a><a href='#L169'>169</a>
+<a name='L170'></a><a href='#L170'>170</a>
+<a name='L171'></a><a href='#L171'>171</a>
+<a name='L172'></a><a href='#L172'>172</a>
+<a name='L173'></a><a href='#L173'>173</a>
+<a name='L174'></a><a href='#L174'>174</a>
+<a name='L175'></a><a href='#L175'>175</a>
+<a name='L176'></a><a href='#L176'>176</a>
+<a name='L177'></a><a href='#L177'>177</a>
+<a name='L178'></a><a href='#L178'>178</a>
+<a name='L179'></a><a href='#L179'>179</a>
+<a name='L180'></a><a href='#L180'>180</a>
+<a name='L181'></a><a href='#L181'>181</a>
+<a name='L182'></a><a href='#L182'>182</a>
+<a name='L183'></a><a href='#L183'>183</a>
+<a name='L184'></a><a href='#L184'>184</a>
+<a name='L185'></a><a href='#L185'>185</a>
+<a name='L186'></a><a href='#L186'>186</a>
+<a name='L187'></a><a href='#L187'>187</a>
+<a name='L188'></a><a href='#L188'>188</a>
+<a name='L189'></a><a href='#L189'>189</a>
+<a name='L190'></a><a href='#L190'>190</a>
+<a name='L191'></a><a href='#L191'>191</a>
+<a name='L192'></a><a href='#L192'>192</a>
+<a name='L193'></a><a href='#L193'>193</a>
+<a name='L194'></a><a href='#L194'>194</a>
+<a name='L195'></a><a href='#L195'>195</a>
+<a name='L196'></a><a href='#L196'>196</a>
+<a name='L197'></a><a href='#L197'>197</a>
+<a name='L198'></a><a href='#L198'>198</a>
+<a name='L199'></a><a href='#L199'>199</a>
+<a name='L200'></a><a href='#L200'>200</a>
+<a name='L201'></a><a href='#L201'>201</a>
+<a name='L202'></a><a href='#L202'>202</a>
+<a name='L203'></a><a href='#L203'>203</a>
+<a name='L204'></a><a href='#L204'>204</a>
+<a name='L205'></a><a href='#L205'>205</a>
+<a name='L206'></a><a href='#L206'>206</a>
+<a name='L207'></a><a href='#L207'>207</a>
+<a name='L208'></a><a href='#L208'>208</a>
+<a name='L209'></a><a href='#L209'>209</a>
+<a name='L210'></a><a href='#L210'>210</a>
+<a name='L211'></a><a href='#L211'>211</a>
+<a name='L212'></a><a href='#L212'>212</a>
+<a name='L213'></a><a href='#L213'>213</a>
+<a name='L214'></a><a href='#L214'>214</a>
+<a name='L215'></a><a href='#L215'>215</a>
+<a name='L216'></a><a href='#L216'>216</a>
+<a name='L217'></a><a href='#L217'>217</a>
+<a name='L218'></a><a href='#L218'>218</a>
+<a name='L219'></a><a href='#L219'>219</a>
+<a name='L220'></a><a href='#L220'>220</a>
+<a name='L221'></a><a href='#L221'>221</a>
+<a name='L222'></a><a href='#L222'>222</a>
+<a name='L223'></a><a href='#L223'>223</a>
+<a name='L224'></a><a href='#L224'>224</a>
+<a name='L225'></a><a href='#L225'>225</a>
+<a name='L226'></a><a href='#L226'>226</a>
+<a name='L227'></a><a href='#L227'>227</a>
+<a name='L228'></a><a href='#L228'>228</a>
+<a name='L229'></a><a href='#L229'>229</a>
+<a name='L230'></a><a href='#L230'>230</a>
+<a name='L231'></a><a href='#L231'>231</a>
+<a name='L232'></a><a href='#L232'>232</a>
+<a name='L233'></a><a href='#L233'>233</a>
+<a name='L234'></a><a href='#L234'>234</a>
+<a name='L235'></a><a href='#L235'>235</a>
+<a name='L236'></a><a href='#L236'>236</a>
+<a name='L237'></a><a href='#L237'>237</a>
+<a name='L238'></a><a href='#L238'>238</a>
+<a name='L239'></a><a href='#L239'>239</a>
+<a name='L240'></a><a href='#L240'>240</a>
+<a name='L241'></a><a href='#L241'>241</a>
+<a name='L242'></a><a href='#L242'>242</a>
+<a name='L243'></a><a href='#L243'>243</a>
+<a name='L244'></a><a href='#L244'>244</a>
+<a name='L245'></a><a href='#L245'>245</a>
+<a name='L246'></a><a href='#L246'>246</a>
+<a name='L247'></a><a href='#L247'>247</a>
+<a name='L248'></a><a href='#L248'>248</a>
+<a name='L249'></a><a href='#L249'>249</a>
+<a name='L250'></a><a href='#L250'>250</a>
+<a name='L251'></a><a href='#L251'>251</a>
+<a name='L252'></a><a href='#L252'>252</a>
+<a name='L253'></a><a href='#L253'>253</a>
+<a name='L254'></a><a href='#L254'>254</a>
+<a name='L255'></a><a href='#L255'>255</a>
+<a name='L256'></a><a href='#L256'>256</a>
+<a name='L257'></a><a href='#L257'>257</a>
+<a name='L258'></a><a href='#L258'>258</a>
+<a name='L259'></a><a href='#L259'>259</a>
+<a name='L260'></a><a href='#L260'>260</a>
+<a name='L261'></a><a href='#L261'>261</a>
+<a name='L262'></a><a href='#L262'>262</a>
+<a name='L263'></a><a href='#L263'>263</a>
+<a name='L264'></a><a href='#L264'>264</a>
+<a name='L265'></a><a href='#L265'>265</a>
+<a name='L266'></a><a href='#L266'>266</a>
+<a name='L267'></a><a href='#L267'>267</a>
+<a name='L268'></a><a href='#L268'>268</a>
+<a name='L269'></a><a href='#L269'>269</a>
+<a name='L270'></a><a href='#L270'>270</a>
+<a name='L271'></a><a href='#L271'>271</a>
+<a name='L272'></a><a href='#L272'>272</a>
+<a name='L273'></a><a href='#L273'>273</a>
+<a name='L274'></a><a href='#L274'>274</a>
+<a name='L275'></a><a href='#L275'>275</a>
+<a name='L276'></a><a href='#L276'>276</a>
+<a name='L277'></a><a href='#L277'>277</a>
+<a name='L278'></a><a href='#L278'>278</a>
+<a name='L279'></a><a href='#L279'>279</a>
+<a name='L280'></a><a href='#L280'>280</a>
+<a name='L281'></a><a href='#L281'>281</a>
+<a name='L282'></a><a href='#L282'>282</a>
+<a name='L283'></a><a href='#L283'>283</a>
+<a name='L284'></a><a href='#L284'>284</a>
+<a name='L285'></a><a href='#L285'>285</a>
+<a name='L286'></a><a href='#L286'>286</a>
+<a name='L287'></a><a href='#L287'>287</a>
+<a name='L288'></a><a href='#L288'>288</a>
+<a name='L289'></a><a href='#L289'>289</a>
+<a name='L290'></a><a href='#L290'>290</a>
+<a name='L291'></a><a href='#L291'>291</a>
+<a name='L292'></a><a href='#L292'>292</a>
+<a name='L293'></a><a href='#L293'>293</a>
+<a name='L294'></a><a href='#L294'>294</a>
+<a name='L295'></a><a href='#L295'>295</a>
+<a name='L296'></a><a href='#L296'>296</a>
+<a name='L297'></a><a href='#L297'>297</a>
+<a name='L298'></a><a href='#L298'>298</a>
+<a name='L299'></a><a href='#L299'>299</a>
+<a name='L300'></a><a href='#L300'>300</a>
+<a name='L301'></a><a href='#L301'>301</a>
+<a name='L302'></a><a href='#L302'>302</a>
+<a name='L303'></a><a href='#L303'>303</a>
+<a name='L304'></a><a href='#L304'>304</a>
+<a name='L305'></a><a href='#L305'>305</a>
+<a name='L306'></a><a href='#L306'>306</a>
+<a name='L307'></a><a href='#L307'>307</a>
+<a name='L308'></a><a href='#L308'>308</a>
+<a name='L309'></a><a href='#L309'>309</a>
+<a name='L310'></a><a href='#L310'>310</a>
+<a name='L311'></a><a href='#L311'>311</a>
+<a name='L312'></a><a href='#L312'>312</a>
+<a name='L313'></a><a href='#L313'>313</a>
+<a name='L314'></a><a href='#L314'>314</a>
+<a name='L315'></a><a href='#L315'>315</a>
+<a name='L316'></a><a href='#L316'>316</a>
+<a name='L317'></a><a href='#L317'>317</a>
+<a name='L318'></a><a href='#L318'>318</a>
+<a name='L319'></a><a href='#L319'>319</a>
+<a name='L320'></a><a href='#L320'>320</a>
+<a name='L321'></a><a href='#L321'>321</a>
+<a name='L322'></a><a href='#L322'>322</a>
+<a name='L323'></a><a href='#L323'>323</a>
+<a name='L324'></a><a href='#L324'>324</a>
+<a name='L325'></a><a href='#L325'>325</a>
+<a name='L326'></a><a href='#L326'>326</a>
+<a name='L327'></a><a href='#L327'>327</a>
+<a name='L328'></a><a href='#L328'>328</a>
+<a name='L329'></a><a href='#L329'>329</a>
+<a name='L330'></a><a href='#L330'>330</a>
+<a name='L331'></a><a href='#L331'>331</a>
+<a name='L332'></a><a href='#L332'>332</a>
+<a name='L333'></a><a href='#L333'>333</a>
+<a name='L334'></a><a href='#L334'>334</a>
+<a name='L335'></a><a href='#L335'>335</a>
+<a name='L336'></a><a href='#L336'>336</a>
+<a name='L337'></a><a href='#L337'>337</a>
+<a name='L338'></a><a href='#L338'>338</a>
+<a name='L339'></a><a href='#L339'>339</a>
+<a name='L340'></a><a href='#L340'>340</a>
+<a name='L341'></a><a href='#L341'>341</a>
+<a name='L342'></a><a href='#L342'>342</a>
+<a name='L343'></a><a href='#L343'>343</a>
+<a name='L344'></a><a href='#L344'>344</a>
+<a name='L345'></a><a href='#L345'>345</a>
+<a name='L346'></a><a href='#L346'>346</a>
+<a name='L347'></a><a href='#L347'>347</a>
+<a name='L348'></a><a href='#L348'>348</a>
+<a name='L349'></a><a href='#L349'>349</a>
+<a name='L350'></a><a href='#L350'>350</a>
+<a name='L351'></a><a href='#L351'>351</a>
+<a name='L352'></a><a href='#L352'>352</a>
+<a name='L353'></a><a href='#L353'>353</a>
+<a name='L354'></a><a href='#L354'>354</a>
+<a name='L355'></a><a href='#L355'>355</a>
+<a name='L356'></a><a href='#L356'>356</a>
+<a name='L357'></a><a href='#L357'>357</a>
+<a name='L358'></a><a href='#L358'>358</a>
+<a name='L359'></a><a href='#L359'>359</a>
+<a name='L360'></a><a href='#L360'>360</a>
+<a name='L361'></a><a href='#L361'>361</a>
+<a name='L362'></a><a href='#L362'>362</a>
+<a name='L363'></a><a href='#L363'>363</a>
+<a name='L364'></a><a href='#L364'>364</a>
+<a name='L365'></a><a href='#L365'>365</a>
+<a name='L366'></a><a href='#L366'>366</a>
+<a name='L367'></a><a href='#L367'>367</a>
+<a name='L368'></a><a href='#L368'>368</a>
+<a name='L369'></a><a href='#L369'>369</a>
+<a name='L370'></a><a href='#L370'>370</a>
+<a name='L371'></a><a href='#L371'>371</a>
+<a name='L372'></a><a href='#L372'>372</a>
+<a name='L373'></a><a href='#L373'>373</a>
+<a name='L374'></a><a href='#L374'>374</a>
+<a name='L375'></a><a href='#L375'>375</a>
+<a name='L376'></a><a href='#L376'>376</a>
+<a name='L377'></a><a href='#L377'>377</a>
+<a name='L378'></a><a href='#L378'>378</a>
+<a name='L379'></a><a href='#L379'>379</a>
+<a name='L380'></a><a href='#L380'>380</a>
+<a name='L381'></a><a href='#L381'>381</a>
+<a name='L382'></a><a href='#L382'>382</a>
+<a name='L383'></a><a href='#L383'>383</a>
+<a name='L384'></a><a href='#L384'>384</a>
+<a name='L385'></a><a href='#L385'>385</a>
+<a name='L386'></a><a href='#L386'>386</a>
+<a name='L387'></a><a href='#L387'>387</a>
+<a name='L388'></a><a href='#L388'>388</a>
+<a name='L389'></a><a href='#L389'>389</a>
+<a name='L390'></a><a href='#L390'>390</a>
+<a name='L391'></a><a href='#L391'>391</a>
+<a name='L392'></a><a href='#L392'>392</a>
+<a name='L393'></a><a href='#L393'>393</a>
+<a name='L394'></a><a href='#L394'>394</a>
+<a name='L395'></a><a href='#L395'>395</a>
+<a name='L396'></a><a href='#L396'>396</a>
+<a name='L397'></a><a href='#L397'>397</a>
+<a name='L398'></a><a href='#L398'>398</a>
+<a name='L399'></a><a href='#L399'>399</a>
+<a name='L400'></a><a href='#L400'>400</a>
+<a name='L401'></a><a href='#L401'>401</a>
+<a name='L402'></a><a href='#L402'>402</a>
+<a name='L403'></a><a href='#L403'>403</a>
+<a name='L404'></a><a href='#L404'>404</a>
+<a name='L405'></a><a href='#L405'>405</a>
+<a name='L406'></a><a href='#L406'>406</a>
+<a name='L407'></a><a href='#L407'>407</a>
+<a name='L408'></a><a href='#L408'>408</a>
+<a name='L409'></a><a href='#L409'>409</a>
+<a name='L410'></a><a href='#L410'>410</a>
+<a name='L411'></a><a href='#L411'>411</a>
+<a name='L412'></a><a href='#L412'>412</a>
+<a name='L413'></a><a href='#L413'>413</a>
+<a name='L414'></a><a href='#L414'>414</a>
+<a name='L415'></a><a href='#L415'>415</a>
+<a name='L416'></a><a href='#L416'>416</a>
+<a name='L417'></a><a href='#L417'>417</a>
+<a name='L418'></a><a href='#L418'>418</a>
+<a name='L419'></a><a href='#L419'>419</a>
+<a name='L420'></a><a href='#L420'>420</a>
+<a name='L421'></a><a href='#L421'>421</a>
+<a name='L422'></a><a href='#L422'>422</a>
+<a name='L423'></a><a href='#L423'>423</a>
+<a name='L424'></a><a href='#L424'>424</a>
+<a name='L425'></a><a href='#L425'>425</a>
+<a name='L426'></a><a href='#L426'>426</a></td><td class="line-coverage quiet"><span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span></td><td class="text"><pre class="prettyprint lang-js"><span class="cstat-no" title="statement not covered" ><span class="fstat-no" title="function not covered" ><span class="branch-0 cbranch-no" title="branch not covered" >// ============================================================================</span></span></span>
+<span class="cstat-no" title="statement not covered" >// Skill 配置 Schema 定义</span>
+<span class="cstat-no" title="statement not covered" >// 为每个 Skill 定义可配置项、类型、默认值、范围</span>
+<span class="cstat-no" title="statement not covered" >//</span>
+<span class="cstat-no" title="statement not covered" >// 动态注册改造：</span>
+<span class="cstat-no" title="statement not covered" >// - 现有 17 个 SkillConfig 移入 BUILTIN_SKILL_DEFAULTS 映射表（兜底 fields 定义）</span>
+<span class="cstat-no" title="statement not covered" >// - 新增 generateSkillConfigsFromEntries() 函数动态生成</span>
+<span class="cstat-no" title="statement not covered" >// - getSkillConfig() 和 getSkillDefaults() 适配动态数据源</span>
+<span class="cstat-no" title="statement not covered" >// ============================================================================</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >import type { SkillEntry } from '../store/useSkillRegistryStore'</span>
+<span class="cstat-no" title="statement not covered" >import { useSkillRegistryStore } from '../store/useSkillRegistryStore'</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/** 配置项类型 */</span>
+<span class="cstat-no" title="statement not covered" >export type ConfigType = 'toggle' | 'select' | 'slider' | 'text' | 'textarea' | 'number'</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/** 配置项定义 */</span>
+<span class="cstat-no" title="statement not covered" >export interface ConfigField {</span>
+<span class="cstat-no" title="statement not covered" >  /** 字段 key */</span>
+<span class="cstat-no" title="statement not covered" >  key: string</span>
+<span class="cstat-no" title="statement not covered" >  /** 显示标签 */</span>
+<span class="cstat-no" title="statement not covered" >  label: string</span>
+<span class="cstat-no" title="statement not covered" >  /** 类型 */</span>
+<span class="cstat-no" title="statement not covered" >  type: ConfigType</span>
+<span class="cstat-no" title="statement not covered" >  /** 默认值 */</span>
+<span class="cstat-no" title="statement not covered" >  defaultValue: unknown</span>
+<span class="cstat-no" title="statement not covered" >  /** 描述 */</span>
+<span class="cstat-no" title="statement not covered" >  description?: string</span>
+<span class="cstat-no" title="statement not covered" >  /** select 类型的选项 */</span>
+<span class="cstat-no" title="statement not covered" >  options?: Array&lt;{ label: string; value: unknown }&gt;</span>
+<span class="cstat-no" title="statement not covered" >  /** slider/number 类型的范围 */</span>
+<span class="cstat-no" title="statement not covered" >  min?: number</span>
+<span class="cstat-no" title="statement not covered" >  max?: number</span>
+<span class="cstat-no" title="statement not covered" >  step?: number</span>
+<span class="cstat-no" title="statement not covered" >  /** 单位（如 '%'、'ms'） */</span>
+<span class="cstat-no" title="statement not covered" >  unit?: string</span>
+<span class="cstat-no" title="statement not covered" >}</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/** Skill 配置定义 */</span>
+<span class="cstat-no" title="statement not covered" >export interface SkillConfig {</span>
+<span class="cstat-no" title="statement not covered" >  /** Skill ID（对应 skillType，camelCase 格式） */</span>
+<span class="cstat-no" title="statement not covered" >  skillType: string</span>
+<span class="cstat-no" title="statement not covered" >  /** Skill 显示名称 */</span>
+<span class="cstat-no" title="statement not covered" >  label: string</span>
+<span class="cstat-no" title="statement not covered" >  /** Skill 描述 */</span>
+<span class="cstat-no" title="statement not covered" >  description: string</span>
+<span class="cstat-no" title="statement not covered" >  /** 可配置项列表 */</span>
+<span class="cstat-no" title="statement not covered" >  fields: ConfigField[]</span>
+<span class="cstat-no" title="statement not covered" >}</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >// ============================================================================</span>
+<span class="cstat-no" title="statement not covered" >// 内置 Skill 默认配置（BUILTIN_SKILL_DEFAULTS）</span>
+<span class="cstat-no" title="statement not covered" >// 作为内置 Skill 的兜底 fields 定义</span>
+<span class="cstat-no" title="statement not covered" >// ============================================================================</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/** 内置 Skill 默认配置映射表 — skillType → fields 定义 */</span>
+<span class="cstat-no" title="statement not covered" >export const BUILTIN_SKILL_DEFAULTS: Record&lt;string, ConfigField[]&gt; = {</span>
+<span class="cstat-no" title="statement not covered" >  // --- 新架构 Skill ---</span>
+<span class="cstat-no" title="statement not covered" >  promptAssembly: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableIntro', label: 'Intro Section', type: 'toggle', defaultValue: true, description: '身份定义与安全指令' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableSystem', label: 'System Section', type: 'toggle', defaultValue: true, description: '工具权限与钩子规则' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableDoingTasks', label: 'Doing Tasks Section', type: 'toggle', defaultValue: true, description: '任务执行规则' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableActions', label: 'Actions Section', type: 'toggle', defaultValue: true, description: '爆炸半径感知' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableUsingTools', label: 'Using Tools Section', type: 'toggle', defaultValue: true, description: '工具使用优先级' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableToneStyle', label: 'Tone &amp; Style Section', type: 'toggle', defaultValue: true, description: '输出风格' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableOutputEfficiency', label: 'Output Efficiency Section', type: 'toggle', defaultValue: true, description: '输出效率' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableSessionGuidance', label: 'Session Guidance', type: 'toggle', defaultValue: true, description: 'Agent/Skill/验证智能体指导' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableMcpInstructions', label: 'MCP Instructions', type: 'toggle', defaultValue: true, description: 'MCP 服务器指令' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableScratchpad', label: 'Scratchpad', type: 'toggle', defaultValue: false, description: '临时文件目录' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableProactive', label: 'Proactive Mode', type: 'toggle', defaultValue: false, description: '自主运行模式' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'customAppend', label: '自定义追加', type: 'textarea', defaultValue: '', description: '追加到系统提示词末尾的自定义文本' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  promptCache: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableCache', label: '启用缓存', type: 'toggle', defaultValue: true, description: '使用静态/动态边界分割缓存' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'globalCacheScope', label: '全局缓存范围', type: 'toggle', defaultValue: false, description: '跨会话共享缓存前缀' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'cacheBreakDetection', label: '缓存断裂检测', type: 'toggle', defaultValue: true, description: '检测缓存命中失败' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  contextHygiene: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'compactionThreshold', label: '压缩阈值', type: 'slider', defaultValue: 70, min: 30, max: 95, step: 5, unit: '%', description: 'token 使用量超过此阈值时触发压缩' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'emergencyThreshold', label: '紧急阈值', type: 'slider', defaultValue: 90, min: 60, max: 99, step: 5, unit: '%', description: '紧急压缩阈值' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'preserveRecentTurns', label: '保留最近轮数', type: 'number', defaultValue: 3, min: 1, max: 20, description: '压缩时保留的最近对话轮数' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'preserveToolResults', label: '保留工具结果', type: 'toggle', defaultValue: true, description: '压缩时保留最近的工具调用结果' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  skillWorkflow: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'maxSkillCommands', label: '最大 Skill 数', type: 'number', defaultValue: 20, min: 1, max: 100, description: 'Skill 命令列表上限' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'blockingInvocation', label: '阻塞调用', type: 'toggle', defaultValue: true, description: 'Skill 调用默认阻塞' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  behaviorInstitution: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableDoRules', label: 'Do 规则', type: 'toggle', defaultValue: true, description: '注入"应该做"规则到系统提示词' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableDontRules', label: "Don't 规则", type: 'toggle', defaultValue: true, description: '注入"不应该做"规则到系统提示词' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableEscalationTriggers', label: '升级触发器', type: 'toggle', defaultValue: true, description: '定义何时升级到用户确认' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'honestyRequirement', label: '诚实要求', type: 'toggle', defaultValue: true, description: '不谎报测试结果' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'customRules', label: '自定义规则', type: 'textarea', defaultValue: '', description: "追加自定义 do/don't 规则（每行一条，以 DO: 或 DONT: 开头）" },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  blastRadiusPermission: [</span>
+<span class="cstat-no" title="statement not covered" >    {</span>
+<span class="cstat-no" title="statement not covered" >      key: 'defaultMode',</span>
+<span class="cstat-no" title="statement not covered" >      label: '默认权限模式',</span>
+<span class="cstat-no" title="statement not covered" >      type: 'select',</span>
+<span class="cstat-no" title="statement not covered" >      defaultValue: 'default',</span>
+<span class="cstat-no" title="statement not covered" >      options: [</span>
+<span class="cstat-no" title="statement not covered" >        { label: '默认（按工具类型）', value: 'default' },</span>
+<span class="cstat-no" title="statement not covered" >        { label: '宽松（自动允许更多）', value: 'permissive' },</span>
+<span class="cstat-no" title="statement not covered" >        { label: '严格（需确认更多）', value: 'strict' },</span>
+<span class="cstat-no" title="statement not covered" >      ],</span>
+<span class="cstat-no" title="statement not covered" >      description: '权限评估的默认模式',</span>
+<span class="cstat-no" title="statement not covered" >    },</span>
+<span class="cstat-no" title="statement not covered" >    {</span>
+<span class="cstat-no" title="statement not covered" >      key: 'bashPermission',</span>
+<span class="cstat-no" title="statement not covered" >      label: 'Bash 命令权限',</span>
+<span class="cstat-no" title="statement not covered" >      type: 'select',</span>
+<span class="cstat-no" title="statement not covered" >      defaultValue: 'confirm',</span>
+<span class="cstat-no" title="statement not covered" >      options: [</span>
+<span class="cstat-no" title="statement not covered" >        { label: '自动允许', value: 'allow' },</span>
+<span class="cstat-no" title="statement not covered" >        { label: '需确认', value: 'confirm' },</span>
+<span class="cstat-no" title="statement not covered" >        { label: '拒绝', value: 'deny' },</span>
+<span class="cstat-no" title="statement not covered" >      ],</span>
+<span class="cstat-no" title="statement not covered" >    },</span>
+<span class="cstat-no" title="statement not covered" >    {</span>
+<span class="cstat-no" title="statement not covered" >      key: 'fileWritePermission',</span>
+<span class="cstat-no" title="statement not covered" >      label: '文件写入权限',</span>
+<span class="cstat-no" title="statement not covered" >      type: 'select',</span>
+<span class="cstat-no" title="statement not covered" >      defaultValue: 'confirm',</span>
+<span class="cstat-no" title="statement not covered" >      options: [</span>
+<span class="cstat-no" title="statement not covered" >        { label: '自动允许', value: 'allow' },</span>
+<span class="cstat-no" title="statement not covered" >        { label: '需确认', value: 'confirm' },</span>
+<span class="cstat-no" title="statement not covered" >        { label: '拒绝', value: 'deny' },</span>
+<span class="cstat-no" title="statement not covered" >      ],</span>
+<span class="cstat-no" title="statement not covered" >    },</span>
+<span class="cstat-no" title="statement not covered" >    {</span>
+<span class="cstat-no" title="statement not covered" >      key: 'fileDeletePermission',</span>
+<span class="cstat-no" title="statement not covered" >      label: '文件删除权限',</span>
+<span class="cstat-no" title="statement not covered" >      type: 'select',</span>
+<span class="cstat-no" title="statement not covered" >      defaultValue: 'deny',</span>
+<span class="cstat-no" title="statement not covered" >      options: [</span>
+<span class="cstat-no" title="statement not covered" >        { label: '自动允许', value: 'allow' },</span>
+<span class="cstat-no" title="statement not covered" >        { label: '需确认', value: 'confirm' },</span>
+<span class="cstat-no" title="statement not covered" >        { label: '拒绝', value: 'deny' },</span>
+<span class="cstat-no" title="statement not covered" >      ],</span>
+<span class="cstat-no" title="statement not covered" >    },</span>
+<span class="cstat-no" title="statement not covered" >    {</span>
+<span class="cstat-no" title="statement not covered" >      key: 'gitPushPermission',</span>
+<span class="cstat-no" title="statement not covered" >      label: 'Git Push 权限',</span>
+<span class="cstat-no" title="statement not covered" >      type: 'select',</span>
+<span class="cstat-no" title="statement not covered" >      defaultValue: 'deny',</span>
+<span class="cstat-no" title="statement not covered" >      options: [</span>
+<span class="cstat-no" title="statement not covered" >        { label: '自动允许', value: 'allow' },</span>
+<span class="cstat-no" title="statement not covered" >        { label: '需确认', value: 'confirm' },</span>
+<span class="cstat-no" title="statement not covered" >        { label: '拒绝', value: 'deny' },</span>
+<span class="cstat-no" title="statement not covered" >      ],</span>
+<span class="cstat-no" title="statement not covered" >    },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  hookGovernance: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'hookTimeout', label: '钩子超时', type: 'number', defaultValue: 5000, min: 1000, max: 30000, step: 1000, unit: 'ms', description: '钩子执行超时时间' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'nonFatalErrors', label: '非致命错误', type: 'toggle', defaultValue: true, description: '钩子失败不阻塞主流程' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'hookCannotBypassPermission', label: '钩子不可绕过权限', type: 'toggle', defaultValue: true, description: '钩子不能修改权限决策' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  toolRuntimePipeline: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableInputValidation', label: '输入验证', type: 'toggle', defaultValue: true, description: '验证工具输入参数' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enablePreHooks', label: '前置钩子', type: 'toggle', defaultValue: true, description: '执行前置钩子' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enablePostHooks', label: '后置钩子', type: 'toggle', defaultValue: true, description: '执行后置钩子' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableErrorClassification', label: '错误分类', type: 'toggle', defaultValue: true, description: '对工具错误进行分类' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'toolTimeout', label: '工具超时', type: 'number', defaultValue: 120000, min: 10000, max: 600000, step: 10000, unit: 'ms', description: '单个工具调用超时' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  multiAgentOrchestration: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'maxSubAgents', label: '最大子智能体数', type: 'number', defaultValue: 5, min: 1, max: 20, description: '同时运行的最大子智能体数量' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'autoDelegate', label: '自动委派', type: 'toggle', defaultValue: false, description: '自动将任务委派给子智能体' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'recordTranscripts', label: '记录转录', type: 'toggle', defaultValue: true, description: '记录子智能体的完整对话' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  agentLifecycle: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'contextTrimRatio', label: '上下文裁剪比例', type: 'slider', defaultValue: 50, min: 10, max: 90, step: 10, unit: '%', description: '子智能体继承的上下文比例' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'autoCleanup', label: '自动清理', type: 'toggle', defaultValue: true, description: '子智能体完成后自动清理资源' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  mcpIntegration: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'connectionTimeout', label: '连接超时', type: 'number', defaultValue: 10000, min: 1000, max: 60000, step: 1000, unit: 'ms', description: 'MCP 服务器连接超时' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableDeltaMode', label: '增量模式', type: 'toggle', defaultValue: true, description: 'MCP 指令增量更新（避免缓存失效）' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'autoReconnect', label: '自动重连', type: 'toggle', defaultValue: true, description: 'MCP 连接断开时自动重连' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  verificationAgent: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'autoVerify', label: '自动验证', type: 'toggle', defaultValue: false, description: '非平凡实现自动触发验证' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'verificationThreshold', label: '验证阈值', type: 'number', defaultValue: 3, min: 1, max: 10, description: '编辑文件数超过此值时触发验证' },</span>
+<span class="cstat-no" title="statement not covered" >    {</span>
+<span class="cstat-no" title="statement not covered" >      key: 'strictness',</span>
+<span class="cstat-no" title="statement not covered" >      label: '验证严格度',</span>
+<span class="cstat-no" title="statement not covered" >      type: 'select',</span>
+<span class="cstat-no" title="statement not covered" >      defaultValue: 'normal',</span>
+<span class="cstat-no" title="statement not covered" >      options: [</span>
+<span class="cstat-no" title="statement not covered" >        { label: '宽松', value: 'lenient' },</span>
+<span class="cstat-no" title="statement not covered" >        { label: '正常', value: 'normal' },</span>
+<span class="cstat-no" title="statement not covered" >        { label: '严格', value: 'strict' },</span>
+<span class="cstat-no" title="statement not covered" >      ],</span>
+<span class="cstat-no" title="statement not covered" >    },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'runBuild', label: '运行构建', type: 'toggle', defaultValue: true, description: '验证时运行构建检查' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'runTests', label: '运行测试', type: 'toggle', defaultValue: true, description: '验证时运行测试' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >  // --- 旧架构 Skill ---</span>
+<span class="cstat-no" title="statement not covered" >  compress: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'budgetThreshold', label: '预算阈值', type: 'number', defaultValue: 30000, min: 10000, max: 100000, step: 5000, unit: 'tokens', description: '工具结果持久化阈值' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  errorRecovery: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'maxRetries', label: '最大重试次数', type: 'number', defaultValue: 3, min: 1, max: 10, description: '工具调用失败后的最大重试次数' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'retryDelay', label: '重试延迟', type: 'number', defaultValue: 1000, min: 0, max: 10000, step: 500, unit: 'ms', description: '重试之间的延迟' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  toolExecution: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'parallelCalls', label: '并行调用', type: 'toggle', defaultValue: true, description: '允许并行调用多个工具' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'maxParallelCalls', label: '最大并行数', type: 'number', defaultValue: 5, min: 1, max: 20, description: '最大并行工具调用数' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  systemPrompt: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'maxPromptLength', label: '最大提示词长度', type: 'number', defaultValue: 80000, min: 10000, max: 200000, step: 10000, unit: 'chars', description: '系统提示词最大长度' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  permission: [</span>
+<span class="cstat-no" title="statement not covered" >    {</span>
+<span class="cstat-no" title="statement not covered" >      key: 'defaultPermission',</span>
+<span class="cstat-no" title="statement not covered" >      label: '默认权限',</span>
+<span class="cstat-no" title="statement not covered" >      type: 'select',</span>
+<span class="cstat-no" title="statement not covered" >      defaultValue: 'confirm',</span>
+<span class="cstat-no" title="statement not covered" >      options: [</span>
+<span class="cstat-no" title="statement not covered" >        { label: '允许', value: 'allow' },</span>
+<span class="cstat-no" title="statement not covered" >        { label: '需确认', value: 'confirm' },</span>
+<span class="cstat-no" title="statement not covered" >        { label: '拒绝', value: 'deny' },</span>
+<span class="cstat-no" title="statement not covered" >      ],</span>
+<span class="cstat-no" title="statement not covered" >    },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >  postProcess: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'stripThinkingTags', label: '移除思考标签', type: 'toggle', defaultValue: true, description: '移除 &lt;thinking&gt; 标签' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >  // --- prompt-optimize ---</span>
+<span class="cstat-no" title="statement not covered" >  promptOptimize: [</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'enableOptimization', label: '启用优化', type: 'toggle', defaultValue: true, description: '自动优化提示词' },</span>
+<span class="cstat-no" title="statement not covered" >    { key: 'optimizationLevel', label: '优化级别', type: 'select', defaultValue: 'normal', options: [</span>
+<span class="cstat-no" title="statement not covered" >      { label: '轻度', value: 'light' },</span>
+<span class="cstat-no" title="statement not covered" >      { label: '正常', value: 'normal' },</span>
+<span class="cstat-no" title="statement not covered" >      { label: '深度', value: 'deep' },</span>
+<span class="cstat-no" title="statement not covered" >    ], description: '提示词优化深度' },</span>
+<span class="cstat-no" title="statement not covered" >  ],</span>
+<span class="cstat-no" title="statement not covered" >}</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >// ============================================================================</span>
+<span class="cstat-no" title="statement not covered" >// 动态配置生成</span>
+<span class="cstat-no" title="statement not covered" >// ============================================================================</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/**</span>
+<span class="cstat-no" title="statement not covered" > * 从 SkillEntry 列表动态生成 SkillConfig 数组</span>
+<span class="cstat-no" title="statement not covered" > *</span>
+<span class="cstat-no" title="statement not covered" > * 生成规则：</span>
+<span class="cstat-no" title="statement not covered" > * - 优先使用 manifest.fields</span>
+<span class="cstat-no" title="statement not covered" > * - 兜底使用 BUILTIN_SKILL_DEFAULTS 中的 fields</span>
+<span class="cstat-no" title="statement not covered" > * - skillType 使用 kebabToCamel 转换</span>
+<span class="cstat-no" title="statement not covered" > *</span>
+<span class="cstat-no" title="statement not covered" > * @param entries - Skill 注册条目列表</span>
+<span class="cstat-no" title="statement not covered" > * @returns SkillConfig 数组</span>
+<span class="cstat-no" title="statement not covered" > */</span>
+<span class="cstat-no" title="statement not covered" >export function generateSkillConfigsFromEntries(entries: SkillEntry[]): SkillConfig[] {</span>
+<span class="cstat-no" title="statement not covered" >  return entries</span>
+<span class="cstat-no" title="statement not covered" >    .filter((e) =&gt; !e.disabled)</span>
+<span class="cstat-no" title="statement not covered" >    .map((entry) =&gt; {</span>
+<span class="cstat-no" title="statement not covered" >      const { manifest } = entry</span>
+<span class="cstat-no" title="statement not covered" >      // subType 优先使用 entry.subType（后端 API 已计算），兜底使用 manifest.id</span>
+<span class="cstat-no" title="statement not covered" >      const skillType = entry.subType ?? manifest.id</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >      // 优先使用 manifest.fields，兜底使用 BUILTIN_SKILL_DEFAULTS</span>
+<span class="cstat-no" title="statement not covered" >      const fields = (manifest.fields &amp;&amp; manifest.fields.length &gt; 0)</span>
+<span class="cstat-no" title="statement not covered" >        ? manifest.fields</span>
+<span class="cstat-no" title="statement not covered" >        : (BUILTIN_SKILL_DEFAULTS[skillType] ?? [])</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >      return {</span>
+<span class="cstat-no" title="statement not covered" >        skillType,</span>
+<span class="cstat-no" title="statement not covered" >        label: manifest.label || manifest.id,</span>
+<span class="cstat-no" title="statement not covered" >        description: manifest.description || '',</span>
+<span class="cstat-no" title="statement not covered" >        fields,</span>
+<span class="cstat-no" title="statement not covered" >      }</span>
+<span class="cstat-no" title="statement not covered" >    })</span>
+<span class="cstat-no" title="statement not covered" >}</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >// ============================================================================</span>
+<span class="cstat-no" title="statement not covered" >// 向后兼容的静态配置（从 BUILTIN_SKILL_DEFAULTS 生成）</span>
+<span class="cstat-no" title="statement not covered" >// ============================================================================</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/** 所有 Skill 配置定义 — 从 BUILTIN_SKILL_DEFAULTS 静态生成，保持向后兼容 */</span>
+<span class="cstat-no" title="statement not covered" >export const SKILL_CONFIGS: SkillConfig[] = Object.entries(BUILTIN_SKILL_DEFAULTS).map(</span>
+<span class="cstat-no" title="statement not covered" >  ([skillType, fields]) =&gt; ({</span>
+<span class="cstat-no" title="statement not covered" >    skillType,</span>
+<span class="cstat-no" title="statement not covered" >    label: getLabelForSkillType(skillType),</span>
+<span class="cstat-no" title="statement not covered" >    description: getDescriptionForSkillType(skillType),</span>
+<span class="cstat-no" title="statement not covered" >    fields,</span>
+<span class="cstat-no" title="statement not covered" >  }),</span>
+<span class="cstat-no" title="statement not covered" >)</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/** 按 skillType 查找配置的索引 */</span>
+<span class="cstat-no" title="statement not covered" >const CONFIG_MAP = new Map&lt;string, SkillConfig&gt;(</span>
+<span class="cstat-no" title="statement not covered" >  SKILL_CONFIGS.map((config) =&gt; [config.skillType, config]),</span>
+<span class="cstat-no" title="statement not covered" >)</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/** 动态配置缓存（避免每次调用重新生成） */</span>
+<span class="cstat-no" title="statement not covered" >let dynamicConfigCache: Map&lt;string, SkillConfig&gt; | null = null</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/** 获取动态配置映射 */</span>
+<span class="cstat-no" title="statement not covered" >function getDynamicConfigMap(): Map&lt;string, SkillConfig&gt; {</span>
+<span class="cstat-no" title="statement not covered" >  return dynamicConfigCache ?? CONFIG_MAP</span>
+<span class="cstat-no" title="statement not covered" >}</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/** 清除动态配置缓存（当 entries 变化时调用） */</span>
+<span class="cstat-no" title="statement not covered" >export function invalidateDynamicConfigCache(): void {</span>
+<span class="cstat-no" title="statement not covered" >  dynamicConfigCache = null</span>
+<span class="cstat-no" title="statement not covered" >}</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >// ===== zustand 订阅初始化 =====</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/** zustand 订阅取消函数 */</span>
+<span class="cstat-no" title="statement not covered" >let unsubscribe: (() =&gt; void) | null = null</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/**</span>
+<span class="cstat-no" title="statement not covered" > * 初始化 skill-configs 与 useSkillRegistryStore 的订阅关系</span>
+<span class="cstat-no" title="statement not covered" > *</span>
+<span class="cstat-no" title="statement not covered" > * 使用 zustand subscribe 替代 globalThis.__updateDynamicConfigCache__，</span>
+<span class="cstat-no" title="statement not covered" > * 当 entries 变更时自动更新动态配置缓存。</span>
+<span class="cstat-no" title="statement not covered" > * 应在应用入口（App.tsx 或 main.tsx）中调用一次。</span>
+<span class="cstat-no" title="statement not covered" > */</span>
+<span class="cstat-no" title="statement not covered" >export function initSkillConfigsSubscription(): void {</span>
+<span class="cstat-no" title="statement not covered" >  if (unsubscribe) return // 避免重复订阅</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >  unsubscribe = useSkillRegistryStore.subscribe((state) =&gt; {</span>
+<span class="cstat-no" title="statement not covered" >    // entries 变更时更新动态配置缓存</span>
+<span class="cstat-no" title="statement not covered" >    const configs = generateSkillConfigsFromEntries(state.entries)</span>
+<span class="cstat-no" title="statement not covered" >    dynamicConfigCache = new Map(configs.map((c) =&gt; [c.skillType, c]))</span>
+<span class="cstat-no" title="statement not covered" >  })</span>
+<span class="cstat-no" title="statement not covered" >}</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/**</span>
+<span class="cstat-no" title="statement not covered" > * 按 skillType 查找配置</span>
+<span class="cstat-no" title="statement not covered" > *</span>
+<span class="cstat-no" title="statement not covered" > * 优先从动态配置中查找，兜底使用静态配置。</span>
+<span class="cstat-no" title="statement not covered" > * 支持 kebab-case 自动转换为 camelCase 查找。</span>
+<span class="cstat-no" title="statement not covered" > */</span>
+<span class="cstat-no" title="statement not covered" >export function getSkillConfig(skillType: string): SkillConfig | undefined {</span>
+<span class="cstat-no" title="statement not covered" >  const dynamicMap = getDynamicConfigMap()</span>
+<span class="cstat-no" title="statement not covered" >  // 先直接查找</span>
+<span class="cstat-no" title="statement not covered" >  const result = dynamicMap.get(skillType) ?? CONFIG_MAP.get(skillType)</span>
+<span class="cstat-no" title="statement not covered" >  if (result) return result</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >  // kebab-case → camelCase 转换后重试</span>
+<span class="cstat-no" title="statement not covered" >  const camelCaseKey = kebabToCamel(skillType)</span>
+<span class="cstat-no" title="statement not covered" >  if (camelCaseKey !== skillType) {</span>
+<span class="cstat-no" title="statement not covered" >    return dynamicMap.get(camelCaseKey) ?? CONFIG_MAP.get(camelCaseKey)</span>
+<span class="cstat-no" title="statement not covered" >  }</span>
+<span class="cstat-no" title="statement not covered" >  return undefined</span>
+<span class="cstat-no" title="statement not covered" >}</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/**</span>
+<span class="cstat-no" title="statement not covered" > * 获取 Skill 的默认配置值</span>
+<span class="cstat-no" title="statement not covered" > *</span>
+<span class="cstat-no" title="statement not covered" > * 优先从动态配置中获取，兜底使用静态配置</span>
+<span class="cstat-no" title="statement not covered" > */</span>
+<span class="cstat-no" title="statement not covered" >export function getSkillDefaults(skillType: string): Record&lt;string, unknown&gt; {</span>
+<span class="cstat-no" title="statement not covered" >  const config = getSkillConfig(skillType)</span>
+<span class="cstat-no" title="statement not covered" >  if (!config) return {}</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >  const defaults: Record&lt;string, unknown&gt; = {}</span>
+<span class="cstat-no" title="statement not covered" >  for (const field of config.fields) {</span>
+<span class="cstat-no" title="statement not covered" >    defaults[field.key] = field.defaultValue</span>
+<span class="cstat-no" title="statement not covered" >  }</span>
+<span class="cstat-no" title="statement not covered" >  return defaults</span>
+<span class="cstat-no" title="statement not covered" >}</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >// ===== 辅助函数 =====</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/** kebab-case 转 camelCase */</span>
+<span class="cstat-no" title="statement not covered" >export function kebabToCamel(str: string): string {</span>
+<span class="cstat-no" title="statement not covered" >  return str.replace(/-([a-z])/g, (_, c) =&gt; c.toUpperCase())</span>
+<span class="cstat-no" title="statement not covered" >}</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/** 根据 skillType 获取显示名称 */</span>
+<span class="cstat-no" title="statement not covered" >function getLabelForSkillType(skillType: string): string {</span>
+<span class="cstat-no" title="statement not covered" >  const labelMap: Record&lt;string, string&gt; = {</span>
+<span class="cstat-no" title="statement not covered" >    promptAssembly: '提示词组装架构',</span>
+<span class="cstat-no" title="statement not covered" >    promptCache: '提示词缓存经济学',</span>
+<span class="cstat-no" title="statement not covered" >    contextHygiene: '上下文卫生系统',</span>
+<span class="cstat-no" title="statement not covered" >    skillWorkflow: '技能工作流打包',</span>
+<span class="cstat-no" title="statement not covered" >    behaviorInstitution: '行为制度化',</span>
+<span class="cstat-no" title="statement not covered" >    blastRadiusPermission: '爆炸半径权限',</span>
+<span class="cstat-no" title="statement not covered" >    hookGovernance: '钩子治理层',</span>
+<span class="cstat-no" title="statement not covered" >    toolRuntimePipeline: '工具运行时管道',</span>
+<span class="cstat-no" title="statement not covered" >    multiAgentOrchestration: '多智能体编排',</span>
+<span class="cstat-no" title="statement not covered" >    agentLifecycle: '智能体生命周期管理',</span>
+<span class="cstat-no" title="statement not covered" >    mcpIntegration: 'MCP 集成平面',</span>
+<span class="cstat-no" title="statement not covered" >    verificationAgent: '验证智能体',</span>
+<span class="cstat-no" title="statement not covered" >    compress: '压缩',</span>
+<span class="cstat-no" title="statement not covered" >    errorRecovery: '错误恢复',</span>
+<span class="cstat-no" title="statement not covered" >    toolExecution: '工具执行',</span>
+<span class="cstat-no" title="statement not covered" >    systemPrompt: '系统提示',</span>
+<span class="cstat-no" title="statement not covered" >    permission: '权限',</span>
+<span class="cstat-no" title="statement not covered" >    postProcess: '消息后处理',</span>
+<span class="cstat-no" title="statement not covered" >    promptOptimize: '提示词优化',</span>
+<span class="cstat-no" title="statement not covered" >  }</span>
+<span class="cstat-no" title="statement not covered" >  return labelMap[skillType] ?? skillType</span>
+<span class="cstat-no" title="statement not covered" >}</span>
+<span class="cstat-no" title="statement not covered" ></span>
+<span class="cstat-no" title="statement not covered" >/** 根据 skillType 获取描述 */</span>
+<span class="cstat-no" title="statement not covered" >function getDescriptionForSkillType(skillType: string): string {</span>
+<span class="cstat-no" title="statement not covered" >  const descMap: Record&lt;string, string&gt; = {</span>
+<span class="cstat-no" title="statement not covered" >    promptAssembly: '动态组装与拼接提示词片段',</span>
+<span class="cstat-no" title="statement not covered" >    promptCache: '缓存提示词以降低 token 成本',</span>
+<span class="cstat-no" title="statement not covered" >    contextHygiene: '清理与维护上下文窗口质量',</span>
+<span class="cstat-no" title="statement not covered" >    skillWorkflow: '将技能打包为可复用工作流',</span>
+<span class="cstat-no" title="statement not covered" >    behaviorInstitution: '将行为规范制度化并强制执行',</span>
+<span class="cstat-no" title="statement not covered" >    blastRadiusPermission: '限制操作的影响范围与权限边界',</span>
+<span class="cstat-no" title="statement not covered" >    hookGovernance: '管理生命周期钩子的注册与执行',</span>
+<span class="cstat-no" title="statement not covered" >    toolRuntimePipeline: '工具调用的运行时管道与调度',</span>
+<span class="cstat-no" title="statement not covered" >    multiAgentOrchestration: '协调多个智能体协同工作',</span>
+<span class="cstat-no" title="statement not covered" >    agentLifecycle: '管理智能体的创建、销毁与状态转换',</span>
+<span class="cstat-no" title="statement not covered" >    mcpIntegration: 'Model Context Protocol 集成与通信',</span>
+<span class="cstat-no" title="statement not covered" >    verificationAgent: '验证输出结果的质量与安全性',</span>
+<span class="cstat-no" title="statement not covered" >    compress: '压缩上下文窗口',</span>
+<span class="cstat-no" title="statement not covered" >    errorRecovery: '错误检测与恢复',</span>
+<span class="cstat-no" title="statement not covered" >    toolExecution: '工具调用执行',</span>
+<span class="cstat-no" title="statement not covered" >    systemPrompt: '系统提示词注入',</span>
+<span class="cstat-no" title="statement not covered" >    permission: '权限检查与控制',</span>
+<span class="cstat-no" title="statement not covered" >    postProcess: '消息后处理',</span>
+<span class="cstat-no" title="statement not covered" >    promptOptimize: '优化提示词以提升 LLM 输出质量',</span>
+<span class="cstat-no" title="statement not covered" >  }</span>
+<span class="cstat-no" title="statement not covered" >  return descMap[skillType] ?? ''</span>
+<span class="cstat-no" title="statement not covered" >}</span>
+&nbsp;</pre></td></tr></table></pre>
+
+                <div class='push'></div><!-- for sticky footer -->
+            </div><!-- /wrapper -->
+            <div class='footer quiet pad2 space-top1 center small'>
+                Code coverage generated by
+                <a href="https://istanbul.js.org/" target="_blank" rel="noopener noreferrer">istanbul</a>
+                at 2026-07-12T11:06:11.181Z
+            </div>
+        <script src="../../prettify.js"></script>
+        <script>
+            window.onload = function () {
+                prettyPrint();
+            };
+        </script>
+        <script src="../../sorter.js"></script>
+        <script src="../../block-navigation.js"></script>
+    </body>
+</html>
+    

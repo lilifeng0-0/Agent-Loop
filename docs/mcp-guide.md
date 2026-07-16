@@ -1,6 +1,6 @@
 # MCP 服务器配置和使用指南
 
-> skill-canvas V2 — MCP（Model Context Protocol）协议支持
+> EvoForge V2 — MCP（Model Context Protocol）协议支持
 
 ## 目录
 
@@ -18,7 +18,7 @@
 
 ## MCP 协议简介
 
-MCP（Model Context Protocol）是由 Anthropic 定义的开放协议，用于 LLM 应用与外部工具/资源之间的标准化通信。skill-canvas 作为 MCP 客户端，可以连接外部 MCP 服务器，发现并调用其提供的工具、资源和 Prompt 模板。
+MCP（Model Context Protocol）是由 Anthropic 定义的开放协议，用于 LLM 应用与外部工具/资源之间的标准化通信。EvoForge 作为 MCP 客户端，可以连接外部 MCP 服务器，发现并调用其提供的工具、资源和 Prompt 模板。
 
 ### 核心概念
 
@@ -63,7 +63,7 @@ sequenceDiagram
 MCP 服务器通过 `AgentLoopConfig.mcpServers` 字段配置：
 
 ```typescript
-import { AgentLoop } from 'skill-canvas'
+import { AgentLoop } from 'EvoForge'
 
 const loop = new AgentLoop({
   modelConfig: { model: 'claude-sonnet-4-20250514', maxTokens: 8192 },
@@ -273,7 +273,7 @@ Agent 调用 mcp__filesystem__read_file
 
 ### 工具 Schema 转换
 
-MCP 服务器返回的工具定义（JSON Schema 格式）自动转换为 skill-canvas 内部的 ToolDefinition 格式：
+MCP 服务器返回的工具定义（JSON Schema 格式）自动转换为 EvoForge 内部的 ToolDefinition 格式：
 
 ```typescript
 // MCP 工具定义（从服务器发现）

@@ -10,8 +10,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { createLogger } from '../utils/logger'
-import { MESSAGE_BUS_THRESHOLDS } from '../config/thresholds'
+import { createLogger } from '../utils/logger.js'
+import { MESSAGE_BUS_THRESHOLDS } from '../config/thresholds.js'
 
 const logger = createLogger('MessageBus')
 
@@ -31,6 +31,19 @@ export interface BusMessage {
 
 /** 消息处理器 */
 export type MessageHandler = (message: BusMessage) => void | Promise<void>
+
+/**
+ * MessageBus 配置
+ */
+export interface MessageBusConfig {
+  /** 消息历史上限，默认 1000 */
+  maxHistorySize?: number
+  /** handler 执行超时时间（毫秒），默认 30000（30秒） */
+  handlerTimeoutMs?: number
+}
+
+/** handler 超时默认值（30秒） */
+const DEFAULT_HANDLER_TIMEOUT_MS = 30000
 
 /**
  * MessageBus — Agent 间通信总线
@@ -74,14 +87,19 @@ export class MessageBus {
   /** 历史上限 */
   private readonly maxHistorySize: number
 
+  /** handler 执行超时时间（毫秒） */
+  private readonly handlerTimeoutMs: number
+
   /**
    * 创建 MessageBus 实例
    *
    * @param config - 可选配置
    * @param config.maxHistorySize - 消息历史上限，默认 1000
+   * @param config.handlerTimeoutMs - handler 执行超时时间（毫秒），默认 30000
    */
-  constructor(config?: { maxHistorySize?: number }) {
+  constructor(config?: MessageBusConfig) {
     this.maxHistorySize = config?.maxHistorySize ?? MESSAGE_BUS_THRESHOLDS.DEFAULT_MAX_HISTORY_SIZE
+    this.handlerTimeoutMs = config?.handlerTimeoutMs ?? DEFAULT_HANDLER_TIMEOUT_MS
   }
 
   /**
@@ -134,14 +152,21 @@ export class MessageBus {
       handlers.push(monitor)
     }
 
-    // 调用所有 handler（await 异步 handler）
-    const promises: (void | Promise<void>)[] = []
+    // 调用所有 handler（await 异步 handler，带超时保护）
+    const promises: Promise<void>[] = []
     for (const handler of handlers) {
       if (handler) {
         try {
           const result = handler(message)
           if (result instanceof Promise) {
-            promises.push(result)
+            // 为异步 handler 添加超时保护，防止慢 handler 阻塞消息总线
+            const timeoutPromise = new Promise<void>((_resolve, reject) => {
+              setTimeout(() => {
+                reject(new Error(`handler 执行超时 (${this.handlerTimeoutMs}ms)`))
+              }, this.handlerTimeoutMs)
+            })
+            const racePromise = Promise.race([result, timeoutPromise])
+            promises.push(racePromise)
           }
         } catch (error) {
           logger.warn(
@@ -153,7 +178,16 @@ export class MessageBus {
     }
 
     if (promises.length > 0) {
-      await Promise.allSettled(promises)
+      const results = await Promise.allSettled(promises)
+      // 检查超时和错误，记录 warn 日志但不阻塞
+      for (const settledResult of results) {
+        if (settledResult.status === 'rejected') {
+          logger.warn(
+            `异步 handler 执行失败 (channel=${channel}, senderId=${senderId}):`,
+            settledResult.reason instanceof Error ? settledResult.reason.message : String(settledResult.reason),
+          )
+        }
+      }
     }
   }
 

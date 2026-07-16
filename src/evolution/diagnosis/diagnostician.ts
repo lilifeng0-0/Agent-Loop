@@ -12,9 +12,9 @@ import type {
   DiagnosisCategory,
   FailureDiagnostician as IFailureDiagnostician,
   FailureLog,
-} from '../../types/diagnosis'
-import type { AttributionResult } from '../../types/attribution'
-import { getConfig } from '../../config/loader'
+} from '../../types/diagnosis.js'
+import type { AttributionResult } from '../../types/attribution.js'
+import { getConfig } from '../../config/loader.js'
 
 const DEFAULT_SEVERITY = getConfig().evolution.defaultSeverity
 

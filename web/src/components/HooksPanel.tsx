@@ -10,7 +10,7 @@
  * @module components/HooksPanel
  */
 
-import { useEffect, useCallback, useState } from 'react'
+import { useEffect, useCallback, useState, useRef } from 'react'
 import { useV2Store } from '../store/useV2Store'
 import { wsClient } from '../services/ws-client'
 import { HookCard, HookLogEntry } from './HookCard'
@@ -54,6 +54,17 @@ export function HooksPanel() {
 
   // Tab 按钮悬停状态
   const [hoveredTab, setHoveredTab] = useState<'config' | 'logs' | null>(null)
+
+  // P2-45: 日志区域自动滚动到底部
+  const logsContainerRef = useRef<HTMLDivElement>(null)
+  const shouldAutoScrollRef = useRef(true)
+
+  // 日志更新时自动滚动到底部
+  useEffect(() => {
+    if (showLogs && shouldAutoScrollRef.current && logsContainerRef.current) {
+      logsContainerRef.current.scrollTop = logsContainerRef.current.scrollHeight
+    }
+  }, [hookLogs, showLogs])
 
   // 初始化加载 Hook 配置
   useEffect(() => {
@@ -191,7 +202,16 @@ export function HooksPanel() {
       </div>
 
       {/* 内容区 */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '12px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div
+        ref={showLogs ? logsContainerRef : undefined}
+        onScroll={showLogs ? (e) => {
+          // P2-45: 用户手动上滚时暂停自动滚动，滚到底部时恢复
+          const el = e.currentTarget
+          const isAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 30
+          shouldAutoScrollRef.current = isAtBottom
+        } : undefined}
+        style={{ flex: 1, overflowY: 'auto', padding: '12px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}
+      >
         {!showLogs ? (
           /* Hook 配置列表 */
           <>

@@ -18,9 +18,9 @@
  * @module skills/fine-grained-permission
  */
 
-import type { ToolDefinition } from '../types/message'
-import type { BashClassifier, ClassifierDecision, ApprovalMode } from './bash-classifier'
-import { createLogger } from '../utils/logger'
+import type { ToolDefinition } from '../types/message.js'
+import type { BashClassifier, ClassifierDecision, ApprovalMode } from './bash-classifier.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('FineGrainedPermission')
 
@@ -176,7 +176,7 @@ function globToRegex(pattern: string): RegExp | null {
       i = closeIdx + 1
     } else {
       // 普通字符 — 转义正则特殊字符
-      result += escapeRegex(ch)
+      result += escapeRegex(ch!)
       i += 1
     }
   }

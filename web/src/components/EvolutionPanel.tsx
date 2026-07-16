@@ -27,6 +27,7 @@ import type {
   FailureCluster,
   FeedbackSignal,
   FeedbackType,
+  SkillEvolutionReadiness,
 } from '../types/evolution'
 
 /** 进化相关事件类型（与后端协议对齐） */
@@ -783,6 +784,128 @@ function VersionTimeline({ versions }: { versions: VersionHistoryItem[] }) {
   )
 }
 
+// ===== 进化检查子组件 =====
+
+/** 反馈类型标签映射 */
+const FEEDBACK_TYPE_LABELS: Record<string, string> = {
+  'repeat-question': '重复提问',
+  'repeated-edit': '反复编辑',
+  'tool-rejected': '工具拒绝',
+  'excessive-retries': '过度重试',
+  'context-lost': '上下文丢失',
+  'user-interrupted': '用户中断',
+  'doom-loop': '死亡循环',
+  'task-completed': '任务完成',
+  'tool-adopted': '工具采纳',
+  'compression-effective': '压缩有效',
+  'error-recovered': '错误恢复',
+  'output-quality': '输出质量',
+  'user-positive': '用户正反馈',
+  'user-negative': '用户负反馈',
+}
+
+/** 单个技能的进化就绪状态行 */
+function SkillReadinessItem({ skill, onSelect }: {
+  skill: SkillEvolutionReadiness
+  onSelect: (skillId: string) => void
+}) {
+  const [hovered, setHovered] = useState(false)
+
+  return (
+    <div
+      onClick={() => skill.canEvolve && onSelect(skill.skillId)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={{
+        padding: '8px 12px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        fontSize: 13,
+        cursor: skill.canEvolve ? 'pointer' : 'default',
+        background: hovered && skill.canEvolve
+          ? 'var(--color-hover)'
+          : skill.canEvolve
+            ? 'rgba(34, 197, 94, 0.05)'
+            : 'transparent',
+        borderLeftWidth: 3,
+        borderLeftStyle: 'solid',
+        borderLeftColor: skill.canEvolve ? 'var(--color-success)' : 'var(--color-border)',
+        transition: 'all 150ms ease',
+      }}
+    >
+      {/* 状态图标 */}
+      <span style={{ flexShrink: 0 }}>
+        {skill.canEvolve ? '✅' : '❌'}
+      </span>
+
+      {/* 技能名称 */}
+      <span style={{
+        fontWeight: 500,
+        color: skill.canEvolve ? 'var(--color-text)' : 'var(--color-text-tertiary)',
+        minWidth: 80,
+      }}>
+        {skill.skillId}
+      </span>
+
+      {/* 信号统计 */}
+      <span style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
+        <span style={{ color: 'var(--color-success)' }}>+{skill.positiveSignalCount}</span>
+        {' / '}
+        <span style={{ color: 'var(--color-danger)' }}>-{skill.negativeSignalCount}</span>
+      </span>
+
+      {/* 主要反馈类型 */}
+      {skill.dominantSignalTypes.slice(0, 2).map((dt) => (
+        <span
+          key={dt.type}
+          style={{
+            padding: '1px 6px',
+            borderRadius: 3,
+            fontSize: 11,
+            background: 'var(--color-accent-subtle)',
+            color: 'var(--color-accent)',
+          }}
+        >
+          {FEEDBACK_TYPE_LABELS[dt.type] ?? dt.type} {dt.count}
+        </span>
+      ))}
+
+      {/* 置信度 */}
+      {skill.effectiveSignalCount > 0 && (
+        <span style={{ fontSize: 11, color: 'var(--color-text-tertiary)' }}>
+          置信度 {(skill.avgConfidence * 100).toFixed(0)}%
+        </span>
+      )}
+
+      {/* 不可进化原因 */}
+      {!skill.canEvolve && skill.reason && (
+        <span style={{
+          fontSize: 11,
+          color: 'var(--color-text-tertiary)',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          marginLeft: 'auto',
+        }}>
+          {skill.reason}
+        </span>
+      )}
+
+      {/* 可进化提示 */}
+      {skill.canEvolve && (
+        <span style={{
+          fontSize: 11,
+          color: 'var(--color-accent)',
+          marginLeft: 'auto',
+        }}>
+          点击选择 →
+        </span>
+      )}
+    </div>
+  )
+}
+
 // ===== 进化阶段指示器 =====
 
 const EVOLVE_STAGES: Array<{ key: EvolveStage; label: string; icon: string }> = [
@@ -883,6 +1006,10 @@ export function EvolutionPanel() {
   const evidenceBundle = useEvolutionStore((s) => s.evidenceBundle)
   const setEvidenceBundle = useEvolutionStore((s) => s.setEvidenceBundle)
   const resetEvolution = useEvolutionStore((s) => s.resetEvolution)
+  const evolutionCheckResult = useEvolutionStore((s) => s.evolutionCheckResult)
+  const isCheckingEvolution = useEvolutionStore((s) => s.isCheckingEvolution)
+  const setEvolutionCheckResult = useEvolutionStore((s) => s.setEvolutionCheckResult)
+  const setIsCheckingEvolution = useEvolutionStore((s) => s.setIsCheckingEvolution)
 
   // 本地 UI 状态
   const [showSkillSelector, setShowSkillSelector] = useState(false)
@@ -895,6 +1022,7 @@ export function EvolutionPanel() {
   const [skillItemHovered, setSkillItemHovered] = useState<string | null>(null)
   const [evolveBtnHovered, setEvolveBtnHovered] = useState(false)
   const [evolveBtnActive, setEvolveBtnActive] = useState(false)
+  const [checkBtnHovered, setCheckBtnHovered] = useState(false)
 
   // 加载 Skill 列表
   useEffect(() => {
@@ -903,43 +1031,81 @@ export function EvolutionPanel() {
 
   // 注册 WebSocket 事件监听
   useEffect(() => {
+    // P3-43: 事件序列号 — 确保乱序到达的事件按正确顺序处理
+    let eventSequence = 0
+    const pendingEvents: Array<{ seq: number; handler: () => void }> = []
+    let processedSeq = 0
+
+    /** 按序列号顺序执行事件处理器 */
+    const processOrdered = (seq: number, handler: () => void) => {
+      if (seq <= processedSeq) return // 已处理过的更旧事件，忽略
+      pendingEvents.push({ seq, handler })
+      pendingEvents.sort((a, b) => a.seq - b.seq)
+      // 按序执行所有可执行的事件
+      while (pendingEvents.length > 0 && pendingEvents[0]!.seq <= processedSeq + 1) {
+        const next = pendingEvents.shift()!
+        next.handler()
+        processedSeq = next.seq
+      }
+    }
+
     const unsubs = [
       wsClient.on(EvolveEvents.START, (data) => {
-        const d = data as { skillId: string; mode: string }
-        if (d.skillId === selectedSkillId) {
-          resetEvolution()
-          setIsRunning(true)
-          setEvolveStage('attribution')
-          setProgress(5)
-          errorSetByErrorHandler.current = false
-        }
+        const d = data as { skillId: string; mode: string; seq?: number }
+        const seq = d.seq ?? ++eventSequence
+        processOrdered(seq, () => {
+          if (d.skillId === selectedSkillId) {
+            resetEvolution()
+            setIsRunning(true)
+            setEvolveStage('attribution')
+            setProgress(5)
+            errorSetByErrorHandler.current = false
+            processedSeq = 0
+            eventSequence = 0
+          }
+        })
       }),
       wsClient.on(EvolveEvents.ATTRIBUTION, (data) => {
-        setAttribution(data as AttributionResult)
-        setEvolveStage('diagnosis')
-        setProgress(25)
+        const d = data as AttributionResult & { seq?: number }
+        const seq = ((d as unknown) as Record<string, unknown>).seq as number | undefined ?? ++eventSequence
+        processOrdered(seq, () => {
+          setAttribution(d)
+          setEvolveStage('diagnosis')
+          setProgress(25)
+        })
       }),
       wsClient.on(EvolveEvents.DIAGNOSIS, (data) => {
-        setDiagnosis(data as DiagnosisResult)
-        setEvolveStage('patch')
-        setProgress(50)
+        const d = data as DiagnosisResult & { seq?: number }
+        const seq = ((d as unknown) as Record<string, unknown>).seq as number | undefined ?? ++eventSequence
+        processOrdered(seq, () => {
+          setDiagnosis(d)
+          setEvolveStage('patch')
+          setProgress(50)
+        })
       }),
       wsClient.on(EvolveEvents.PATCH, (data) => {
-        const d = data as PatchData
-        setPatch(d)
-        setEvolveStage('validation')
-        setProgress(75)
-        // 存储完整内容供全文对比使用
-        if (d.fullOriginalContent !== undefined) {
-          setOriginalContent(d.fullOriginalContent)
-        }
-        if (d.fullEvolvedContent !== undefined) {
-          setEvolvedContent(d.fullEvolvedContent)
-        }
+        const d = data as PatchData & { seq?: number }
+        const seq = ((d as unknown) as Record<string, unknown>).seq as number | undefined ?? ++eventSequence
+        processOrdered(seq, () => {
+          setPatch(d)
+          setEvolveStage('validation')
+          setProgress(75)
+          // 存储完整内容供全文对比使用
+          if (d.fullOriginalContent !== undefined) {
+            setOriginalContent(d.fullOriginalContent)
+          }
+          if (d.fullEvolvedContent !== undefined) {
+            setEvolvedContent(d.fullEvolvedContent)
+          }
+        })
       }),
       wsClient.on(EvolveEvents.VALIDATION, (data) => {
-        setValidation(data as ValidationResult)
-        setProgress(90)
+        const d = data as ValidationResult & { seq?: number }
+        const seq = (d as unknown as Record<string, unknown>).seq as number | undefined ?? ++eventSequence
+        processOrdered(seq, () => {
+          setValidation(d)
+          setProgress(90)
+        })
       }),
       wsClient.on(EvolveEvents.DONE, (data) => {
         const d = data as {
@@ -953,31 +1119,36 @@ export function EvolutionPanel() {
           hasPatches?: boolean
           hasValidations?: boolean
           evidenceBundle?: EvidenceBundle | null
+          seq?: number
         }
-        setEvolveStage('done')
-        setProgress(100)
-        setIsRunning(false)
+        const seq = d.seq ?? ++eventSequence
+        processOrdered(seq, () => {
+          setEvolveStage('done')
+          setProgress(100)
+          setIsRunning(false)
 
-        if (d.evidenceBundle !== undefined) {
-          setEvidenceBundle(d.evidenceBundle)
-        }
-
-        // 如果没有进化成功且没有归因/诊断/Patch/验证结果，显示原因
-        if (!d.evolved && !d.hasAttributions && !d.hasDiagnoses && !d.hasPatches) {
-          // 不覆盖 ERROR 事件已设置的更有意义的错误信息（使用 ref 避免 stale state）
-          if (!errorSetByErrorHandler.current) {
-            const reason = d.skipReason || d.errors?.map(e => e.error).join('; ') || '未知原因'
-            setError(`进化未产生变更：${reason}`)
+          if (d.evidenceBundle !== undefined) {
+            setEvidenceBundle(d.evidenceBundle)
           }
-        }
 
-        // 刷新版本历史
-        if (d.skillId) {
-          fetchVersionHistory(d.skillId)
-        }
+          // 如果没有进化成功且没有归因/诊断/Patch/验证结果，显示原因
+          if (!d.evolved && !d.hasAttributions && !d.hasDiagnoses && !d.hasPatches) {
+            // 不覆盖 ERROR 事件已设置的更有意义的错误信息（使用 ref 避免 stale state）
+            if (!errorSetByErrorHandler.current) {
+              const reason = d.skipReason || d.errors?.map(e => e.error).join('; ') || '未知原因'
+              setError(`进化未产生变更：${reason}`)
+            }
+          }
+
+          // 刷新版本历史
+          if (d.skillId) {
+            fetchVersionHistory(d.skillId)
+          }
+        })
       }),
       wsClient.on('evolve:error', (data) => {
         const d = data as { skillId: string; stage: string; error: string }
+        // 错误事件立即处理，不排队
         setError(d.error)
         errorSetByErrorHandler.current = true
         setIsRunning(false)
@@ -1038,6 +1209,24 @@ export function EvolutionPanel() {
     })
   }, [selectedSkillId, isRunning])
 
+  // 检查可进化技能
+  const handleCheckEvolution = useCallback(async () => {
+    if (isCheckingEvolution) return
+    setIsCheckingEvolution(true)
+    try {
+      const res = await fetch('/api/evolve/check', { method: 'POST' })
+      if (res.ok) {
+        const data = await res.json()
+        setEvolutionCheckResult(data)
+      } else {
+        setError('进化检查失败：后端返回错误')
+      }
+    } catch {
+      setError('进化检查失败：后端不可用')
+    } finally {
+      setIsCheckingEvolution(false)
+    }
+  }, [isCheckingEvolution, setIsCheckingEvolution, setEvolutionCheckResult, setError])
 
   // 选择 Skill
   const handleSelectSkill = useCallback((skillId: string) => {
@@ -1197,6 +1386,33 @@ export function EvolutionPanel() {
         </div>
       </div>
 
+      {/* 进化检查按钮 */}
+      <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--color-border)' }}>
+        <button
+          onClick={handleCheckEvolution}
+          disabled={isCheckingEvolution}
+          onMouseEnter={() => setCheckBtnHovered(true)}
+          onMouseLeave={() => setCheckBtnHovered(false)}
+          style={{
+            width: '100%',
+            padding: '6px 12px',
+            borderRadius: 6,
+            fontSize: 13,
+            border: checkBtnHovered ? '1px solid var(--color-accent)' : '1px solid var(--color-border)',
+            background: checkBtnHovered ? 'var(--color-accent-subtle)' : 'var(--color-canvas)',
+            color: checkBtnHovered ? 'var(--color-accent)' : 'var(--color-text-secondary)',
+            cursor: isCheckingEvolution ? 'wait' : 'pointer',
+            transition: 'all 150ms ease',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
+          }}
+        >
+          {isCheckingEvolution ? '🔍 检查中...' : '🔍 检查可进化技能'}
+        </button>
+      </div>
+
       {/* 进化阶段指示器 */}
       {(isRunning || evolveStage !== 'idle') && (
         <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--color-border)' }}>
@@ -1267,6 +1483,48 @@ export function EvolutionPanel() {
               <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)', marginTop: 2 }}>
                 {error}
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* 进化检查结果 */}
+        {evolutionCheckResult && (
+          <div style={{
+            border: '1px solid var(--color-border)',
+            borderRadius: 8,
+            overflow: 'hidden',
+          }}>
+            {/* 摘要头部 */}
+            <div style={{
+              padding: '8px 12px',
+              background: evolutionCheckResult.evolvableCount > 0
+                ? 'rgba(34, 197, 94, 0.15)'
+                : 'rgba(245, 158, 11, 0.15)',
+              fontSize: 13,
+              fontWeight: 500,
+              color: evolutionCheckResult.evolvableCount > 0
+                ? 'var(--color-success)'
+                : 'var(--color-warning)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+            }}>
+              <span>{evolutionCheckResult.evolvableCount > 0 ? '✅' : '⚠️'}</span>
+              <span>发现 {evolutionCheckResult.evolvableCount}/{evolutionCheckResult.totalSkills} 个技能可进化</span>
+            </div>
+
+            {/* 技能列表 */}
+            <div style={{ padding: '4px 0' }}>
+              {evolutionCheckResult.skills.map((skill) => (
+                <SkillReadinessItem
+                  key={skill.skillId}
+                  skill={skill}
+                  onSelect={(skillId) => {
+                    setSelectedSkillId(skillId)
+                    fetchVersionHistory(skillId)
+                  }}
+                />
+              ))}
             </div>
           </div>
         )}

@@ -20,7 +20,7 @@ import type {
   ElicitRequestMode,
   ElicitFormField,
 } from './types.js'
-import { getConfig } from '../config/loader'
+import { getConfig } from '../config/loader.js'
 import { randomUUID } from 'node:crypto'
 
 const DEFAULT_ELICIT_TIMEOUT = getConfig().mcp.elicitationTimeout

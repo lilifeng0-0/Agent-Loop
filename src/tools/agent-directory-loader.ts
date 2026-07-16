@@ -25,9 +25,9 @@
 
 import { readFile, readdir } from 'node:fs/promises'
 import * as path from 'node:path'
-import { parseFrontmatter } from '../context/frontmatter-parser'
-import type { AgentDefinition, AgentPermissionMode, AgentEffort, AgentIsolation } from './agent-definition'
-import { createLogger } from '../utils/logger'
+import { parseFrontmatter } from '../context/frontmatter-parser.js'
+import type { AgentDefinition, AgentPermissionMode, AgentEffort, AgentIsolation } from './agent-definition.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('AgentDirectoryLoader')
 

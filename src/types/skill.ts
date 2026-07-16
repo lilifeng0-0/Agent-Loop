@@ -23,7 +23,7 @@ export const SYSTEM_RESERVED_PREFIX = 'system-'
  *
  * @deprecated 请从 skill-id-utils 导入 isValidSkillId
  */
-export { isValidSkillId } from '../skills/skill-id-utils'
+export { isValidSkillId } from '../skills/skill-id-utils.js'
 
 /**
  * 技能执行上下文模式
@@ -55,17 +55,32 @@ export interface StrategySkill {
   /** 执行上下文模式：inline（内联）或 fork（分叉到子 Agent），默认 inline */
   context?: SkillExecutionContext
 
+  /**
+   * 是否应该在当前上下文中执行此 Skill
+   *
+   * 可选方法，默认返回 true（即总是执行）。
+   * 返回 false 时，Agent Loop 将跳过此 Skill 的执行，
+   * 不产生事件记录，不写入 ExecutionLogStore。
+   *
+   * 适用场景：Skill 在大多数迭代中不需要执行（如上下文未超阈值时
+   * 不需要压缩），通过此方法避免无意义的执行开销。
+   *
+   * @param context - Skill 执行上下文（与 execute() 接收的相同）
+   * @returns true 表示需要执行，false 表示跳过
+   */
+  shouldExecute?(context: import('./context.js').SkillContext): boolean | Promise<boolean>
+
   /** 核心执行接口（支持异步，因为工具执行等操作需要异步调用） */
-  execute(context: import('./context').SkillContext): import('./context').SkillResult | Promise<import('./context').SkillResult>
+  execute(context: import('./context.js').SkillContext): import('./context.js').SkillResult | Promise<import('./context.js').SkillResult>
 
   /** 进化接口：诊断失败 */
-  diagnose?(failure: import('./diagnosis').FailureLog): import('./diagnosis').Diagnosis | null
+  diagnose?(failure: import('./diagnosis.js').FailureLog): import('./diagnosis.js').Diagnosis | null
 
   /** 进化接口：生成修复 patch */
-  patch?(diagnosis: import('./diagnosis').Diagnosis): import('./patch').SkillPatch
+  patch?(diagnosis: import('./diagnosis.js').Diagnosis): import('./patch.js').SkillPatch
 
   /** 进化接口：验证 patch */
-  validate?(patch: import('./patch').SkillPatch, heldOutLogs: import('./diagnosis').FailureLog[]): import('./patch').PatchValidation
+  validate?(patch: import('./patch.js').SkillPatch, heldOutLogs: import('./diagnosis.js').FailureLog[]): import('./patch.js').PatchValidation
 }
 
 /**
@@ -75,15 +90,74 @@ export interface StrategySkill {
  * 替换操作只在任务前/后执行，不在流式中途替换。
  */
 export interface SkillRegistry {
-  /** 获取指定 Skill 的当前版本 */
-  get(id: SkillId): StrategySkill
+  /** 获取指定 Skill 的当前版本（P2-8: 不存在或已禁用时返回 null） */
+  get(id: SkillId): StrategySkill | null
 
-  /** 加载 Skill（从 markdown 文件或内存） */
-  load(id: SkillId): Promise<StrategySkill>
+  /** 加载 Skill（从 markdown 文件或内存）（P2-8: 不存在或已禁用时返回 null） */
+  load(id: SkillId): Promise<StrategySkill | null>
 
-  /** 替换 Skill（任务前/后，不在流式中途） */
-  replace(id: SkillId, skill: StrategySkill): void
+  /** 替换 Skill（任务前/后，不在流式中途）
+   * P0-C 修复：改为异步方法，使用 Mutex 保护，防止与 loadAll()/reloadAll() 并发修改 skills Map
+   */
+  replace(id: SkillId, skill: StrategySkill): Promise<void>
 
   /** 获取所有 Skill 的当前状态 */
   list(): Map<SkillId, StrategySkill>
+}
+
+// ─── 参数调优类型 ──────────────────────────────────────────
+
+/**
+ * Skill 可调参数声明
+ *
+ * 描述一个 Skill 暴露的可调参数，包含当前值、默认值、
+ * 值范围约束、调优策略和调优历史。
+ *
+ * 调优策略：
+ * - incremental: 在当前值基础上按步长增减，适用于数值型参数
+ * - binary-search: 在 [min, max] 范围内二分查找最优值
+ * - grid-search: 遍历预定义的候选值列表，适用于枚举型参数
+ */
+export interface TunableParameter {
+  /** 参数名称 */
+  name: string
+  /** 参数描述 */
+  description: string
+  /** 参数类型 */
+  type: 'number' | 'string' | 'boolean' | 'enum'
+  /** 当前值 */
+  currentValue: unknown
+  /** 默认值 */
+  defaultValue: unknown
+  /** 值范围约束 */
+  constraints: {
+    min?: number
+    max?: number
+    allowedValues?: unknown[]
+    step?: number
+  }
+  /** 调优策略 */
+  tuningStrategy: 'incremental' | 'binary-search' | 'grid-search'
+  /** 调优历史 */
+  history: Array<{
+    value: unknown
+    timestamp: number
+    feedbackScore: number
+  }>
+}
+
+/**
+ * 可调参数 Skill 接口
+ *
+ * 扩展 StrategySkill，增加参数调优能力。
+ * Skill 通过 getTunableParameters() 暴露可调参数，
+ * 通过 setParameterValue() 接受参数值变更。
+ *
+ * 这两个方法均为可选，未实现时 ParameterTuner 将跳过该 Skill。
+ */
+export interface TunableSkill extends StrategySkill {
+  /** 获取可调参数列表 */
+  getTunableParameters?(): TunableParameter[]
+  /** 设置参数值 */
+  setParameterValue?(name: string, value: unknown): void
 }

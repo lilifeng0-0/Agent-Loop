@@ -7,7 +7,7 @@
  * - CronExecutionResult：执行结果
  *
  * 画布上体现为"定时触发"节点，可连接任何工作流。
- * 这是 skill-canvas 独特价值：定时触发→数据采集→分析→通知串成完整流水线。
+ * 这是 EvoForge 独特价值：定时触发→数据采集→分析→通知串成完整流水线。
  *
  * @module tools/cron-types
  */

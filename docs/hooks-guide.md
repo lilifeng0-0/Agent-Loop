@@ -1,6 +1,6 @@
 # Hooks 系统配置指南
 
-> skill-canvas V2 — Hooks 生命周期钩子系统
+> EvoForge V2 — Hooks 生命周期钩子系统
 
 ## 目录
 
@@ -62,7 +62,7 @@ sequenceDiagram
 Hooks 系统通过 `AgentLoopConfig.hooksConfigPath` 字段配置：
 
 ```typescript
-import { AgentLoop } from 'skill-canvas'
+import { AgentLoop } from 'EvoForge'
 
 const loop = new AgentLoop({
   modelConfig: { model: 'claude-sonnet-4-20250514', maxTokens: 8192 },
@@ -163,9 +163,9 @@ interface HookCommandConfig {
 
 | 变量 | 说明 |
 |------|------|
-| `SKILL_CANVAS_EVENT` | 触发的事件名称 |
-| `SKILL_CANVAS_TOOL_NAME` | 工具名称 |
-| `SKILL_CANVAS_SESSION_ID` | 会话 ID |
+| `EVO_FORGE_EVENT` | 触发的事件名称 |
+| `EVO_FORGE_TOOL_NAME` | 工具名称 |
+| `EVO_FORGE_SESSION_ID` | 会话 ID |
 
 ### prompt — LLM 评估
 
@@ -442,7 +442,7 @@ interface HookConfig {
       "matcher": "bash",
       "executionMode": "sync",
       "command": {
-        "script": "echo \"[$(date)] Tool: $SKILL_CANVAS_TOOL_NAME Session: $SKILL_CANVAS_SESSION_ID\" >> /tmp/tool-audit.log"
+        "script": "echo \"[$(date)] Tool: $EVO_FORGE_TOOL_NAME Session: $EVO_FORGE_SESSION_ID\" >> /tmp/tool-audit.log"
       }
     }
   ]
@@ -462,7 +462,7 @@ interface HookConfig {
       "matcher": "bash",
       "executionMode": "sync",
       "command": {
-        "script": "if echo \"$SKILL_CANVAS_TOOL_INPUT\" | grep -qE 'rm |rmdir |del '; then echo 'deny'; else echo 'allow'; fi",
+        "script": "if echo \"$EVO_FORGE_TOOL_INPUT\" | grep -qE 'rm |rmdir |del '; then echo 'deny'; else echo 'allow'; fi",
         "timeout": 5000
       }
     }
@@ -574,7 +574,7 @@ interface HookConfig {
       "type": "command",
       "executionMode": "sync",
       "command": {
-        "script": "echo \"[$(date)] Session $SKILL_CANVAS_SESSION_ID started in $SKILL_CANVAS_WORKING_DIR\" >> /tmp/skill-canvas.log"
+        "script": "echo \"[$(date)] Session $EVO_FORGE_SESSION_ID started in $EVO_FORGE_WORKING_DIR\" >> /tmp/EvoForge.log"
       }
     },
     {
@@ -583,7 +583,7 @@ interface HookConfig {
       "matcher": "bash",
       "executionMode": "sync",
       "command": {
-        "script": "if echo \"$SKILL_CANVAS_TOOL_INPUT\" | grep -qE 'rm -rf /|format |del /s'; then echo 'deny'; else echo 'allow'; fi",
+        "script": "if echo \"$EVO_FORGE_TOOL_INPUT\" | grep -qE 'rm -rf /|format |del /s'; then echo 'deny'; else echo 'allow'; fi",
         "timeout": 5000
       }
     },
@@ -623,7 +623,7 @@ interface HookConfig {
       "type": "command",
       "executionMode": "sync",
       "command": {
-        "script": "echo \"[$(date)] Session $SKILL_CANVAS_SESSION_ID ended\" >> /tmp/skill-canvas.log"
+        "script": "echo \"[$(date)] Session $EVO_FORGE_SESSION_ID ended\" >> /tmp/EvoForge.log"
       }
     }
   ]

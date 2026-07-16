@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Rules 编辑器面板
  *
  * 显示当前加载的规则列表，支持：
@@ -201,7 +201,7 @@ export function RulesPanel() {
               <div style={{ fontSize: 22, marginBottom: 8 }}>📋</div>
               <div style={{ fontSize: 14 }}>暂无规则</div>
               <div style={{ fontSize: 13, marginTop: 4, color: 'var(--color-text-tertiary)' }}>
-                在 .skill-canvas/rules/ 目录下添加规则文件
+                在 .evo-forge/rules/ 目录下添加规则文件
               </div>
             </div>
           </div>

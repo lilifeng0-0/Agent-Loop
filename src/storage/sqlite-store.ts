@@ -8,8 +8,8 @@
  */
 
 import Database from 'better-sqlite3'
-import type { SessionRow, MessageRow, PartRow, SessionStats, SearchResultRow } from './schema'
-import { PAGINATION_DEFAULTS } from '../config/thresholds'
+import type { SessionRow, MessageRow, PartRow, SessionStats, SearchResultRow } from './schema.js'
+import { PAGINATION_DEFAULTS } from '../config/thresholds.js'
 
 /**
  * SQLite 持久化存储
@@ -73,7 +73,7 @@ export class SqliteStore {
         tokensOutput: session.tokensOutput ?? null,
       })
     } catch (error) {
-      throw new Error(`创建 Session 失败 (id=${session.id}): ${(error as Error).message}`)
+      throw new Error(`创建 Session 失败 (id=${session.id}): ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
@@ -128,8 +128,9 @@ export class SqliteStore {
         throw new Error(`Session 不存在 (id=${id})`)
       }
     } catch (error) {
-      if ((error as Error).message.includes('Session 不存在')) throw error
-      throw new Error(`更新 Session 失败 (id=${id}): ${(error as Error).message}`)
+      const errorMsg = error instanceof Error ? error.message : String(error)
+      if (errorMsg.includes('Session 不存在')) throw error
+      throw new Error(`更新 Session 失败 (id=${id}): ${errorMsg}`)
     }
   }
 
@@ -200,7 +201,7 @@ export class SqliteStore {
         finishReason: message.finishReason ?? null,
       })
     } catch (error) {
-      throw new Error(`创建 Message 失败 (id=${message.id}): ${(error as Error).message}`)
+      throw new Error(`创建 Message 失败 (id=${message.id}): ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
@@ -288,7 +289,7 @@ export class SqliteStore {
         metadata: part.metadata ?? null,
       })
     } catch (error) {
-      throw new Error(`创建 Part 失败 (id=${part.id}): ${(error as Error).message}`)
+      throw new Error(`创建 Part 失败 (id=${part.id}): ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
@@ -463,7 +464,11 @@ export class SqliteStore {
   /**
    * 转义 FTS5 查询字符串
    *
-   * 对用户输入进行安全处理，防止 SQL 注入和 FTS5 语法错误：
+   * P1-16 验证：当前 searchMessages 已使用参数化查询（MATCH ?），
+   * SQL 注入风险已通过参数绑定消除。此方法仅处理 FTS5 语法安全，
+   * 防止 FTS5 特殊语法导致查询错误或意外行为。
+   *
+   * 对用户输入进行安全处理，防止 FTS5 语法错误：
    * - 转义双引号（FTS5 中双引号用于短语查询，需成对出现）
    * - 移除 FTS5 特殊操作符（NEAR, NOT, AND, OR, *）
    * - P2-16 修复：增强转义，处理 FTS5 的其他特殊语法

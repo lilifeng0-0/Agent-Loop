@@ -16,13 +16,16 @@
 
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { createLogger } from '../utils/logger'
-import { PATHS } from '../config'
+import { createLogger } from '../utils/logger.js'
+import { PATHS } from '../config/index.js'
 
 const logger = createLogger('IncludeResolver')
 
 /** @include 指令正则表达式（不含 /g，每次调用时创建局部副本） */
 const INCLUDE_PATTERN = /@include\s+(.+)/
+
+/** P0 修复 + P2-35 增强：@include 最大嵌套深度（默认 10 层） */
+const DEFAULT_MAX_INCLUDE_DEPTH = 10
 
 /**
  * @include 指令解析器
@@ -47,16 +50,21 @@ export class IncludeResolver {
    */
   private readonly sandboxDirs: string[]
 
+  /** P2-35 增强：@include 最大嵌套深度（可配置，默认 10） */
+  private readonly maxIncludeDepth: number
+
   /**
    * @param sandboxDirs - 可选的沙箱目录列表，默认为全局规则目录
+   * @param maxIncludeDepth - 可选的最大嵌套深度，默认 10
    */
-  constructor(sandboxDirs?: string[]) {
+  constructor(sandboxDirs?: string[], maxIncludeDepth?: number) {
     if (sandboxDirs && sandboxDirs.length > 0) {
       this.sandboxDirs = sandboxDirs.map(d => path.resolve(d))
     } else {
       // 默认沙箱：全局规则目录
       this.sandboxDirs = [path.resolve(PATHS.GLOBAL_RULES_DIR)]
     }
+    this.maxIncludeDepth = maxIncludeDepth ?? DEFAULT_MAX_INCLUDE_DEPTH
   }
 
   /**
@@ -77,7 +85,8 @@ export class IncludeResolver {
     const resolvedBasePath = path.resolve(basePath)
     this.resolving.add(resolvedBasePath)
     try {
-      return await this.resolveInternal(body, basePath)
+      // P0 修复：从深度 0 开始递归解析
+      return await this.resolveInternal(body, basePath, 0)
     } finally {
       this.resolving.delete(resolvedBasePath)
     }
@@ -88,9 +97,10 @@ export class IncludeResolver {
    *
    * @param body - 当前正文
    * @param basePath - 当前文件路径
+   * @param depth - 当前嵌套深度
    * @returns 展开后的正文
    */
-  private async resolveInternal(body: string, basePath: string): Promise<string> {
+  private async resolveInternal(body: string, basePath: string, depth: number): Promise<string> {
     const replacements: Array<{ match: string; replacement: string }> = []
     let match: RegExpExecArray | null
 
@@ -102,7 +112,32 @@ export class IncludeResolver {
     // 收集所有 @include 指令及其替换内容
     while ((match = includeRegex.exec(body)) !== null) {
       const fullMatch = match[0]
-      const includePath = match[1].trim()
+      const rawPath = match[1]
+      if (!rawPath) {
+        logger.warn(`@include 指令缺少路径参数，跳过（在 ${basePath} 中）`)
+        replacements.push({ match: fullMatch, replacement: '' })
+        continue
+      }
+      const includePath = rawPath.trim()
+
+      // P0 修复：拒绝包含 .. 的 include 路径（路径遍历攻击防护）
+      if (includePath.includes('..')) {
+        logger.warn(
+          `@include 路径包含 ".."，拒绝路径遍历：${includePath}（在 ${basePath} 中）`
+        )
+        replacements.push({ match: fullMatch, replacement: '' })
+        continue
+      }
+
+      // P0 修复 + P2-35 增强：include 深度限制（可配置，默认 10）
+      if (depth >= this.maxIncludeDepth) {
+        logger.warn(
+          `@include 嵌套深度超过限制 (${this.maxIncludeDepth})，跳过：${includePath}（在 ${basePath} 中）`
+        )
+        replacements.push({ match: fullMatch, replacement: '' })
+        continue
+      }
+
       const baseDir = path.dirname(basePath)
       const resolvedPath = path.resolve(baseDir, includePath)
 
@@ -142,8 +177,8 @@ export class IncludeResolver {
         const fileContent = await this.readFileContent(resolvedPath)
 
         if (fileContent !== null) {
-          // 递归解析嵌套的 @include
-          const resolvedContent = await this.resolveInternal(fileContent, resolvedPath)
+          // 递归解析嵌套的 @include（P0 修复：传入递增的深度）
+          const resolvedContent = await this.resolveInternal(fileContent, resolvedPath, depth + 1)
           replacements.push({ match: fullMatch, replacement: resolvedContent })
         } else {
           // 文件不存在，跳过该引用

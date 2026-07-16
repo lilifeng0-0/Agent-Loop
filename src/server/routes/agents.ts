@@ -11,6 +11,7 @@
  *
  * 角色管理端点（独立路由 /api/agent-roles）：
  * - GET    /api/agent-roles           — 返回所有角色列表
+ * - GET    /api/agent-roles/presets   — 返回预设角色列表
  * - GET    /api/agent-roles/:id       — 返回指定角色详情
  * - POST   /api/agent-roles           — 创建新角色
  * - PUT    /api/agent-roles/:id       — 更新角色定义
@@ -21,14 +22,14 @@
 
 import { Router } from 'express'
 import { randomUUID } from 'node:crypto'
-import type { SkillRegistryImpl } from '../../skills/skill-registry'
-import type { ForkAgentManager } from '../../fork/agent-manager'
-import type { SubSessionInfo } from '../../fork/types'
+import type { SkillRegistryImpl } from '../../skills/skill-registry.js'
+import type { ForkAgentManager } from '../../fork/agent-manager.js'
+import type { SubSessionInfo } from '../../fork/types.js'
 
-import { PHASE_DISPLAY_CONFIGS } from '../../skills/builtin-phase-map'
-import type { AgentRoleDefinition } from '../../agent/role-types'
-import { AgentRoleRegistryImpl, AgentRoleLoader } from '../../agent/role-loader'
-import { createLogger } from '../../utils/logger'
+import { PHASE_DISPLAY_CONFIGS } from '../../skills/builtin-phase-map.js'
+import type { AgentRoleDefinition, PresetRoleInfo } from '../../agent/role-types.js'
+import { AgentRoleRegistryImpl, AgentRoleLoader } from '../../agent/role-loader.js'
+import { createLogger } from '../../utils/logger.js'
 
 /** Agent 默认主题颜色 */
 const DEFAULT_AGENT_COLOR = '#615fff'
@@ -151,7 +152,7 @@ export interface AgentsRouterDeps {
   /** ForkAgentManager 实例（可选，不可用时仅返回主 Agent） */
   forkAgentManager?: ForkAgentManager
   /** AgentLoopService 实例（可选，用于将绑定传导到 AgentLoop） */
-  agentLoopService?: import('../services/agent-loop-service').AgentLoopService
+  agentLoopService?: import('../services/agent-loop-service.js').AgentLoopService
 }
 
 // ─── 路由创建 ──────────────────────────────────────────────
@@ -501,6 +502,25 @@ export function createAgentRolesRouter(deps: AgentRolesRouterDeps): Router {
   })
 
   /**
+   * GET /api/agent-roles/presets
+   * 返回预设角色列表（从 dynamic-agent/agents/ 目录加载）
+   *
+   * 预设角色是系统提供的角色模板，用户可以基于预设角色创建自定义角色。
+   * 与 GET /api/agent-roles 不同，预设角色不会被注册到角色注册表。
+   */
+  router.get('/presets', async (_req, res) => {
+    try {
+      const presets = await roleLoader.loadPresets()
+      res.json({ presets })
+    } catch (error) {
+      logger.error('获取预设角色列表失败:', error)
+      res.status(500).json({
+        error: `获取预设角色列表失败: ${error instanceof Error ? error.message : String(error)}`,
+      })
+    }
+  })
+
+  /**
    * GET /api/agent-roles/:id
    * 返回指定角色详情
    */
@@ -527,7 +547,7 @@ export function createAgentRolesRouter(deps: AgentRolesRouterDeps): Router {
 
   /**
    * POST /api/agent-roles
-   * 创建新角色（写入 .skill-canvas/agents/ 目录）
+   * 创建新角色（写入 .evo-forge/agents/ 目录）
    */
   router.post('/', async (req, res) => {
     try {

@@ -1,6 +1,6 @@
 # 使用指南
 
-> skill-canvas — 画布工作流 + Skill 离线进化系统
+> EvoForge — 画布工作流 + Skill 离线进化系统
 
 ## 目录
 
@@ -24,8 +24,8 @@
 
 ```bash
 # 克隆项目
-git clone <repo-url> skill-canvas
-cd skill-canvas
+git clone <repo-url> evo-forge
+cd evo-forge
 
 # 安装依赖
 npm install
@@ -67,7 +67,7 @@ npm run server
 
 ```
 ╔══════════════════════════════════════════════╗
-║  Skill Canvas API Server                     ║
+║  EvoForge API Server                     ║
 ║  ─────────────────────────────────────────── ║
 ║  REST API:    http://localhost:3001/api      ║
 ║  WebSocket:   ws://localhost:3001/ws         ║
@@ -144,7 +144,7 @@ npx tsx src/cli.ts list
 
 ### LLM 提供商选择
 
-skill-canvas 支持两种 LLM Provider：
+EvoForge 支持两种 LLM Provider：
 
 | Provider | 环境变量 | 支持的模型 |
 |----------|---------|-----------|
@@ -154,7 +154,7 @@ skill-canvas 支持两种 LLM Provider：
 **使用代码配置**：
 
 ```typescript
-import { AgentLoop, createLLMClient } from 'skill-canvas'
+import { AgentLoop, createLLMClient } from 'evo-forge'
 
 // 创建 LLM 客户端
 const llmClient = createLLMClient({
@@ -210,7 +210,7 @@ Skill 的配置存储在 `skills/{skillId}/SKILL.md` 文件中。修改参数后
 | `maxEvolutionRounds` | `3` | 最大连续进化次数 |
 
 ```typescript
-import { EvolutionOrchestrator } from 'skill-canvas'
+import { EvolutionOrchestrator } from 'evo-forge'
 
 const orchestrator = new EvolutionOrchestrator({
   mode: 'rule',           // 纯规则模式（不需要 LLM）
@@ -544,7 +544,7 @@ export class SmartCompressionSkill implements StrategySkill {
 #### 第 4 步：注册自定义 Skill
 
 ```typescript
-import { SkillLoader } from 'skill-canvas'
+import { SkillLoader } from 'evo-forge'
 import { SmartCompressionSkill } from './skills/smart-compression'
 
 const loader = new SkillLoader()
@@ -557,7 +557,7 @@ loader.replace('compression', new SmartCompressionSkill())
 #### 第 5 步：测试自定义 Skill
 
 ```typescript
-import { AgentLoop } from 'skill-canvas'
+import { AgentLoop } from 'evo-forge'
 import { SmartCompressionSkill } from './skills/smart-compression'
 
 const loop = new AgentLoop({
@@ -613,7 +613,7 @@ const loop = new AgentLoop({
 **A**: 使用 VersionStore 的 rollback 方法：
 
 ```typescript
-import { VersionStore } from 'skill-canvas'
+import { VersionStore } from 'evo-forge'
 
 const store = new VersionStore(process.cwd())
 await store.rollback('compression', 2)  // 回滚到版本 2
@@ -624,7 +624,7 @@ await store.rollback('compression', 2)  // 回滚到版本 2
 **A**: 使用 VersionStore 的 getDecisionHistory 方法：
 
 ```typescript
-import { VersionStore } from 'skill-canvas'
+import { VersionStore } from 'evo-forge'
 
 const store = new VersionStore(process.cwd())
 const history = await store.getDecisionHistory('compression')
@@ -662,7 +662,7 @@ for (const entry of history.entries) {
 **A**: 实现 `ToolExecutor` 接口并注册到 `ToolRegistry`：
 
 ```typescript
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from 'skill-canvas'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from 'evo-forge'
 
 export class MyCustomTool implements ToolExecutor {
   name = 'my_tool'

@@ -15,8 +15,8 @@
  * @module skills/frontend-config-gen
  */
 
-import type { SkillEntry } from './skill-registry'
-import { kebabToCamel, SUBTYPE_EXCEPTIONS } from './skill-id-utils'
+import type { SkillEntry } from './skill-registry.js'
+import { kebabToCamel, SUBTYPE_EXCEPTIONS } from './skill-id-utils.js'
 
 // ─── 前端类型定义（与 web/src/types/index.ts 保持一致） ──────
 
@@ -277,8 +277,9 @@ export class FrontendConfigGeneratorImpl {
    * @returns subType（camelCase）
    */
   private getSubType(skillId: string): string {
-    if (skillId in SUBTYPE_EXCEPTIONS) {
-      return SUBTYPE_EXCEPTIONS[skillId]
+    const exception = SUBTYPE_EXCEPTIONS[skillId]
+    if (exception) {
+      return exception
     }
     return kebabToCamel(skillId)
   }

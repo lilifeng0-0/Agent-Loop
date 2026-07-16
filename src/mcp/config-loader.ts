@@ -3,7 +3,8 @@ import * as path from 'node:path'
 
 import type { MCPServerConfig } from './types.js'
 import { PATHS } from '../config/index.js'
-import { createLogger } from '../utils/logger'
+import { createLogger } from '../utils/logger.js'
+import type { UserSettingsService } from '../server/services/user-settings.js'
 
 const logger = createLogger('MCPConfigLoader')
 
@@ -143,11 +144,21 @@ function inferTransportType(
   return null
 }
 
-export async function loadAllMcpConfigs(projectRoot: string): Promise<MCPServerConfig[]> {
-  const [userServers, projectServers] = await Promise.all([
-    loadUserMcpJson(),
-    loadProjectMcpJson(projectRoot),
-  ])
+export async function loadAllMcpConfigs(
+  projectRoot: string,
+  userSettingsService?: UserSettingsService,
+): Promise<MCPServerConfig[]> {
+  const settings = userSettingsService?.getSettings()
+
+  // 用户级 MCP 配置（~/.claude/mcp.json）— 根据 importClaude 开关决定是否加载
+  const userServers = settings?.mcp.importClaude !== false
+    ? await loadUserMcpJson()
+    : []
+
+  // 项目级 MCP 配置（.mcp.json）— 根据 importProject 开关决定是否加载
+  const projectServers = settings?.mcp.importProject !== false
+    ? await loadProjectMcpJson(projectRoot)
+    : []
 
   const seen = new Set<string>()
   const merged: MCPServerConfig[] = []

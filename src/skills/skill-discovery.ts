@@ -24,9 +24,9 @@ import * as path from 'node:path'
 
 import * as url from 'node:url'
 import { createHash } from 'node:crypto'
-import { createLogger } from '../utils/logger'
-import { PATHS } from '../config'
-import { isUrlAllowed } from '../utils/ssrf-protection'
+import { createLogger } from '../utils/logger.js'
+import { PATHS } from '../config/index.js'
+import { isUrlAllowed } from '../utils/ssrf-protection.js'
 
 const logger = createLogger('SkillDiscovery')
 
@@ -118,7 +118,7 @@ class ConcurrencyLimiter {
  * SkillDiscovery — 远程技能发现与拉取服务
  *
  * 从远程 URL 拉取 index.json 技能索引，并发下载技能文件到本地缓存。
- * 缓存目录默认为 ~/.skill-canvas/cache/skills/。
+ * 缓存目录默认为 ~/.evo-forge/cache/skills/。
  *
  * @example
  * ```typescript
@@ -145,12 +145,12 @@ export class SkillDiscovery {
   private readonly fetchTimeout: number
 
   /**
-   * @param cacheDir - 缓存目录路径，默认 ~/.skill-canvas/cache/skills/
+   * @param cacheDir - 缓存目录路径，默认 ~/.evo-forge/cache/skills/
    * @param maxConcurrency - 最大并发下载数，默认 5
    * @param fetchTimeout - HTTP 请求超时毫秒数，默认 30000
    */
   constructor(cacheDir?: string, maxConcurrency?: number, fetchTimeout?: number) {
-    this.cacheDir = cacheDir ?? path.join(PATHS.SKILL_CANVAS_DIR, 'cache', 'skills')
+    this.cacheDir = cacheDir ?? path.join(PATHS.EVO_FORGE_DIR, 'cache', 'skills')
     this.maxConcurrency = maxConcurrency ?? 5
     this.fetchTimeout = fetchTimeout ?? 30_000
   }
@@ -182,11 +182,20 @@ export class SkillDiscovery {
     try {
       response = await fetch(indexUrl, { signal: abortController.signal })
     } catch (err) {
-      const error = err as Error
-      if (error.name === 'AbortError') {
+      // P1-B 同类修复：安全处理非 Error 类型异常
+      const errorName = err instanceof Error ? err.name : ''
+      if (errorName === 'AbortError') {
         throw new Error(`拉取技能索引超时 (${this.fetchTimeout}ms): ${indexUrl}`)
       }
-      throw new Error(`拉取技能索引网络错误: ${error.message} (${indexUrl})`)
+      // 铁律5 修复：处理 Node.js fetch 网络错误（TypeError: fetch failed）
+      // 根因：TypeError 的 message 是 "fetch failed"，不够友好，
+      // 需要提取 cause.message 提供更详细的错误信息（如 ECONNREFUSED、ENOTFOUND 等）
+      if (err instanceof TypeError) {
+        const cause = (err as TypeError & { cause?: Error }).cause
+        throw new Error(`拉取技能索引网络错误: ${cause?.message ?? err.message} (${indexUrl})`)
+      }
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      throw new Error(`拉取技能索引网络错误: ${errorMessage} (${indexUrl})`)
     } finally {
       clearTimeout(timeoutId)
     }
@@ -201,8 +210,9 @@ export class SkillDiscovery {
     try {
       data = await response.json()
     } catch (err) {
-      const error = err as Error
-      throw new Error(`技能索引 JSON 解析失败: ${error.message}`)
+      // P1-B 同类修复：安全处理非 Error 类型异常
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      throw new Error(`技能索引 JSON 解析失败: ${errorMessage}`)
     }
 
     return this.validateIndex(data, indexUrl)
@@ -350,8 +360,13 @@ export class SkillDiscovery {
             dirs.push(entry)
           }
         } catch (error) {
-          // 跳过无法访问的条目
-          logger.error('cache entry stat failed:', error)
+          // P0 修复：区分 ENOENT 和其他错误
+          const errorCode = (error as NodeJS.ErrnoException).code
+          if (errorCode === 'ENOENT') {
+            logger.debug(`cache entry not found (may have been deleted): ${entryPath}`)
+          } else {
+            logger.error('cache entry stat failed:', error)
+          }
         }
       }
 
@@ -383,8 +398,9 @@ export class SkillDiscovery {
     try {
       await rm(this.cacheDir, { recursive: true, force: true })
     } catch (err) {
-      const error = err as Error
-      throw new Error(`清除缓存失败: ${error.message}`)
+      // P1-B 同类修复：安全处理非 Error 类型异常
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      throw new Error(`清除缓存失败: ${errorMessage}`)
     }
   }
 
@@ -599,19 +615,22 @@ export class SkillDiscovery {
       try {
         response = await fetch(fileUrl, { signal: downloadAbortController.signal })
       } catch (err) {
+        logger.warn('操作失败，返回降级结果', { error: err instanceof Error ? err.message : String(err) })
         clearTimeout(downloadTimeoutId)
-        const error = err as Error
-        if (error.name === 'AbortError') {
+        // P1-B 同类修复：安全处理非 Error 类型异常
+        const errorName = err instanceof Error ? err.name : ''
+        if (errorName === 'AbortError') {
           return {
             file: relativePath,
             success: false,
             error: `下载超时 (${this.fetchTimeout}ms)`,
           }
         }
+        const errorMessage = err instanceof Error ? err.message : String(err)
         return {
           file: relativePath,
           success: false,
-          error: error.message,
+          error: errorMessage,
         }
       }
       clearTimeout(downloadTimeoutId)
@@ -631,7 +650,7 @@ export class SkillDiscovery {
       // P0 #5 修复：SHA-256 哈希校验 — 验证下载文件完整性
       if (fileHashes && fileHashes[relativePath]) {
         const expectedHash = fileHashes[relativePath]
-        const actualHash = createHash('sha256').update(buffer).digest('hex')
+        const actualHash = createHash('sha256').update(new Uint8Array(buffer)).digest('hex')
         if (actualHash !== expectedHash) {
           return {
             file: relativePath,
@@ -642,15 +661,17 @@ export class SkillDiscovery {
       }
 
       // 写入文件
-      await writeFile(destPath, buffer)
+      await writeFile(destPath, new Uint8Array(buffer))
 
       return { file: relativePath, success: true }
     } catch (err) {
-      const error = err as Error
+      logger.warn('操作失败，返回降级结果', { error: err instanceof Error ? err.message : String(err) })
+      // P1-B 同类修复：安全处理非 Error 类型异常
+      const errorMessage = err instanceof Error ? err.message : String(err)
       return {
         file: relativePath,
         success: false,
-        error: error.message,
+        error: errorMessage,
       }
     }
   }

@@ -11,12 +11,12 @@
 
 import Anthropic from '@anthropic-ai/sdk'
 import type { MessageParam, Tool } from '@anthropic-ai/sdk/resources/messages'
-import type { Message, MessageContent, ToolDefinition } from '../../types/message'
-import type { TokenUsage } from '../../types/context'
-import type { LLMClient, LLMCallConfig, LLMCallResult, LLMStreamEvent } from './types'
-import { LLMTimeoutError } from './types'
-import { createLogger } from '../../utils/logger'
-import { REQUEST_TIMEOUT, RETRY, inferModelInfo } from '../../config/llm'
+import type { Message, MessageContent, ToolDefinition } from '../../types/message.js'
+import type { TokenUsage } from '../../types/context.js'
+import type { LLMClient, LLMCallConfig, LLMCallResult, LLMStreamEvent, LLMModelInfo } from './types.js'
+import { LLMTimeoutError } from './types.js'
+import { createLogger } from '../../utils/logger.js'
+import { REQUEST_TIMEOUT, RETRY, inferModelInfo } from '../../config/llm.js'
 
 const logger = createLogger('AnthropicClient')
 
@@ -256,6 +256,8 @@ export class AnthropicClient implements LLMClient {
     let currentToolName = ''
     /** 标记是否正在工具调用块中 */
     let inToolBlock = false
+    /** 从 message_start 事件中提取的 input_tokens，供 message_delta 使用 */
+    let accumulatedInputTokens = 0
 
     // P1-10: 流式调用超时控制
     const timeout = config.requestTimeout ?? REQUEST_TIMEOUT
@@ -315,11 +317,17 @@ export class AnthropicClient implements LLMClient {
             streamStopReason = event.delta.stop_reason
           }
 
+          // 从 message_start 事件中提取 input_tokens，供 message_delta 使用
+          if (event.type === 'message_start') {
+            accumulatedInputTokens = event.message?.usage?.input_tokens ?? 0
+          }
+
           const streamEvent = this.convertStreamEvent(
             event,
             currentToolId,
             currentToolName,
             inToolBlock,
+            accumulatedInputTokens,
           )
 
           // content_block_stop 后重置工具调用状态
@@ -337,9 +345,18 @@ export class AnthropicClient implements LLMClient {
         // 流结束，携带 stopReason
         yield { type: 'done', stopReason: streamStopReason }
       } catch (error) {
-        // P1-10: 检测超时错误
+        // P0-D 修复：流式调用超时后流未正确关闭
+        // 根因：abort() 导致 AbortError 在 for await 循环中被抛出，原代码将 AbortError
+        // 转为 LLMTimeoutError 并重新抛出，导致生成器没有正常结束（没有 yield done 事件）
+        // 修复：捕获 AbortError，yield error 事件后正常结束生成器（yield done 事件）
         if (error instanceof Error && error.name === 'AbortError') {
-          throw new LLMTimeoutError(timeout, config.model)
+          logger.warn(`流式调用超时 (${timeout}ms)，正常结束生成器`)
+          yield {
+            type: 'error',
+            error: new LLMTimeoutError(timeout, config.model),
+          }
+          yield { type: 'done', stopReason: 'error' }
+          return
         }
         throw this.handleError(error)
       }
@@ -526,6 +543,7 @@ export class AnthropicClient implements LLMClient {
     currentToolId: string,
     currentToolName: string,
     inToolBlock: boolean,
+    accumulatedInputTokens: number,
   ): LLMStreamEvent | null {
     switch (event.type) {
       // 消息开始 — 提取 input_tokens（promptTokens）
@@ -613,13 +631,14 @@ export class AnthropicClient implements LLMClient {
       case 'message_delta': {
         const delta = event.delta
         const usage = event.usage
+        const completionTokens = usage?.output_tokens ?? 0
 
         const result: LLMStreamEvent = {
           type: 'usage',
           usage: {
-            promptTokens: 0,
-            completionTokens: usage?.output_tokens ?? 0,
-            totalTokens: usage?.output_tokens ?? 0,
+            promptTokens: accumulatedInputTokens,
+            completionTokens,
+            totalTokens: accumulatedInputTokens + completionTokens,
           },
         }
 
@@ -643,10 +662,26 @@ export class AnthropicClient implements LLMClient {
   /**
    * 获取模型信息
    *
-   * Anthropic API 不提供模型信息查询端点，返回空对象。
+   * 三层回退策略：
+   * 1. Anthropic 不提供模型信息查询 API，无法从远程动态获取，跳过
+   * 2. 使用 inferModelInfo(model) 本地映射推断已知模型参数
+   * 3. 若 inferModelInfo 无法识别该模型，补充合理默认值
    */
-  async getModelInfo(model: string): Promise<{ maxContextTokens?: number; maxOutputTokens?: number; contextWindow?: number }> {
-    return inferModelInfo(model)
+  async getModelInfo(model: string): Promise<LLMModelInfo> {
+    // 第一层：Anthropic 不提供模型信息查询 API，跳过
+    // 第二层：使用本地映射推断模型信息
+    const info = inferModelInfo(model)
+
+    // 第三层：补充默认值
+    const result: LLMModelInfo = {
+      maxContextTokens: info.maxContextTokens ?? 200000,
+      maxOutputTokens: info.maxOutputTokens ?? 8192,
+      contextWindow: info.contextWindow ?? 200000,
+    }
+
+    logger.debug(`getModelInfo: model=${model}, source=${info.maxContextTokens ? 'inferModelInfo' : '默认值'}`, result)
+
+    return result
   }
 
   /**

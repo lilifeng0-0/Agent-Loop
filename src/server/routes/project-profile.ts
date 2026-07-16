@@ -16,10 +16,10 @@
 import { Router } from 'express'
 import { readFile, writeFile, unlink, stat, mkdir } from 'node:fs/promises'
 import * as path from 'node:path'
-import { createLogger } from '../../utils/logger'
-import { getConfig, type ProjectProfileConfig } from '../../config/loader'
-import { ProjectProfileUpdater } from '../../context/project-profile-updater'
-import type { LLMClient } from '../../engine/llm/types'
+import { createLogger } from '../../utils/logger.js'
+import { getConfig, type ProjectProfileConfig } from '../../config/loader.js'
+import { ProjectProfileUpdater } from '../../context/project-profile-updater.js'
+import type { LLMClient } from '../../engine/llm/types.js'
 
 const logger = createLogger('ProfileRoute')
 
@@ -187,7 +187,7 @@ export function createProfileRouter(deps: ProfileRouterDeps): Router {
       }
 
       const profilePath = getProfilePath()
-      const counterPath = path.join(workingDirectory, '.skill-canvas', 'round-counter.json')
+      const counterPath = path.join(workingDirectory, '.evo-forge', 'round-counter.json')
       const metaPath = path.join(workingDirectory, 'skills', 'dynamic-agent', 'meta.json')
 
       // 读取轮次计数器

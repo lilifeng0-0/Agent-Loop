@@ -1,18 +1,59 @@
 import { useState, useRef, useEffect, useCallback, type KeyboardEvent, type ReactNode } from 'react'
-import { PaperPlaneTilt, Wrench, CaretDown, CaretRight, Sparkle, StopCircle, CheckCircle, XCircle, Plus, PencilSimple, Trash, Export, Shield, Lock, LockOpen, Lightning } from '@phosphor-icons/react'
+import { PaperPlaneTilt, Wrench, CaretDown, CaretRight, Sparkle, StopCircle, CheckCircle, XCircle, Plus, PencilSimple, Trash, Export, Shield, Lock, LockOpen, Lightning, Scissors, ArrowCounterClockwise } from '@phosphor-icons/react'
 import { useFlowStore } from '../store/useFlowStore'
 import type { PermissionMode } from '../store/useFlowStore'
+import { useCompressionStore } from '../store/compressionStore'
 import { startFlowExecution } from '../services/flowEngine'
 import { wsClient } from '../services/ws-client'
 import { optimizePrompt } from '../services/promptOptimizer'
 import { sanitizeToolOutput } from '../services/sanitize'
 import { performanceMonitor } from '../services/performance-monitor'
 import { MarkdownRenderer } from './MarkdownRenderer'
+import { ArchiveViewerModal } from './ArchiveViewerModal'
+import { FeedbackButtons } from './chat/FeedbackButtons'
+import { UndoButton } from './chat/UndoButton'
+import { UndoConfirmDialog } from './chat/UndoConfirmDialog'
+import { SplitOverlay } from './chat/SplitOverlay'
+import { computeRoundIndices } from '../store/useFlowStore'
+import { createSessionsFromTopicSplit } from './chat/topic-split-utils'
 import { s } from './settings/shared'
-import type { ChatMessage, ToolCallInfo, PendingConfirmation } from '../types'
+import type { ChatMessage, ToolCallInfo, PendingConfirmation, TopicSplitResult } from '../types'
 
 /* ---- localStorage keys ---- */
-const LS_SESSIONS = 'skill-canvas-sessions'
+const LS_SESSIONS = 'evo-forge-sessions'
+
+/** P3-42: localStorage 配额检查 + LRU 清理 */
+const LS_MAX_SESSIONS = 20
+const LS_MAX_MESSAGES_PER_SESSION = 500
+
+/** 清理超出限制的旧会话数据（LRU 策略：保留最近活跃的会话） */
+function pruneSessionData(sessions: ChatSession[], activeId: string): ChatSession[] {
+  // 1. 裁剪每个会话的消息数量上限
+  const pruned = sessions.map((s) => {
+    if (s.messages.length > LS_MAX_MESSAGES_PER_SESSION) {
+      // 保留最近的消息
+      return { ...s, messages: s.messages.slice(-LS_MAX_MESSAGES_PER_SESSION) }
+    }
+    return s
+  })
+
+  // 2. 如果会话数量超过上限，移除最旧的非活跃会话
+  if (pruned.length > LS_MAX_SESSIONS) {
+    // 按最后消息时间排序，保留活跃会话 + 最近的 N-1 个会话
+    const active = pruned.find((s) => s.id === activeId)
+    const others = pruned
+      .filter((s) => s.id !== activeId)
+      .sort((a, b) => {
+        const aTime = a.messages[a.messages.length - 1]?.timestamp ?? 0
+        const bTime = b.messages[b.messages.length - 1]?.timestamp ?? 0
+        return bTime - aTime
+      })
+      .slice(0, LS_MAX_SESSIONS - 1)
+    return active ? [active, ...others] : others
+  }
+
+  return pruned
+}
 
 /* ---- 凭证类型（对应后端返回的脱敏凭证，与 ModelSection.tsx 一致）---- */
 interface CredentialItem {
@@ -29,6 +70,10 @@ interface ChatSession {
   id: string       // 如 'session-1', 'session-2'
   label: string    // 如 '1', '2', '3'
   messages: ChatMessage[]
+  /** 是否为话题分离产生的会话 */
+  isTopicSplit?: boolean
+  /** 话题分离来源会话 ID */
+  splitFromSessionId?: string
 }
 
 /** 会话存储格式 */
@@ -167,19 +212,48 @@ function PipelineStepBar({ steps }: { steps: PipelineStep[] }) {
 }
 
 /** 渲染消息列表，将连续的 System 消息合并为步骤条 */
-function renderMessages(messages: ChatMessage[]) {
+function renderMessages(
+  messages: ChatMessage[],
+  onUndo?: (roundIndex: number) => void,
+  options?: {
+    isTaskDone?: boolean
+    onTopicSplit?: () => void
+    isTopicSplitting?: boolean
+    isCompressing?: boolean
+  },
+) {
+  // 找到最后一条 assistant 消息的 id
+  let lastAssistantId: string | undefined
+  for (let j = messages.length - 1; j >= 0; j--) {
+    if (messages[j]!.role === 'assistant' && !messages[j]!.isCompressionSummary) {
+      lastAssistantId = messages[j]!.id
+      break
+    }
+  }
+
   const elements: React.ReactNode[] = []
   let i = 0
 
   while (i < messages.length) {
     const msg = messages[i]!
+    const isLastAssistant = msg.id === lastAssistantId
+
+    const itemProps = {
+      message: msg,
+      onUndo,
+      isLastAssistant,
+      isTaskDone: options?.isTaskDone,
+      onTopicSplit: options?.onTopicSplit,
+      isTopicSplitting: options?.isTopicSplitting,
+      isCompressing: options?.isCompressing,
+    }
 
     if (msg.role === 'system') {
       // P2 修复：保留 error 状态的系统消息在聊天流中显示
       // 只有非 error 的系统消息（步骤进度信息）才跳过
       const isError = msg.content.startsWith('❌')
       if (isError) {
-        elements.push(<MessageItem key={msg.id} message={msg} />)
+        elements.push(<MessageItem key={msg.id} {...itemProps} />)
         i++
       } else {
         // 跳过系统消息（步骤进度信息已在 AgentStatusBar 详情面板中展示）
@@ -188,7 +262,7 @@ function renderMessages(messages: ChatMessage[]) {
         }
       }
     } else {
-      elements.push(<MessageItem key={msg.id} message={msg} />)
+      elements.push(<MessageItem key={msg.id} {...itemProps} />)
       i++
     }
   }
@@ -231,12 +305,54 @@ function ToolCallItem({ toolCall }: { toolCall: ToolCallInfo }) {
   )
 }
 
-/** 消息气泡 — user / assistant 两种角色背景区分 */
-function MessageItem({ message }: { message: ChatMessage }) {
-  const isUser = message.role === 'user'
+/** 消息气泡 — user / assistant / compression-summary 三种角色背景区分 */
+function MessageItem({ message, onUndo, isLastAssistant, isTaskDone, onTopicSplit, isTopicSplitting, isCompressing }: {
+  message: ChatMessage
+  onUndo?: (roundIndex: number) => void
+  /** 是否为会话中最后一条 assistant 消息 */
+  isLastAssistant?: boolean
+  /** 当前任务是否已结束（Agent Loop 未运行） */
+  isTaskDone?: boolean
+  /** 话题分离回调 */
+  onTopicSplit?: () => void
+  /** 是否正在话题分离 */
+  isTopicSplitting?: boolean
+  /** 是否正在压缩 */
+  isCompressing?: boolean
+}) {
+  // P2-47: 后端消息格式降级处理 — 确保必需字段存在
+  const safeMessage: ChatMessage = {
+    id: message?.id ?? `msg-${crypto.randomUUID()}`,
+    role: message?.role ?? 'assistant',
+    content: typeof message?.content === 'string' ? message.content : String(message?.content ?? ''),
+    timestamp: message?.timestamp ?? Date.now(),
+    ...(message?.currentNodeId != null && { currentNodeId: message.currentNodeId }),
+    ...(message?.toolCalls && Array.isArray(message.toolCalls) && { toolCalls: message.toolCalls }),
+    ...(message?.isStreaming != null && { isStreaming: message.isStreaming }),
+    ...(message?.isCompressionSummary != null && { isCompressionSummary: message.isCompressionSummary }),
+    ...(message?.compressionBoundary != null && { compressionBoundary: message.compressionBoundary }),
+    ...(message?.roundIndex != null && { roundIndex: message.roundIndex }),
+  }
+
+  const isUser = safeMessage.role === 'user'
+  const [archiveHovered, setArchiveHovered] = useState(false)
+  const [isRowHovered, setIsRowHovered] = useState(false)
+  const agentLoop = useFlowStore((s) => s.agentLoop)
 
   // 根据角色确定气泡样式
   const getBubbleStyle = (): React.CSSProperties => {
+    if (safeMessage.isCompressionSummary) {
+      return {
+        maxWidth: '90%',
+        borderRadius: 'var(--radius-lg)',
+        padding: 'var(--space-2) var(--space-3)',
+        lineHeight: 'var(--leading-normal)',
+        fontSize: 'var(--text-sm)',
+        background: 'var(--color-canvas)',
+        color: 'var(--color-text-secondary)',
+        borderLeft: '3px solid var(--color-accent)',
+      }
+    }
     if (isUser) {
       return {
         maxWidth: '85%',
@@ -268,11 +384,70 @@ function MessageItem({ message }: { message: ChatMessage }) {
       style={{
         display: 'flex',
         justifyContent: isUser ? 'flex-end' : 'flex-start',
+        alignItems: 'center',
+        gap: 4,
       }}
+      onMouseEnter={() => setIsRowHovered(true)}
+      onMouseLeave={() => setIsRowHovered(false)}
     >
+      {/* 用户消息左侧：撤销按钮（悬浮整行时显示） */}
+      {isUser && onUndo && safeMessage.roundIndex !== undefined && safeMessage.roundIndex > 0 && (
+        <UndoButton
+          roundIndex={safeMessage.roundIndex}
+          isDisabled={agentLoop.isRunning}
+          onUndo={onUndo}
+          isVisible={isRowHovered}
+        />
+      )}
       <div style={getBubbleStyle()}>
+        {/* 压缩摘要消息头部 */}
+        {safeMessage.isCompressionSummary && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              marginBottom: 4,
+            }}
+          >
+            <span>📋</span>
+            <span style={{ ...s.textSm, ...s.semibold, color: 'var(--color-accent)' }}>
+              对话摘要
+            </span>
+            {safeMessage.compressionBoundary && (
+              <span style={{ ...s.textXs, color: 'var(--color-text-tertiary)' }}>
+                （{safeMessage.compressionBoundary.archivedCount} 条消息，约 {safeMessage.compressionBoundary.archivedTokens} tokens）
+              </span>
+            )}
+            {safeMessage.compressionBoundary && (
+              <button
+                onClick={() => {
+                  const openArchiveViewer = useCompressionStore.getState().openArchiveViewer
+                  const sessionId = useFlowStore.getState().activeSessionId ?? ''
+                  openArchiveViewer(sessionId, safeMessage.compressionBoundary!.batchId)
+                }}
+                onMouseEnter={() => setArchiveHovered(true)}
+                onMouseLeave={() => setArchiveHovered(false)}
+                style={{
+                  marginLeft: 'auto',
+                  padding: '0 4px',
+                  border: 'none',
+                  borderRadius: 'var(--radius-sm)',
+                  background: archiveHovered ? 'var(--color-accent-subtle)' : 'transparent',
+                  color: 'var(--color-accent)',
+                  cursor: 'pointer',
+                  fontSize: 'var(--text-xs)',
+                  transition: 'background var(--transition-base)',
+                }}
+              >
+                查看原文
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Assistant 消息头部 — 显示 "Assistant" 标签 + 节点 ID tag */}
-        {!isUser && (
+        {!isUser && !safeMessage.isCompressionSummary && (
           <div
             style={{
               display: 'flex',
@@ -284,35 +459,88 @@ function MessageItem({ message }: { message: ChatMessage }) {
             <span style={{ ...s.textSm, ...s.semibold, color: 'var(--color-accent)' }}>
               Assistant
             </span>
-            {message.currentNodeId && (
+            {safeMessage.currentNodeId && (
               <span
                 className="tag"
                 style={{ background: 'var(--color-canvas)', color: 'var(--color-text-tertiary)' }}
               >
-                {message.currentNodeId}
+                {safeMessage.currentNodeId}
               </span>
             )}
           </div>
         )}
 
         {/* 消息内容 */}
-        {message.role === 'assistant' ? (
-          <MarkdownRenderer content={message.content.replace(/^[✅✔][^\n]*\n?/gm, '').replace(/\n{2,}/g, '\n').trim()} isStreaming={message.isStreaming} />
+        {safeMessage.role === 'assistant' || safeMessage.isCompressionSummary ? (
+          <MarkdownRenderer content={safeMessage.content.replace(/^[✅✔][^\n]*\n?/gm, '').replace(/\n{2,}/g, '\n').trim()} isStreaming={safeMessage.isStreaming} />
         ) : (
-          <div className={message.isStreaming ? 'typing-cursor' : ''}>
-            {message.content}
+          <div className={safeMessage.isStreaming ? 'typing-cursor' : ''}>
+            {safeMessage.content}
           </div>
         )}
 
         {/* 工具调用列表 */}
-        {message.toolCalls && message.toolCalls.length > 0 && (
+        {safeMessage.toolCalls && safeMessage.toolCalls.length > 0 && (
           <div style={{ marginTop: 'var(--space-1)' }}>
-            {message.toolCalls.map((tc) => (
+            {safeMessage.toolCalls.map((tc) => (
               <ToolCallItem key={tc.id} toolCall={tc} />
             ))}
           </div>
         )}
+
+        {/* 最后一条 assistant 消息底部：话题分离 + 赞踩反馈（仅任务结束时显示） */}
+        {isLastAssistant && isTaskDone && !isUser && !safeMessage.isCompressionSummary && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'flex-end',
+              gap: 4,
+              marginTop: 'var(--space-2)',
+              paddingTop: 'var(--space-1)',
+              borderTop: '1px solid var(--color-divider)',
+            }}
+          >
+            {/* 话题分离按钮（赞踩左侧） */}
+            {!isTopicSplitting && onTopicSplit && (
+              <button
+                onClick={onTopicSplit}
+                disabled={isCompressing}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: 24,
+                  height: 24,
+                  border: 'none',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'transparent',
+                  color: isCompressing ? 'var(--color-text-tertiary)' : 'var(--color-text-secondary)',
+                  cursor: isCompressing ? 'not-allowed' : 'pointer',
+                  opacity: isCompressing ? 0.4 : 1,
+                  transition: 'all var(--transition-base)',
+                  padding: 0,
+                }}
+                title="话题分离"
+              >
+                <Scissors size={14} />
+              </button>
+            )}
+
+            {/* 分隔线 */}
+            <div style={{ width: 1, height: 14, background: 'var(--color-divider)' }} />
+
+            {/* 赞踩反馈按钮 */}
+            <FeedbackButtons
+              messageId={safeMessage.id}
+              currentNodeId={safeMessage.currentNodeId}
+              disabled={false}
+            />
+          </div>
+        )}
+
       </div>
+
     </div>
   )
 }
@@ -993,6 +1221,13 @@ function SessionPickerPanel({
                 {positionNumber}.
               </span>
 
+              {/* 话题分离标识 */}
+              {session.isTopicSplit && (
+                <span style={{ fontSize: 12, flexShrink: 0 }} title="话题分离产生的会话">
+                  🔀
+                </span>
+              )}
+
               {/* 会话名称 / 改名输入框 */}
               {isRenaming ? (
                 <input
@@ -1162,6 +1397,91 @@ function SessionPickerPanel({
   )
 }
 
+/** 压缩状态提示条 */
+function CompressionStatusBar() {
+  const isCompressing = useCompressionStore((s) => s.isCompressing)
+  const lastResult = useCompressionStore((s) => s.lastResult)
+  const error = useCompressionStore((s) => s.error)
+  const config = useCompressionStore((s) => s.config)
+  const clearError = useCompressionStore((s) => s.clearError)
+  const openArchiveViewer = useCompressionStore((s) => s.openArchiveViewer)
+  const [showResult, setShowResult] = useState(false)
+
+  // 3秒后自动隐藏结果提示
+  useEffect(() => {
+    if (lastResult && !isCompressing) {
+      setShowResult(true)
+      const timer = setTimeout(() => setShowResult(false), 5000)
+      return () => clearTimeout(timer)
+    }
+  }, [lastResult, isCompressing])
+
+  // 错误提示3秒后自动消失
+  useEffect(() => {
+    if (error) {
+      const timer = setTimeout(() => clearError(), 5000)
+      return () => clearTimeout(timer)
+    }
+  }, [error, clearError])
+
+  if (!isCompressing && !showResult && !error) return null
+
+  return (
+    <div style={{
+      display: 'flex',
+      alignItems: 'center',
+      gap: 6,
+      padding: '4px var(--space-2)',
+      fontSize: 'var(--text-xs)',
+      ...(isCompressing
+        ? { background: 'var(--color-accent-subtle)', color: 'var(--color-accent)' }
+        : error
+          ? { background: 'rgba(239, 68, 68, 0.1)', color: 'var(--color-danger)' }
+          : { background: 'rgba(34, 197, 94, 0.1)', color: 'var(--color-success)' }),
+      borderTopWidth: 1,
+      borderTopStyle: 'solid',
+      borderColor: isCompressing
+        ? 'var(--color-accent-muted)'
+        : error
+          ? 'rgba(239, 68, 68, 0.2)'
+          : 'rgba(34, 197, 94, 0.2)',
+    }}>
+      {isCompressing && (
+        <>
+          <Sparkle size={12} weight="fill" className="loading-spin" />
+          <span>正在压缩对话历史...</span>
+        </>
+      )}
+      {!isCompressing && error && (
+        <span>压缩失败: {error}</span>
+      )}
+      {!isCompressing && showResult && lastResult && !lastResult.skipped && (
+        <>
+          <CheckCircle size={12} weight="fill" />
+          <span>对话历史已压缩：{lastResult.compactedCount} 条消息 → 摘要（节省约 {lastResult.tokensBefore - lastResult.tokensAfter} tokens）</span>
+          {config.keepArchive && (
+            <button
+              onClick={() => openArchiveViewer(useFlowStore.getState().activeSessionId ?? '')}
+              style={{
+                marginLeft: 4,
+                padding: '0 4px',
+                border: 'none',
+                borderRadius: 'var(--radius-sm)',
+                background: 'rgba(34, 197, 94, 0.15)',
+                color: 'var(--color-success)',
+                cursor: 'pointer',
+                fontSize: 'var(--text-xs)',
+              }}
+            >
+              查看原文
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
 /** 右侧 AI 对话面板 */
 export function ChatPanel() {
   const [input, setInput] = useState('')
@@ -1169,6 +1489,16 @@ export function ChatPanel() {
   const [optimizeError, setOptimizeError] = useState<string | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  // ---- 撤销确认状态 ----
+  const [undoConfirmState, setUndoConfirmState] = useState<{
+    targetRound: number
+    affectedRounds: number
+  } | null>(null)
+
+  // ---- 话题分离状态 ----
+  const [isTopicSplitting, setIsTopicSplitting] = useState(false)
+  const [topicSplitProgress, setTopicSplitProgress] = useState<string>('')
 
   // ---- 会话管理 ----
   const [sessions, setSessions] = useState<ChatSession[]>(() => {
@@ -1181,7 +1511,7 @@ export function ChatPanel() {
         }
       }
     } catch (err) {
-      console.warn('[ChatPanel] 读取 skill-canvas-sessions 失败:', err)
+      console.warn('[ChatPanel] 读取 evo-forge-sessions 失败:', err)
     }
     const defaultSession: ChatSession = { id: 'session-1', label: '1', messages: [] }
     return [defaultSession]
@@ -1204,8 +1534,11 @@ export function ChatPanel() {
   sessionsRef.current = sessions
   const activeSessionIdRef = useRef(activeSessionId)
   activeSessionIdRef.current = activeSessionId
+  // 修复根因1：标记初始化是否完成，防止 auto-save 在初始化前用空 messages 覆盖 localStorage
+  const isInitializedRef = useRef(false)
 
   const [showSessionPicker, setShowSessionPicker] = useState(false)
+
 
 
   const messages = useFlowStore((s) => s.messages)
@@ -1215,6 +1548,14 @@ export function ChatPanel() {
   const cancelExecution = useFlowStore((s) => s.cancelExecution)
   const modelTesting = useFlowStore((s) => s.modelTesting)
   const modelTestResult = useFlowStore((s) => s.modelTestResult)
+
+  // ---- 压缩状态 ----
+  const isCompressing = useCompressionStore((s) => s.isCompressing)
+  const lastResult = useCompressionStore((s) => s.lastResult)
+  const compressionError = useCompressionStore((s) => s.error)
+  const clearError = useCompressionStore((s) => s.clearError)
+  const archiveViewer = useCompressionStore((s) => s.archiveViewer)
+  const closeArchiveViewer = useCompressionStore((s) => s.closeArchiveViewer)
 
   // 获取当前选中节点
   const selectedNode = nodes.find((n) => n.selected)
@@ -1234,29 +1575,37 @@ export function ChatPanel() {
     if (activeSession) {
       useFlowStore.setState({ messages: activeSession.messages })
     }
+    // 修复根因1：标记初始化完成，防止 auto-save 在初始化前用空 messages 覆盖 localStorage
+    isInitializedRef.current = true
   }, []) // 仅初始化时执行一次
 
   // ---- 保存会话到 localStorage ----
   const saveSessions = useCallback((newSessions: ChatSession[], newActiveId: string) => {
     try {
+      // P3-42: 保存前先裁剪超出限制的数据
+      const prunedSessions = pruneSessionData(newSessions, newActiveId)
       localStorage.setItem(LS_SESSIONS, JSON.stringify({
-        sessions: newSessions,
+        sessions: prunedSessions,
         activeSessionId: newActiveId,
       } satisfies SessionStore))
     } catch (err) {
       if (err instanceof DOMException && err.name === 'QuotaExceededError') {
-        console.warn('[ChatPanel] localStorage 已满！会话数据保存失败，请清理浏览器存储空间。')
+        console.warn('[ChatPanel] localStorage 已满！尝试 LRU 清理后重试...')
         try {
-          const trimmed = newSessions.map((s) =>
-            s.id === newActiveId ? s : { ...s, messages: [] }
+          // P3-42: 配额溢出时，激进清理：活跃会话保留最近 100 条消息
+          // 修复根因6：非活跃会话保留最近 50 条消息，而非全部删除，避免消息完全丢失
+          const aggressivePruned = newSessions.map((s) =>
+            s.id === newActiveId
+              ? { ...s, messages: s.messages.slice(-100) }
+              : { ...s, messages: s.messages.slice(-50) }
           )
           localStorage.setItem(LS_SESSIONS, JSON.stringify({
-            sessions: trimmed,
+            sessions: aggressivePruned,
             activeSessionId: newActiveId,
           } satisfies SessionStore))
-          console.warn('[ChatPanel] 已裁剪非活跃会话的消息数据，保存成功')
+          console.warn('[ChatPanel] 激进清理后保存成功')
         } catch (retryErr) {
-          console.error('[ChatPanel] localStorage 裁剪后仍无法保存:', retryErr)
+          console.error('[ChatPanel] 激进清理后仍无法保存:', retryErr)
         }
       } else {
         console.warn('[ChatPanel] 保存会话到 localStorage 失败:', err)
@@ -1267,13 +1616,27 @@ export function ChatPanel() {
   // ---- 活跃会话消息自动保存（防抖 500ms）----
   useEffect(() => {
     const timer = setTimeout(() => {
+      // 修复根因1：初始化完成前不保存，避免空 messages 覆盖 localStorage
+      if (!isInitializedRef.current) return
+
+      // 修复根因3：使用 zustand store 的最新 messages，而非闭包捕获的旧值
+      // 依赖数组仍包含 messages 以触发重新调度，但 timeout 内部读取最新值
+      const currentMessages = useFlowStore.getState().messages
       const currentSessions = sessionsRef.current
       const currentActiveId = activeSessionIdRef.current
 
       if (currentSessions.length === 0) return
 
+      // 修复根因2：如果 zustand store 的 messages 为空，但 localStorage 中活跃会话有消息，
+      // 说明是 workflow 操作（switchWorkflow/createWorkflow/deleteWorkflow/importWorkflow）
+      // 清空了 messages，不应覆盖 localStorage 中已保存的消息
+      const activeSession = currentSessions.find((s) => s.id === currentActiveId)
+      if (currentMessages.length === 0 && activeSession && activeSession.messages.length > 0) {
+        return // 不保存，防止 workflow 操作清空 messages 覆盖 localStorage
+      }
+
       const updatedSessions = currentSessions.map((s) =>
-        s.id === currentActiveId ? { ...s, messages } : s,
+        s.id === currentActiveId ? { ...s, messages: currentMessages } : s,
       )
       saveSessions(updatedSessions, currentActiveId)
     }, 500)
@@ -1283,11 +1646,20 @@ export function ChatPanel() {
   // ---- 页面关闭/刷新时强制保存活跃会话消息 ----
   useEffect(() => {
     const handleBeforeUnload = () => {
+      // 修复根因4：初始化完成前不保存，避免空 sessions 导致消息丢失
+      if (!isInitializedRef.current) return
+
       const currentMessages = useFlowStore.getState().messages
       const currentSessions = sessionsRef.current
       const currentActiveId = activeSessionIdRef.current
 
       if (currentSessions.length === 0) return
+
+      // 修复根因2：空 messages 不覆盖有消息的会话，防止 workflow 操作清空 messages 覆盖 localStorage
+      const activeSession = currentSessions.find((s) => s.id === currentActiveId)
+      if (currentMessages.length === 0 && activeSession && activeSession.messages.length > 0) {
+        return
+      }
 
       const updatedSessions = currentSessions.map((s) =>
         s.id === currentActiveId ? { ...s, messages: currentMessages } : s,
@@ -1303,9 +1675,16 @@ export function ChatPanel() {
     if (sessionId === activeSessionId) return
 
     const currentMessages = useFlowStore.getState().messages
-    const updatedSessions = sessions.map((s) =>
-      s.id === activeSessionId ? { ...s, messages: currentMessages } : s,
-    )
+    const updatedSessions = sessions.map((s) => {
+      if (s.id === activeSessionId) {
+        // 修复根因5：空 messages 不覆盖有消息的会话，防止 workflow 操作清空 messages 覆盖 localStorage
+        if (currentMessages.length === 0 && s.messages.length > 0) {
+          return s // 保留原有消息
+        }
+        return { ...s, messages: currentMessages }
+      }
+      return s
+    })
 
     const targetSession = updatedSessions.find((s) => s.id === sessionId)
     if (!targetSession) return
@@ -1325,13 +1704,20 @@ export function ChatPanel() {
   // ---- 创建新会话 ----
   const handleCreateSession = useCallback(() => {
     const currentMessages = useFlowStore.getState().messages
-    const updatedSessions = sessions.map((s) =>
-      s.id === activeSessionId ? { ...s, messages: currentMessages } : s,
-    )
+    const updatedSessions = sessions.map((s) => {
+      if (s.id === activeSessionId) {
+        // 修复：空 messages 不覆盖有消息的会话，防止 workflow 操作清空 messages 覆盖 localStorage
+        if (currentMessages.length === 0 && s.messages.length > 0) {
+          return s
+        }
+        return { ...s, messages: currentMessages }
+      }
+      return s
+    })
 
     const nextLabel = '新会话'
     const newSession: ChatSession = {
-      id: `session-${Date.now()}`,
+      id: `session-${crypto.randomUUID()}`,
       label: nextLabel,
       messages: [],
     }
@@ -1355,9 +1741,16 @@ export function ChatPanel() {
 
     const currentMessages = useFlowStore.getState().messages
 
-    let updatedSessions = sessions.map((s) =>
-      s.id === activeSessionId ? { ...s, messages: currentMessages } : s,
-    )
+    let updatedSessions = sessions.map((s) => {
+      if (s.id === activeSessionId) {
+        // 修复：空 messages 不覆盖有消息的会话，防止 workflow 操作清空 messages 覆盖 localStorage
+        if (currentMessages.length === 0 && s.messages.length > 0) {
+          return s
+        }
+        return { ...s, messages: currentMessages }
+      }
+      return s
+    })
 
     updatedSessions = updatedSessions.filter((s) => s.id !== sessionId)
     if (updatedSessions.length === 0) return
@@ -1423,10 +1816,143 @@ export function ChatPanel() {
     URL.revokeObjectURL(url)
   }, [])
 
+  // ---- 撤销处理 ----
+  const handleUndo = useCallback((roundIndex: number) => {
+    // 计算受影响的轮次数
+    const messagesWithRounds = computeRoundIndices(messages)
+    const maxRound = Math.max(...messagesWithRounds.map((m) => m.roundIndex ?? 0))
+    const affectedRounds = maxRound - roundIndex + 1
+
+    setUndoConfirmState({ targetRound: roundIndex, affectedRounds })
+  }, [messages])
+
+  const handleUndoConfirm = useCallback(() => {
+    if (!undoConfirmState) return
+
+    const { targetRound } = undoConfirmState
+    const undoContent = useFlowStore.getState().undoToRound(targetRound)
+
+    // 回填用户输入到输入框
+    if (undoContent) {
+      setInput(undoContent)
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto'
+        textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 100)}px`
+      }
+    }
+
+    // 更新 sessions 和 localStorage
+    const currentMessages = useFlowStore.getState().messages
+    const updatedSessions = sessions.map((s) =>
+      s.id === activeSessionId ? { ...s, messages: currentMessages } : s,
+    )
+    setSessions(updatedSessions)
+    saveSessions(updatedSessions, activeSessionId)
+
+    setUndoConfirmState(null)
+  }, [undoConfirmState, sessions, activeSessionId, saveSessions])
+
+  // ---- 话题分离处理 ----
+  const handleTopicSplit = useCallback(async () => {
+    // 校验：消息数 < 2
+    if (messages.length < 2) {
+      useFlowStore.getState().addMessage({
+        id: `msg-system-${crypto.randomUUID()}`,
+        role: 'assistant',
+        content: '⚠️ 消息太少，无法进行话题分离。至少需要 2 条消息。',
+        timestamp: Date.now(),
+      })
+      return
+    }
+
+    // 校验：Agent Loop 运行中
+    if (agentLoop.isRunning) {
+      useFlowStore.getState().addMessage({
+        id: `msg-system-${crypto.randomUUID()}`,
+        role: 'assistant',
+        content: '⚠️ 请等待当前任务完成后再进行话题分离。',
+        timestamp: Date.now(),
+      })
+      return
+    }
+
+    setIsTopicSplitting(true)
+    setTopicSplitProgress('正在分析话题...')
+
+    try {
+      // 构造请求数据
+      const requestMessages = messages
+        .filter((m) => m.role === 'user' || m.role === 'assistant')
+        .map((m) => ({ id: m.id, role: m.role, content: m.content }))
+
+      const result = await wsClient.topicSplit({
+        sessionId: activeSessionId,
+        messages: requestMessages,
+      })
+
+      if (!result.needsSplit || result.topics.length < 2) {
+        // 话题统一，无需分离
+        useFlowStore.getState().addMessage({
+          id: `msg-system-${crypto.randomUUID()}`,
+          role: 'assistant',
+          content: result.reason ?? '话题统一，无需分离。',
+          timestamp: Date.now(),
+        })
+        setIsTopicSplitting(false)
+        setTopicSplitProgress('')
+        return
+      }
+
+      // 更新动效文字
+      setTopicSplitProgress('正在创建新会话...')
+
+      // 创建新会话
+      const newSessions = createSessionsFromTopicSplit(result, messages, activeSessionId)
+
+      // 更新 sessions 和 localStorage
+      const currentMessages = useFlowStore.getState().messages
+      const updatedSessions = sessions.map((s) => {
+        if (s.id === activeSessionId) {
+          // 修复：空 messages 不覆盖有消息的会话，防止 workflow 操作清空 messages 覆盖 localStorage
+          if (currentMessages.length === 0 && s.messages.length > 0) {
+            return s
+          }
+          return { ...s, messages: currentMessages }
+        }
+        return s
+      })
+      const allSessions = [...updatedSessions, ...newSessions]
+      setSessions(allSessions)
+
+      // 切换到第一个新会话
+      const firstNewSession = newSessions[0]!
+      setActiveSessionId(firstNewSession.id)
+      saveSessions(allSessions, firstNewSession.id)
+
+      useFlowStore.setState({
+        messages: firstNewSession.messages,
+        agentLoop: { isRunning: false, currentNodeId: null, completedNodeIds: [], flowingEdgeIds: [] },
+        pendingConfirmation: null,
+        activeSessionId: firstNewSession.id,
+      })
+    } catch (err) {
+      console.warn('[ChatPanel] 话题分离失败:', err)
+      useFlowStore.getState().addMessage({
+        id: `msg-error-${crypto.randomUUID()}`,
+        role: 'assistant',
+        content: `⚠️ 话题分离失败：${err instanceof Error ? err.message : '请检查网络连接后重试'}`,
+        timestamp: Date.now(),
+      })
+    } finally {
+      setIsTopicSplitting(false)
+      setTopicSplitProgress('')
+    }
+  }, [messages, agentLoop.isRunning, activeSessionId, sessions, saveSessions])
+
   // 发送消息
   const handleSend = useCallback(async () => {
     const content = input.trim()
-    if (!content || agentLoop.isRunning) return
+    if (!content || agentLoop.isRunning || isCompressing) return
 
     // 检查是否配置了模型（通过后端 API）
     let hasModel = false
@@ -1440,7 +1966,7 @@ export function ChatPanel() {
     if (!hasModel) {
       // 添加提示消息
       useFlowStore.getState().addMessage({
-        id: `msg-error-${Date.now()}`,
+        id: `msg-error-${crypto.randomUUID()}`,
         role: 'assistant',
         content: '⚠️ 请先在设置中配置模型 API Key 和端点，才能开始对话。\n\n点击右上角 ⚙️ 图标 → 模型 → 添加模型',
         timestamp: Date.now(),
@@ -1449,6 +1975,7 @@ export function ChatPanel() {
     }
 
     setInput('')
+
     performanceMonitor.startMeasure('skill-load')
     performanceMonitor.markEvent('chat:send', { contentLength: content.length })
     startFlowExecution(content)
@@ -1464,7 +1991,7 @@ export function ChatPanel() {
       setSessions(updatedSessions)
       saveSessions(updatedSessions, activeSessionId)
     }
-  }, [input, agentLoop.isRunning, sessions, activeSessionId, saveSessions])
+  }, [input, agentLoop.isRunning, isCompressing, activeSessionId, sessions, saveSessions])
 
   // 优化提示词
   const handleOptimize = useCallback(async () => {
@@ -1512,8 +2039,8 @@ export function ChatPanel() {
   }
 
   // 按钮禁用状态
-  const isSendDisabled = !input.trim()
-  const isOptimizeDisabled = !input.trim() || isOptimizing
+  const isSendDisabled = !input.trim() || isCompressing
+  const isOptimizeDisabled = !input.trim() || isOptimizing || isCompressing
 
   return (
     <div style={{ position: 'relative', height: '100%', display: 'flex', flexDirection: 'column' }}>
@@ -1542,10 +2069,16 @@ export function ChatPanel() {
             输入消息开始对话
           </div>
         ) : (
-          renderMessages(messages)
+          renderMessages(computeRoundIndices(messages), handleUndo, {
+            isTaskDone: !agentLoop.isRunning,
+            onTopicSplit: handleTopicSplit,
+            isTopicSplitting,
+            isCompressing,
+          })
         )}
         <div ref={messagesEndRef} />
       </div>
+
 
       {/* ChatToolbar：权限模式 + LLM 状态 + 模型选择 */}
       <ChatToolbar />
@@ -1553,6 +2086,8 @@ export function ChatPanel() {
       {/* Agent 状态栏 */}
       <AgentStatusBar />
 
+      {/* 压缩状态提示 */}
+      <CompressionStatusBar />
 
       {/* 选中节点提示 */}
       {selectedNodeLabel && <SelectedNodeIndicator label={selectedNodeLabel} />}
@@ -1593,6 +2128,7 @@ export function ChatPanel() {
             />
           )}
         </div>
+
         {/* 输入框容器（relative 以容纳绝对定位进度条） */}
         <div style={{ position: 'relative', flex: 1 }}>
           <textarea
@@ -1601,11 +2137,12 @@ export function ChatPanel() {
             onChange={handleInput}
             onKeyDown={handleKeyDown}
             placeholder={
-              isOptimizing ? '正在优化提示词...'
+              isCompressing ? '正在压缩...'
+                : isOptimizing ? '正在优化提示词...'
                 : agentLoop.isRunning ? '运行中...'
                 : '输入消息...'
             }
-            disabled={agentLoop.isRunning || isOptimizing}
+            disabled={agentLoop.isRunning || isOptimizing || isCompressing}
             rows={1}
             style={{
               width: '100%',
@@ -1621,7 +2158,7 @@ export function ChatPanel() {
               color: 'var(--color-text)',
               lineHeight: 'var(--leading-normal)',
               transition: 'border-color var(--transition-base)',
-              opacity: !isOptimizing && agentLoop.isRunning ? 0.4 : 1,
+              opacity: !isOptimizing && (agentLoop.isRunning || isCompressing) ? 0.4 : 1,
             }}
             onFocus={(e) => { if (!isOptimizing) e.currentTarget.style.borderColor = 'var(--color-accent)' }}
             onBlur={(e) => { if (!isOptimizing) e.currentTarget.style.borderColor = 'var(--color-divider)' }}
@@ -1694,6 +2231,7 @@ export function ChatPanel() {
           </button>
         )}
 
+
       </div>
 
       {/* 状态提示条 */}
@@ -1724,6 +2262,29 @@ export function ChatPanel() {
 
       {/* 确认请求对话框 */}
       {pendingConfirmation && <ConfirmDialog confirmation={pendingConfirmation} />}
+
+      {/* 撤销确认对话框 */}
+      {undoConfirmState && (
+        <UndoConfirmDialog
+          targetRound={undoConfirmState.targetRound}
+          affectedRounds={undoConfirmState.affectedRounds}
+          onConfirm={handleUndoConfirm}
+          onCancel={() => setUndoConfirmState(null)}
+        />
+      )}
+
+      {/* 话题分离动效遮罩 */}
+      <SplitOverlay
+        visible={isTopicSplitting}
+        progressText={topicSplitProgress}
+      />
+
+      {/* 存档查看器 */}
+      <ArchiveViewerModal
+        isOpen={archiveViewer.isOpen}
+        onClose={closeArchiveViewer}
+        sessionId={archiveViewer.sessionId ?? ''}
+      />
     </div>
   )
 }

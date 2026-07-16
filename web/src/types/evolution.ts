@@ -298,3 +298,45 @@ export interface ABTestPanelState {
   /** 错误信息 */
   error: string | null
 }
+
+// ===== 进化检查 =====
+
+/** 单个 Skill 的进化就绪状态 */
+export interface SkillEvolutionReadiness {
+  /** Skill ID */
+  skillId: string
+  /** Skill 来源 */
+  source: 'builtin' | 'user'
+  /** 是否有有效反馈信号（可进化） */
+  canEvolve: boolean
+  /** 不可进化原因 */
+  reason?: string
+  /** 执行事件总数 */
+  totalEvents: number
+  /** 原始反馈信号数量 */
+  rawSignalCount: number
+  /** 矛盾处理后的有效信号数量 */
+  effectiveSignalCount: number
+  /** 正反馈数量 */
+  positiveSignalCount: number
+  /** 负反馈数量 */
+  negativeSignalCount: number
+  /** 主要反馈类型（按数量降序排列，最多 3 个） */
+  dominantSignalTypes: Array<{ type: string; count: number }>
+  /** 最高置信度 */
+  maxConfidence: number
+  /** 平均置信度 */
+  avgConfidence: number
+}
+
+/** 进化检查结果 */
+export interface EvolutionCheckResult {
+  /** 检查时间戳 */
+  checkedAt: number
+  /** 总 Skill 数量 */
+  totalSkills: number
+  /** 可进化的 Skill 数量 */
+  evolvableCount: number
+  /** 各 Skill 的进化就绪状态 */
+  skills: SkillEvolutionReadiness[]
+}

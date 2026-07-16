@@ -7,21 +7,26 @@
  * @module server/services/agent-loop-service
  */
 
-import { AgentLoop } from '../../engine/agent-loop'
-import type { AgentLoopConfig, AgentLoopResult } from '../../engine/agent-loop'
-import type { ExecutionEvent } from '../../types/context'
-import type { WsMessage, ChatStreamData, SkillStatusData, ChatDoneData, ToolCallData } from '../types'
-import { ChatEvents } from '../types'
+import { AgentLoop } from '../../engine/agent-loop.js'
+import type { AgentLoopConfig, AgentLoopResult } from '../../engine/agent-loop.js'
+import type { ExecutionEvent } from '../../types/context.js'
+import type { WsMessage, ChatStreamData, SkillStatusData, ChatDoneData, ToolCallData } from '../types.js'
+import { ChatEvents } from '../types.js'
 import { WebSocket } from 'ws'
-import type { ConfirmManager } from '../../engine/confirm-manager'
-import type { SkillRegistry } from '../../types/skill'
-import type { ToolRegistry } from '../../tools/registry'
-import type { LLMClient, LLMProvider } from '../../engine/llm/types'
-import type { MCPClientManager } from '../../mcp/client-manager'
-import type { Message } from '../../types/message'
-import { createLLMClient } from '../../engine/llm/client-factory'
-import { createLogger } from '../../utils/logger'
-import { DEFAULT_MODEL, LLM_DEFAULTS, AGENT_LOOP_THRESHOLDS } from '../../config'
+import type { ConfirmManager } from '../../engine/confirm-manager.js'
+import type { SkillRegistry } from '../../types/skill.js'
+import type { ToolRegistry } from '../../tools/registry.js'
+import type { LLMClient, LLMProvider } from '../../engine/llm/types.js'
+import type { MCPClientManager } from '../../mcp/client-manager.js'
+import type { Message } from '../../types/message.js'
+import type { UserSettingsService } from './user-settings.js'
+import { FeedbackCollector } from '../../evolution/feedback/feedback-collector.js'
+import { createLLMClient } from '../../engine/llm/client-factory.js'
+import { createLogger } from '../../utils/logger.js'
+import { DEFAULT_MODEL, LLM_DEFAULTS, AGENT_LOOP_THRESHOLDS } from '../../config/index.js'
+import { getConfig } from '../../config/loader.js'
+
+import type { AgentRoleRegistryImpl } from '../../agent/role-loader.js'
 
 const logger = createLogger('AgentLoopService')
 
@@ -52,6 +57,12 @@ export interface AgentLoopServiceConfig {
   wsBroadcastFn?: (event: string, data: unknown) => void
   /** 执行事件回调（可选，AgentLoop cleanup 时触发，用于推模式收集日志） */
   onLogsAvailable?: (events: ExecutionEvent[]) => void
+  /** 用户设置服务（可选，注入到 AgentLoop 检查开关状态） */
+  userSettingsService?: UserSettingsService
+  /** 默认权限模式（P0 修复：默认 'strict'，用户可通过 config.json 显式设为 'default'） */
+  defaultPermissionMode?: 'strict' | 'default' | 'auto'
+  /** P3-11 修复：Agent 角色注册表（依赖注入，用于角色分配和查询） */
+  roleRegistry?: AgentRoleRegistryImpl
 }
 
 /**
@@ -72,6 +83,8 @@ export class AgentLoopService {
   private sessionHistories: Map<string, Message[]> = new Map()
   /** sessionHistories 的插入顺序追踪（用于 LRU 淘汰最旧的条目） */
   private sessionHistoryOrder: string[] = []
+  /** 会话反馈收集器（按 sessionId 索引） */
+  private feedbackCollectors: Map<string, FeedbackCollector> = new Map()
 
   /** 拦截点绑定（由 agents 路由更新） */
   private _interceptionPointBindings: Record<string, string[]> = {}
@@ -94,6 +107,15 @@ export class AgentLoopService {
 
   constructor(config: AgentLoopServiceConfig = {}) {
     this.config = config
+
+    // P0 修复：检测权限模式配置，'default' 模式在生产环境不安全
+    const effectiveMode = config.defaultPermissionMode || 'strict'
+    if (effectiveMode === 'default') {
+      logger.warn(
+        '⚠ 权限模式为 "default"，生产环境建议使用 "strict"。' +
+        '可通过 config.json skills.defaultPermissionMode 或前端设置切换。'
+      )
+    }
   }
 
   /**
@@ -113,6 +135,11 @@ export class AgentLoopService {
   }): string {
     const { provider, apiKey, baseURL, model } = config
 
+    // P3-8 修复：LLM 客户端切换时保留旧会话数据
+    // 记录切换前的活跃会话数，用于日志和诊断
+    const activeSessionCount = this.activeLoops.size
+    const historySessionCount = this.sessionHistories.size
+
     // 使用工厂函数创建新的 LLM 客户端
     const newClient = createLLMClient(provider, apiKey, baseURL)
 
@@ -131,11 +158,22 @@ export class AgentLoopService {
       model: modelName,
     }
 
-    logger.info('LLM 客户端已动态更新:', {
-      provider,
-      model: modelName,
-      baseURL: baseURL || '(默认)',
-    })
+    // Fix 4c: 重置所有活跃 AgentLoop 的熔断器
+    // LLM 配置变更后，旧配置导致的熔断器状态不应影响新配置的请求
+    for (const [sessionId, loop] of this.activeLoops) {
+      loop.resetCircuitBreaker()
+      logger.info(`P3-8: 已重置活跃会话 ${sessionId} 的熔断器`)
+    }
+
+    // P3-8 修复：会话隔离日志
+    // 切换 LLM 客户端后，旧的活跃会话将继续使用旧客户端完成当前任务，
+    // 新的请求将使用新客户端。历史会话数据保留不变。
+    logger.info(
+      `P3-8: LLM 客户端已动态更新 — ` +
+      `provider=${provider}, model=${modelName}, baseURL=${baseURL || '(默认)'}。` +
+      `当前活跃会话: ${activeSessionCount}, 历史会话: ${historySessionCount}。` +
+      '旧会话数据已保留，新请求将使用新客户端。'
+    )
 
     return modelName
   }
@@ -262,7 +300,7 @@ export class AgentLoopService {
    * @param sessionId - 会话 ID
    * @param permissionMode - 权限模式（可选，用户选择的权限级别）
    */
-  async run(content: string, ws: WebSocket, sessionId?: string, permissionMode?: 'strict' | 'default' | 'auto' | 'bypassPermissions'): Promise<void> {
+  async run(content: string, ws: WebSocket, sessionId?: string, permissionMode?: 'strict' | 'default' | 'auto' | 'bypassPermissions', roleId?: string): Promise<void> {
     const sid = sessionId ?? `session-${Date.now()}`
 
     // 检查 LLM 客户端是否可用
@@ -289,7 +327,7 @@ export class AgentLoopService {
       return
     }
 
-    await this.runWithRealEngine(content, ws, sid, permissionMode)
+    await this.runWithRealEngine(content, ws, sid, permissionMode, roleId)
   }
 
   /**
@@ -299,7 +337,7 @@ export class AgentLoopService {
    * 通过 onToken 回调实现真正的流式 token 推送。
    * 当流式推送失败时，降级到完整结果推送作为兜底。
    */
-  private async runWithRealEngine(content: string, ws: WebSocket, sid: string, permissionMode?: 'strict' | 'default' | 'auto' | 'bypassPermissions'): Promise<void> {
+  private async runWithRealEngine(content: string, ws: WebSocket, sid: string, permissionMode?: 'strict' | 'default' | 'auto' | 'bypassPermissions', roleId?: string): Promise<void> {
     // 流式推送状态追踪
     let streamingSucceeded = false
     let streamingFailed = false  // 是否曾经推送失败（熔断标记）
@@ -330,11 +368,16 @@ export class AgentLoopService {
       injectedToolRegistry: this.config.toolRegistry,
       injectedConfirmManager: this.config.confirmManager,
       injectedMCPClientManager: this.config.mcpClientManager,
-      // 注入安全参数：使用用户选择的权限模式，未提供时默认 'default'
-      // 'default' 模式使用基于风险配置的决策矩阵，比 'strict' 更宽松但仍保持安全
+      // 注入安全参数：使用用户选择的权限模式，未提供时默认 'strict'
+      // P0 修复：默认权限模式从 'default' 改为 'strict'，生产环境未配置时权限偏严格
+      // 用户可通过前端设置或 config.json skills.defaultPermissionMode 显式设为 'default'
       securityParams: {
-        mode: permissionMode || 'default',
+        mode: permissionMode || this.config.defaultPermissionMode || 'strict',
       },
+      // Cache-First: 从用户设置读取缓存模式，未配置时回退到 'balanced'
+      cacheMode: this.config.userSettingsService?.getSettings().cache.mode ?? 'balanced',
+      // 熔断器配置
+      circuitBreaker: getConfig().circuitBreaker,
       // 真正的流式输出：LLM 返回 token 时通过 onToken 回调实时推送
       onToken: (token: string) => {
         // 熔断：一旦推送失败过，后续不再尝试推送
@@ -389,6 +432,11 @@ export class AgentLoopService {
       },
       // 推模式：AgentLoop cleanup 时推送执行事件到 EvolutionService
       onLogsAvailable: this.config.onLogsAvailable,
+      // 注入用户设置服务，用于检查开关状态
+      userSettingsService: this.config.userSettingsService,
+      // 角色相关：roleId 和 roleRegistry 注入，用于 system-prompt Skill 注入角色 prompt
+      roleId,
+      injectedRoleRegistry: this._roleRegistry ?? undefined,
     }
 
     // 创建 AgentLoop 实例
@@ -400,6 +448,10 @@ export class AgentLoopService {
     // 注入 WebSocket 广播回调，推送 Agent Loop 步骤事件到前端画布
     if (this.config.wsBroadcastFn) {
       loop.setWsBroadcast(this.config.wsBroadcastFn)
+    }
+    // 注入执行路由器，使 Command 类型 Hook 的命令执行支持沙箱分流
+    if (this._executionRouter) {
+      loop.setExecutionRouter(this._executionRouter)
     }
     this.activeLoops.set(sid, loop)
 
@@ -427,20 +479,23 @@ export class AgentLoopService {
       logger.info(`会话 ${sid}: 运行完成，保存消息数=${result.messages.length}`)
 
       // 从结果中提取最终回复（仅提取本轮新增的 assistant 消息，排除历史消息）
-      // P0 修复：fullContent 只包含最后一轮 assistant 消息的文本，
-      // 避免多轮迭代的文本拼接导致与流式输出不一致
+      // P1-F 修复：收集所有新增 assistant 消息的文本内容，用分隔符连接
+      // 多轮迭代场景中，中间轮次的文本内容不应丢失
       let fullContent = ''
       const historyMsgCount = history.length
       const newMessages = result.messages.slice(historyMsgCount)
-      // 只取最后一轮 assistant 消息的文本
-      const lastAssistantMsg = [...newMessages].reverse().find(msg => msg.role === 'assistant')
-      if (lastAssistantMsg) {
-        for (const block of lastAssistantMsg.content) {
-          if (block.type === 'text') {
-            fullContent += block.text
+      // 收集所有新增 assistant 消息的文本内容
+      const assistantTexts: string[] = []
+      for (const msg of newMessages) {
+        if (msg.role === 'assistant') {
+          for (const block of msg.content) {
+            if (block.type === 'text') {
+              assistantTexts.push(block.text)
+            }
           }
         }
       }
+      fullContent = assistantTexts.join('\n\n')
 
       // 兜底逻辑：如果流式推送未成功（例如 LLM 未使用流式模式），
       // 将完整内容拆分为 token 推送
@@ -471,6 +526,7 @@ export class AgentLoopService {
       })
     } catch (error) {
       // 推送错误状态
+      logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
       this.send(ws, {
         type: ChatEvents.SKILL_STATUS,
         data: {
@@ -561,6 +617,53 @@ export class AgentLoopService {
     if (idx !== -1) {
       this.sessionHistoryOrder.splice(idx, 1)
     }
+    // 清理对应的 FeedbackCollector
+    this.feedbackCollectors.delete(sessionId)
+  }
+
+  /**
+   * 获取指定会话的消息列表
+   *
+   * 供 WebSocket chat:compact 事件使用，获取当前会话的完整消息列表
+   * 以便执行上下文压缩。
+   *
+   * @param sessionId - 会话 ID
+   * @returns 消息列表（可能为空数组）
+   */
+  getSessionMessages(sessionId: string): Message[] {
+    return this.sessionHistories.get(sessionId) ?? []
+  }
+
+  /**
+   * 更新指定会话的消息列表
+   *
+   * 供 WebSocket chat:compact 事件使用，压缩完成后更新会话消息。
+   * 内部调用 setSessionHistory 以保持 LRU 淘汰逻辑。
+   *
+   * @param sessionId - 会话 ID
+   * @param messages - 压缩后的消息列表
+   */
+  updateSessionMessages(sessionId: string, messages: Message[]): void {
+    this.setSessionHistory(sessionId, messages)
+    logger.info(`会话 ${sessionId}: 消息列表已更新（可能由压缩操作触发），消息数=${messages.length}`)
+  }
+
+  /**
+   * 获取指定会话的反馈收集器
+   *
+   * 每个会话有独立的 FeedbackCollector 实例，
+   * 用于收集用户赞/踩反馈信号，供进化引擎使用。
+   *
+   * @param sessionId - 会话 ID
+   * @returns FeedbackCollector 实例
+   */
+  getFeedbackCollector(sessionId: string): FeedbackCollector {
+    let collector = this.feedbackCollectors.get(sessionId)
+    if (!collector) {
+      collector = new FeedbackCollector()
+      this.feedbackCollectors.set(sessionId, collector)
+    }
+    return collector
   }
 
   /**
@@ -595,6 +698,67 @@ export class AgentLoopService {
         logger.debug(`发送失败（客户端可能已断开）: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
+  }
+
+  // ─── P3-11 修复：roleRegistry 注入 ──────────────────────────────
+
+  /** Agent 角色注册表（延迟注入，由 server/index.ts 在初始化后设置） */
+  private _roleRegistry: AgentRoleRegistryImpl | null = null
+
+  /** 执行路由器（延迟注入，由 server/index.ts 在沙箱子系统初始化后设置） */
+  private _executionRouter: import('../../sandbox/execution-router.js').ExecutionRouter | null = null
+
+  /**
+   * P3-11 修复：更新 Agent 角色注册表
+   *
+   * roleRegistry 在 WsServer 创建之后才初始化，
+   * 需要延迟注入到 AgentLoopService。
+   *
+   * @param registry - Agent 角色注册表实例
+   */
+  updateRoleRegistry(registry: AgentRoleRegistryImpl): void {
+    this._roleRegistry = registry
+    logger.info('P3-11: roleRegistry 已注入到 AgentLoopService')
+  }
+
+  /**
+   * P3-11 修复：获取 Agent 角色注册表
+   *
+   * @returns Agent 角色注册表实例，未注入时返回 null
+   */
+  getRoleRegistry(): AgentRoleRegistryImpl | null {
+    return this._roleRegistry
+  }
+
+  /**
+   * 设置执行路由器
+   *
+   * 将 ExecutionRouter 注入到所有活跃的 AgentLoop 实例，
+   * 使 Command 类型 Hook 的命令执行支持沙箱分流。
+   * 后续创建的 AgentLoop 也会自动注入。
+   *
+   * @param router - 执行路由器实例，传入 null 关闭沙箱分流
+   */
+  setExecutionRouter(router: import('../../sandbox/execution-router.js').ExecutionRouter | null): void {
+    this._executionRouter = router
+    // 注入到所有活跃的 AgentLoop 实例
+    for (const loop of this.activeLoops.values()) {
+      loop.setExecutionRouter(router)
+    }
+    if (router) {
+      logger.info('ExecutionRouter 已注入到 AgentLoopService，所有活跃 AgentLoop 已更新')
+    } else {
+      logger.info('ExecutionRouter 已从 AgentLoopService 移除')
+    }
+  }
+
+  /**
+   * 获取执行路由器
+   *
+   * @returns ExecutionRouter 实例，未注入时返回 null
+   */
+  getExecutionRouter(): import('../../sandbox/execution-router.js').ExecutionRouter | null {
+    return this._executionRouter
   }
 
 }

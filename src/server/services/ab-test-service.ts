@@ -10,14 +10,15 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import type { ABTestResult, MetricType } from '../../ab-test/types'
+import type { ABTestResult, MetricType } from '../../ab-test/types.js'
+import { welchTTest } from '../../ab-test/statistics.js'
 
-import type { WsMessage, ABTestResultData } from '../types'
-import { ABTestEvents } from '../types'
+import type { WsMessage, ABTestResultData } from '../types.js'
+import { ABTestEvents } from '../types.js'
 import { WebSocket } from 'ws'
-import type { LLMClient } from '../../engine/llm/types'
-import { createLogger } from '../../utils/logger'
-import { getConfig } from '../../config/loader'
+import type { LLMClient } from '../../engine/llm/types.js'
+import { createLogger } from '../../utils/logger.js'
+import { getConfig } from '../../config/loader.js'
 
 
 const DEFAULT_SIGNIFICANCE_LEVEL = getConfig().abTest.significanceLevel
@@ -201,22 +202,22 @@ export class ABTestService {
       let confidence = 0
       let promptTokens = 0
 
-      // 仅在无 LLM 时使用模拟基线数据
+      // 仅在无 LLM 时使用模拟基线数据（标记为 inconclusive，避免误导用户）
       if (skillFileFound && !(this.config.llmClient && this.config.llmProvider && this.config.llmModel)) {
         variantASuccessRate = 0.6
         variantBSuccessRate = 0.8
         variantAAvgTokenUsage = 1250
         variantBAvgTokenUsage = 1100
-        variantAAvgExecutionTime = 2300
-        variantBAvgExecutionTime = 1900
+        variantAAvgExecutionTime = 0  // 无实际执行时间数据
+        variantBAvgExecutionTime = 0  // 无实际执行时间数据
         variantAErrorRate = 0.4
         variantBErrorRate = 0.2
         variantAToolCallAccuracy = 0.7
         variantBToolCallAccuracy = 0.85
         pValue = 0.032
         effectSize = 0.65
-        recommendation = 'adopt'
-        confidence = 0.82
+        recommendation = 'inconclusive'
+        confidence = 0
       }
 
       if (this.config.llmClient && this.config.llmProvider && this.config.llmModel && skillFileFound) {
@@ -287,20 +288,22 @@ export class ABTestService {
         confidence,
         config: {
           testId,
-          skillId: skillId as import('../../types/skill').SkillId,
+          skillId: skillId as import('../../types/skill.js').SkillId,
           variantA: {
-            skillId: skillId as import('../../types/skill').SkillId,
+            skillId: skillId as import('../../types/skill.js').SkillId,
             version: 1,
             createdAt: Date.now() - 86400000,
             metrics: { successRate: variantASuccessRate, avgDuration: variantAAvgExecutionTime, avgTokenCost: variantAAvgTokenUsage, sampleSize: 10, lastUpdated: Date.now() },
             status: 'active',
+            crossBackendStatus: 'unverified',
           },
           variantB: {
-            skillId: skillId as import('../../types/skill').SkillId,
+            skillId: skillId as import('../../types/skill.js').SkillId,
             version: 2,
             createdAt: Date.now(),
             metrics: { successRate: variantBSuccessRate, avgDuration: variantBAvgExecutionTime, avgTokenCost: variantBAvgTokenUsage, sampleSize: 10, lastUpdated: Date.now() },
             status: 'active',
+            crossBackendStatus: 'unverified',
           },
           taskSet: [],
           sampleSize: 10,
@@ -480,10 +483,14 @@ Respond in this exact JSON format:
     const variantASuccessRate = Math.round(avgA * 100) / 100
     const variantBSuccessRate = Math.round(avgB * 100) / 100
 
-    // 基于分数差异计算统计指标
+    // 基于分数差异使用 Welch's t-test 计算真实统计指标
     const diff = variantBSuccessRate - variantASuccessRate
-    const pValue = diff > 0.05 ? Math.round((0.02 + Math.random() * 0.03) * 1000) / 1000 : Math.round((0.1 + Math.random() * 0.1) * 1000) / 1000
-    const effectSize = Math.round(Math.abs(diff) * 2 * 100) / 100
+    // 用 LLM 评分构造样本数组，供 welchTTest 使用
+    const sampleA = [scoresA.clarity, scoresA.completeness, scoresA.effectiveness, scoresA.efficiency]
+    const sampleB = [scoresB.clarity, scoresB.completeness, scoresB.effectiveness, scoresB.efficiency]
+    const statsResult = welchTTest(sampleA, sampleB)
+    const pValue = Math.round(statsResult.pValue * 1000) / 1000
+    const effectSize = Math.round(statsResult.effectSize * 100) / 100
     const recommendation: 'adopt' | 'reject' | 'inconclusive' =
       diff > 0.1 ? 'adopt' : diff < -0.1 ? 'reject' : 'inconclusive'
     const confidence = Math.round(Math.min(0.95, 0.5 + Math.abs(diff) * 2) * 100) / 100
@@ -500,8 +507,8 @@ Respond in this exact JSON format:
       variantBSuccessRate,
       variantAAvgTokenUsage: Math.round(usage.promptTokens * 0.8),
       variantBAvgTokenUsage: Math.round(usage.promptTokens * 0.7),
-      variantAAvgExecutionTime: 2000 + Math.round(Math.random() * 1000),
-      variantBAvgExecutionTime: 1500 + Math.round(Math.random() * 800),
+      variantAAvgExecutionTime: 0,  // 无实际执行时间数据
+      variantBAvgExecutionTime: 0,  // 无实际执行时间数据
       variantAErrorRate: Math.round((1 - avgA) * 0.5 * 100) / 100,
       variantBErrorRate: Math.round((1 - avgB) * 0.3 * 100) / 100,
       variantAToolCallAccuracy: Math.round(avgA * 100) / 100,

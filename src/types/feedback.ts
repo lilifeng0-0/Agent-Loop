@@ -5,8 +5,8 @@
  * 先判断是 skill-changing 还是 execution-lapse，再决定是否进化
  */
 
-import type { SkillId } from './skill'
-import type { ExecutionEvent } from './context'
+import type { SkillId } from './skill.js'
+import type { ExecutionEvent } from './context.js'
 
 /**
  * 反馈信号

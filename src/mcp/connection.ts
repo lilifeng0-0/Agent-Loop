@@ -468,7 +468,29 @@ export abstract class MCPConnection {
       this.updateStatus('connected')
       this.lastConnectedAt = Date.now()
     } catch (error) {
-      // 检查是否为 needs_auth 错误
+      // 增强诊断：区分不同类型的连接失败
+      const errorMessage = error instanceof Error ? error.message : String(error)
+
+      if (errorMessage.includes('Connection closed') || errorMessage.includes('-32000')) {
+        logger.warn(
+          `MCP 服务器 "${this.serverName}" 连接立即关闭，可能原因：` +
+          `1) 启动命令不可用或不在 PATH 中；` +
+          `2) MCP 服务器进程启动后立即崩溃；` +
+          `3) MCP 服务器版本不兼容。` +
+          `原始错误: ${errorMessage}`
+        )
+      } else if (errorMessage.includes('连接超时')) {
+        logger.warn(
+          `MCP 服务器 "${this.serverName}" 连接超时，可能原因：` +
+          `1) MCP 服务器启动缓慢；` +
+          `2) 网络问题（SSE 连接）；` +
+          `3) 服务器进程挂起。` +
+          `原始错误: ${errorMessage}`
+        )
+      } else {
+        logger.warn('操作失败', { error: errorMessage })
+      }
+
       if (this.isNeedsAuthError(error)) {
         await this.handleNeedsAuth()
         return
@@ -619,7 +641,29 @@ export abstract class MCPConnection {
         await this.refreshCounts()
         return // 重连成功
       } catch (error) {
-        // 检查是否为 needs_auth 错误
+        // 增强诊断：区分不同类型的连接失败
+        const errorMessage = error instanceof Error ? error.message : String(error)
+
+        if (errorMessage.includes('Connection closed') || errorMessage.includes('-32000')) {
+          logger.warn(
+            `MCP 服务器 "${this.serverName}" 重连失败（连接立即关闭），可能原因：` +
+            `1) 启动命令不可用或不在 PATH 中；` +
+            `2) MCP 服务器进程启动后立即崩溃；` +
+            `3) MCP 服务器版本不兼容。` +
+            `原始错误: ${errorMessage}`
+          )
+        } else if (errorMessage.includes('连接超时')) {
+          logger.warn(
+            `MCP 服务器 "${this.serverName}" 重连超时，可能原因：` +
+            `1) MCP 服务器启动缓慢；` +
+            `2) 网络问题（SSE 连接）；` +
+            `3) 服务器进程挂起。` +
+            `原始错误: ${errorMessage}`
+          )
+        } else {
+          logger.warn('操作失败', { error: errorMessage })
+        }
+
         if (this.isNeedsAuthError(error)) {
           await this.handleNeedsAuth()
           return

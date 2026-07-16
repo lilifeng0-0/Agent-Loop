@@ -18,12 +18,12 @@ import type { Request, Response } from 'express'
 import type {
   TemplateGenerateRequest,
   TemplateGenerateResponse,
-} from '../services/template-generator'
-import { TemplateGenerator } from '../services/template-generator'
-import type { LLMClient } from '../../engine/llm/types'
-import type { SkillRegistryImpl } from '../../skills/skill-registry'
-import { DEFAULT_MODEL } from '../../config'
-import { createLogger } from '../../utils/logger'
+} from '../services/template-generator.js'
+import { TemplateGenerator } from '../services/template-generator.js'
+import type { LLMClient } from '../../engine/llm/types.js'
+import type { SkillRegistryImpl } from '../../skills/skill-registry.js'
+import { DEFAULT_MODEL } from '../../config/index.js'
+import { createLogger } from '../../utils/logger.js'
 
 const logger = createLogger('TemplatesRoute')
 

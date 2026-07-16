@@ -5,10 +5,11 @@
  * 替代原有的 mock 数据实现。
  *
  * API 端点：
- * - GET  /api/skills          — 返回所有 Skill 列表（支持 ?source= 过滤）
- * - GET  /api/skills/phases   — 返回阶段定义和 Skill 映射
- * - GET  /api/skills/:id      — 返回指定 Skill 详情
- * - POST /api/skills/install  — 从 URL 安装远程 Skill
+ * - GET  /api/skills              — 返回所有 Skill 列表（支持 ?source= 过滤）
+ * - GET  /api/skills/phases       — 返回阶段定义和 Skill 映射
+ * - GET  /api/skills/:id          — 返回指定 Skill 详情
+ * - PUT  /api/skills/:id/toggle   — 切换 Skill 启用/禁用状态
+ * - POST /api/skills/install      — 从 URL 安装远程 Skill
  *
  * @module server/routes/skills
  */
@@ -16,17 +17,15 @@
 import { Router } from 'express'
 import { mkdir, rm, writeFile, readFile, stat, readdir } from 'node:fs/promises'
 import * as path from 'node:path'
-import type { SkillRegistryImpl, SkillEntry } from '../../skills/skill-registry'
-import { computeSubType } from '../../skills/skill-id-utils'
-import { PHASE_DISPLAY_CONFIGS } from '../../skills/builtin-phase-map'
-import type { AgentLoopPhase } from '../../skills/skill-manifest'
-import { SkillScannerImpl } from '../../skills/skill-scanner'
-import { MarkdownStrategySkill } from '../../skills/markdown-strategy-skill'
-import { ScriptSkill } from '../../skills/script-skill'
-import { createLogger } from '../../utils/logger'
-
-/** GitHub Raw 内容基础 URL */
-const GITHUB_RAW_BASE_URL = 'https://raw.githubusercontent.com'
+import type { SkillRegistryImpl, SkillEntry } from '../../skills/skill-registry.js'
+import { computeSubType } from '../../skills/skill-id-utils.js'
+import { PHASE_DISPLAY_CONFIGS } from '../../skills/builtin-phase-map.js'
+import type { AgentLoopPhase } from '../../skills/skill-manifest.js'
+import { SkillScannerImpl } from '../../skills/skill-scanner.js'
+import { MarkdownStrategySkill } from '../../skills/markdown-strategy-skill.js'
+import { ScriptSkill } from '../../skills/script-skill.js'
+import { createLogger } from '../../utils/logger.js'
+import { buildGitHubCandidateUrls } from '../../tools/skill-install.js'
 
 const logger = createLogger('SkillsRoute')
 
@@ -65,7 +64,7 @@ export interface SkillListItemResponse {
 /** Skill 详情响应 */
 export interface SkillDetailResponse extends SkillListItemResponse {
   /** 配置面板字段定义 */
-  fields?: import('../../skills/skill-manifest').SkillConfigField[]
+  fields?: import('../../skills/skill-manifest.js').SkillConfigField[]
 }
 
 /** 阶段定义响应 */
@@ -263,46 +262,11 @@ function inferSkillNameFromUrl(url: string): string {
 }
 
 /**
- * 将 GitHub 仓库 URL 转换为 raw.githubusercontent.com 上的 SKILL.md 链接
- *
- * 支持格式：
- * - https://github.com/user/repo → https://raw.githubusercontent.com/user/repo/main/SKILL.md
- * - https://github.com/user/repo/ → 同上
- * - https://github.com/user/repo/tree/branch → https://raw.githubusercontent.com/user/repo/branch/SKILL.md
- *
- * @param url - GitHub 仓库 URL
- * @returns raw SKILL.md URL，无法转换时返回 null
- */
-function githubRepoToRawUrl(url: string): string | null {
-  try {
-    const parsed = new URL(url)
-    if (parsed.hostname !== 'github.com') return null
-
-    const parts = parsed.pathname.split('/').filter(Boolean)
-    if (parts.length < 2) return null
-
-    const user = parts[0]!
-    const repo = parts[1]!
-
-    // 检查是否指定了分支：/user/repo/tree/branch
-    if (parts.length >= 4 && parts[2] === 'tree') {
-      const branch = parts[3]!
-      return `${GITHUB_RAW_BASE_URL}/${user}/${repo}/${branch}/SKILL.md`
-    }
-
-    // 默认使用 main 分支
-    return `${GITHUB_RAW_BASE_URL}/${user}/${repo}/main/SKILL.md`
-  } catch {
-    return null
-  }
-}
-
-/**
  * 解析安装 URL，返回实际要下载的 SKILL.md URL
  *
  * 处理逻辑：
  * 1. 如果 URL 直接指向 SKILL.md 文件（路径以 /SKILL.md 结尾），直接使用
- * 2. 如果 URL 是 GitHub 仓库，转换为 raw.githubusercontent.com 链接
+ * 2. 如果 URL 是 GitHub 仓库，使用 buildGitHubCandidateUrls 生成候选链接（含 master 分支回退）
  * 3. 其他 URL 尝试在路径后追加 /SKILL.md
  *
  * @param url - 用户提供的 URL
@@ -317,25 +281,25 @@ function resolveSkillUrls(url: string): string[] {
     return urls
   }
 
-  // 2. 如果是 GitHub 仓库，转换为 raw 链接
-  const rawUrl = githubRepoToRawUrl(url)
-  if (rawUrl) {
-    urls.push(rawUrl)
-    // 备选：尝试 master 分支
+  // 2. 如果是 GitHub 仓库，使用 buildGitHubCandidateUrls 生成候选链接
+  if (url.startsWith('https://github.com/')) {
     try {
       const parsed = new URL(url)
       const parts = parsed.pathname.split('/').filter(Boolean)
       if (parts.length >= 2) {
-        const user = parts[0]!
+        const owner = parts[0]!
         const repo = parts[1]!
-        if (parts.length >= 4 && parts[2] === 'tree') {
-          // 已有分支，不再添加备选
-        } else {
-          urls.push(`${GITHUB_RAW_BASE_URL}/${user}/${repo}/master/SKILL.md`)
-        }
+        // 检查是否指定了分支：/user/repo/tree/branch
+        const hasBranch = parts.length >= 4 && parts[2] === 'tree'
+        const branch = hasBranch ? parts[3] : undefined
+        const filePath = hasBranch ? parts.slice(4).join('/') || undefined : parts.slice(2).join('/') || undefined
+        // 用户指定分支时只尝试该分支，否则默认回退 main + master
+        const branches = branch ? [branch] : ['main', 'master']
+        const candidateUrls = buildGitHubCandidateUrls(owner, repo, filePath, branches)
+        urls.push(...candidateUrls)
       }
     } catch {
-      // 忽略
+      // URL 解析失败，忽略
     }
     return urls
   }
@@ -396,10 +360,22 @@ async function downloadSkillFile(url: string): Promise<string> {
 
     return text
   } catch (err) {
+    // 处理 AbortController 超时
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new Error(`请求超时（${FETCH_TIMEOUT_MS}ms）`)
     }
-    throw err
+    // 处理 Node.js fetch 网络错误（TypeError: fetch failed）
+    // 根因：DNS 解析失败、连接超时、网络不可达等场景下 Node.js 的 fetch 会抛出 TypeError，
+    // 如果不在此处捕获并转换为 Error，异常可能穿透路由的 try-catch 导致进程崩溃
+    if (err instanceof TypeError) {
+      const cause = (err as TypeError & { cause?: Error }).cause
+      throw new Error(`网络请求失败: ${cause?.message ?? err.message}`)
+    }
+    // 处理其他错误
+    if (err instanceof Error) {
+      throw new Error(`下载失败: ${err.message}`)
+    }
+    throw new Error(`下载失败: ${String(err)}`)
   } finally {
     clearTimeout(timeoutId)
   }
@@ -413,7 +389,7 @@ async function downloadSkillFile(url: string): Promise<string> {
  * @param registry - SkillRegistryImpl 实例
  * @returns Express Router
  */
-export function createSkillsRouter(registry: SkillRegistryImpl): Router {
+export function createSkillsRouter(registry: SkillRegistryImpl, userSettingsService?: import('../services/user-settings.js').UserSettingsService): Router {
   const router = Router()
 
   /**
@@ -500,6 +476,7 @@ export function createSkillsRouter(registry: SkillRegistryImpl): Router {
           skillContent = await downloadSkillFile(candidateUrl)
           break
         } catch (err) {
+          logger.warn('操作失败', { error: err instanceof Error ? err.message : String(err) })
           const msg = err instanceof Error ? err.message : String(err)
           downloadError = msg
           // 继续尝试下一个候选 URL
@@ -549,7 +526,7 @@ export function createSkillsRouter(registry: SkillRegistryImpl): Router {
       }
 
       // 创建 StrategySkill 实例并注册
-      let skill: import('../../types/skill').StrategySkill
+      let skill: import('../../types/skill.js').StrategySkill
       if (scanned.manifest.type === 'script') {
         const scriptRelPath = scanned.manifest.script
         if (!scriptRelPath) {
@@ -582,7 +559,7 @@ export function createSkillsRouter(registry: SkillRegistryImpl): Router {
           try {
             await (skill as MarkdownStrategySkill).loadStrategies(scanned.dirPath)
           } catch (err) {
-            logger.warn(`Skill "${scanned.manifest.id}" 策略加载失败: ${(err as Error).message}`)
+            logger.warn(`Skill "${scanned.manifest.id}" 策略加载失败: ${err instanceof Error ? err.message : String(err)}`)
           }
         }
       }
@@ -631,6 +608,176 @@ export function createSkillsRouter(registry: SkillRegistryImpl): Router {
   })
 
   /**
+   * POST /api/skills/upload
+   * 本地上传 Skill（前端上传 SKILL.md 内容）
+   *
+   * 请求体：
+   * - id: Skill ID（kebab-case）
+   * - label: 显示名称
+   * - description: 功能描述
+   * - content: SKILL.md 文件内容
+   *
+   * 流程：
+   * 1. 验证必填字段
+   * 2. 检查 Skill 是否已存在
+   * 3. 保存到 user-skills/<id>/SKILL.md
+   * 4. 扫描并注册到 SkillRegistry
+   */
+  router.post('/upload', async (req, res) => {
+    try {
+      const { id, label, description, content } = req.body as {
+        id?: string
+        label?: string
+        description?: string
+        content?: string
+      }
+
+      // ─── 1. 验证必填字段 ────────────────────────────
+      if (!id || typeof id !== 'string') {
+        res.status(400).json({ success: false, error: '缺少 id 参数' })
+        return
+      }
+
+      if (!content || typeof content !== 'string') {
+        res.status(400).json({ success: false, error: '缺少 content 参数' })
+        return
+      }
+
+      // 基本校验 ID 格式（kebab-case）
+      if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) {
+        res.status(400).json({
+          success: false,
+          error: 'Skill ID 格式不合法',
+          detail: `ID "${id}" 不符合 kebab-case 格式（小写字母/数字开头，允许连字符，最长 64 字符）`,
+        })
+        return
+      }
+
+      // ─── 2. 检查 Skill 是否已存在 ────────────────────
+      const existingEntry = registry.listEntries().get(id)
+      if (existingEntry) {
+        res.status(409).json({
+          success: false,
+          error: `Skill "${id}" 已存在`,
+          detail: `来源: ${existingEntry.source}，请先删除再上传`,
+        })
+        return
+      }
+
+      // ─── 3. 保存到 user-skills/<id>/SKILL.md ────────
+      const baseDir = process.cwd()
+      const userSkillsDir = path.join(baseDir, 'user-skills')
+      const skillDir = path.join(userSkillsDir, id)
+      const skillFilePath = path.join(skillDir, 'SKILL.md')
+
+      // 创建目录
+      await mkdir(skillDir, { recursive: true })
+
+      // 写入 SKILL.md
+      await writeFile(skillFilePath, content, 'utf-8')
+
+      // ─── 4. 扫描并注册到 SkillRegistry ───────────────
+      const scanner = new SkillScannerImpl()
+      const scanned = await scanner.scanSingleUserSkill(skillDir, baseDir)
+
+      if (!scanned) {
+        // 扫描失败，删除已写入的文件
+        try {
+          await rm(skillDir, { recursive: true, force: true })
+        } catch {
+          // 清理失败不影响错误返回
+        }
+
+        res.status(500).json({
+          success: false,
+          error: 'Skill 上传后扫描失败',
+          detail: 'SKILL.md 解析失败，请检查文件内容格式',
+        })
+        return
+      }
+
+      // 创建 StrategySkill 实例并注册
+      let skill: import('../../types/skill.js').StrategySkill
+      if (scanned.manifest.type === 'script') {
+        const scriptRelPath = scanned.manifest.script
+        if (!scriptRelPath) {
+          res.status(400).json({
+            success: false,
+            error: '脚本 Skill 缺少 script 字段',
+          })
+          return
+        }
+        const scriptAbsPath = path.resolve(scanned.dirPath, scriptRelPath)
+        skill = new ScriptSkill({
+          id: scanned.manifest.id,
+          description: scanned.manifest.description,
+          scriptPath: scriptAbsPath,
+          runtime: scanned.manifest.runtime,
+          timeout: scanned.manifest.timeout,
+        })
+      } else {
+        skill = new MarkdownStrategySkill({
+          id: scanned.manifest.id,
+          description: scanned.manifest.description,
+          strategiesDir: scanned.strategiesDirPath ?? scanned.manifest.strategiesDir ?? '',
+          type: scanned.manifest.type,
+          sectionOrder: scanned.manifest.sectionOrder,
+          boundaryMarker: scanned.manifest.boundaryMarker,
+        })
+
+        // 加载策略文件（如果有 strategies 目录）
+        if (scanned.strategiesDirPath) {
+          try {
+            await (skill as MarkdownStrategySkill).loadStrategies(scanned.dirPath)
+          } catch (err) {
+            logger.warn(`Skill "${scanned.manifest.id}" 策略加载失败: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+      }
+
+      const entry: SkillEntry = {
+        skill,
+        manifest: scanned.manifest,
+        source: 'user',
+        disabled: false,
+      }
+
+      const result = registry.register(entry)
+
+      if (!result.success) {
+        // 注册失败，删除已写入的文件
+        try {
+          await rm(skillDir, { recursive: true, force: true })
+        } catch {
+          // 清理失败不影响错误返回
+        }
+
+        res.status(409).json({
+          success: false,
+          error: result.message ?? 'Skill 注册失败',
+          detail: result.reason,
+        })
+        return
+      }
+
+      logger.info(`Skill "${scanned.manifest.id}" 上传成功 (${result.action})`)
+
+      res.json({
+        success: true,
+        skillId: scanned.manifest.id,
+        message: 'Skill 上传成功',
+      })
+    } catch (error) {
+      logger.error('POST /upload 处理失败:', error instanceof Error ? error.message : String(error))
+      res.status(500).json({
+        success: false,
+        error: 'Skill 上传失败',
+        detail: error instanceof Error ? error.message : String(error),
+      })
+    }
+  })
+
+  /**
    * GET /api/skills
    * 列出所有 Skill（含 phase/subType/source）
    *
@@ -640,7 +787,9 @@ export function createSkillsRouter(registry: SkillRegistryImpl): Router {
   router.get('/', (req, res) => {
     try {
       const source = req.query.source as string | undefined
-      let entries = registry.listAvailable()
+      // 使用 listEntries() 返回所有 Skill（含禁用的），前端根据 disabled 字段自行过滤
+      // 这样设置页面可以展示禁用状态的 Skill 并允许重新启用
+      let entries = Array.from(registry.listEntries().values())
 
       // 按来源过滤
       if (source) {
@@ -753,6 +902,77 @@ export function createSkillsRouter(registry: SkillRegistryImpl): Router {
       logger.error('GET /:id/content 处理失败:', error instanceof Error ? error.message : String(error))
       res.status(500).json({
         error: '获取 Skill 内容失败',
+        detail: error instanceof Error ? error.message : String(error),
+      })
+    }
+  })
+
+  /**
+   * PUT /api/skills/:id/toggle
+   * 切换 Skill 的启用/禁用状态
+   *
+   * 请求体：
+   * - enabled: true=启用, false=禁用（布尔值）
+   *
+   * 响应格式：
+   * { success: true, id: string, enabled: boolean, message: string }
+   */
+  router.put('/:id/toggle', async (req, res) => {
+    try {
+      const { id } = req.params
+      const { enabled } = req.body as { enabled?: unknown }
+
+      // 验证 enabled 必须为布尔值
+      if (typeof enabled !== 'boolean') {
+        res.status(400).json({ error: 'enabled 必须为布尔值（true 或 false）' })
+        return
+      }
+
+      // 检查 Skill 是否存在
+      const entry = registry.listEntries().get(id)
+      if (!entry) {
+        res.status(404).json({ error: `Skill "${id}" 未找到` })
+        return
+      }
+
+      // 执行启用或禁用操作
+      if (enabled) {
+        registry.enable(id)
+      } else {
+        registry.disable(id)
+      }
+
+      // 持久化 disabled 状态到 user-settings.json
+      if (userSettingsService) {
+        try {
+          const settings = userSettingsService.getSettings()
+          let disabledIds = [...settings.skills.disabledIds]
+          if (enabled) {
+            // 启用：从 disabledIds 中移除
+            disabledIds = disabledIds.filter(sid => sid !== id)
+          } else {
+            // 禁用：添加到 disabledIds（去重）
+            if (!disabledIds.includes(id)) {
+              disabledIds.push(id)
+            }
+          }
+          userSettingsService.updateSection('skills', { disabledIds })
+        } catch (persistErr) {
+          logger.warn('持久化 Skill 禁用状态失败:', persistErr instanceof Error ? persistErr.message : String(persistErr))
+        }
+      }
+
+      const actionLabel = enabled ? '已启用' : '已禁用'
+      res.json({
+        success: true,
+        id,
+        enabled,
+        message: `Skill "${id}" ${actionLabel}`,
+      })
+    } catch (error) {
+      logger.error('PUT /:id/toggle 处理失败:', error instanceof Error ? error.message : String(error))
+      res.status(500).json({
+        error: '切换 Skill 状态失败',
         detail: error instanceof Error ? error.message : String(error),
       })
     }
@@ -884,10 +1104,20 @@ export function createSkillsRouter(registry: SkillRegistryImpl): Router {
       try {
         const entries = await readdir(versionsDir)
         const versionFiles = entries.filter(f => f.endsWith('.md')).sort()
-        versions = versionFiles.map((_f, i) => ({
-          version: i + 1,
-          timestamp: new Date().toISOString(),
-          description: `Version ${i + 1}`,
+        versions = await Promise.all(versionFiles.map(async (f, i) => {
+          const filePath = path.join(versionsDir, f)
+          let timestamp: string
+          try {
+            const fileStat = await stat(filePath)
+            timestamp = fileStat.mtime.toISOString()
+          } catch {
+            timestamp = new Date().toISOString()
+          }
+          return {
+            version: i + 1,
+            timestamp,
+            description: `Version ${i + 1} (${timestamp.split('T')[0]})`,
+          }
         }))
       } catch {
         // .versions 目录不存在

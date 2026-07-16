@@ -4,7 +4,7 @@
  * @module evolution/dream
  */
 
-export { DreamAgent } from './dream-agent'
+export { DreamAgent } from './dream-agent.js'
 export type {
   DreamConfig,
   DreamResult,
@@ -15,4 +15,4 @@ export type {
   AutoTriggerGateResult,
   DreamPhase,
   DreamTask,
-} from './dream-agent'
+} from './dream-agent.js'

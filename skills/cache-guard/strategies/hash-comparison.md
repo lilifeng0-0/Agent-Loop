@@ -17,7 +17,7 @@
      - `turn_count`：轮次计数（首轮为 0）
      - `cached_prompt_prefix`：前 1000 字符前缀（用于快速预览）
      - `cached_prompt`：完整系统提示词（modify 时用于回滚）
-   - 调用 `write_cache(session_id, cache_data)` 写入缓存文件 `~/.skill-canvas/cache/prompt-store/{sessionId}.json`
+   - 调用 `write_cache(session_id, cache_data)` 写入缓存文件 `~/.evo-forge/cache/prompt-store/{sessionId}.json`
    - 返回 `decision: 'pass'`，附带缓存元信息
 
 2. **非首轮比较（turnIndex > 0）**：
@@ -42,7 +42,7 @@
 
 ### 缓存文件管理
 
-- 缓存路径：`~/.skill-canvas/cache/prompt-store/{sessionId}.json`
+- 缓存路径：`~/.evo-forge/cache/prompt-store/{sessionId}.json`
 - session_id 做安全处理：`/`、`\`、`..` 均替换为 `_`，防止路径遍历
 - 时间戳只精确到日期：与 Hermes Agent 一致，保证跨轮缓存比较的一致性
 - 缓存文件按 sessionId 隔离，不同会话互不干扰

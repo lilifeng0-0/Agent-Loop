@@ -13,13 +13,13 @@
  * @module engine/skill-pipeline
  */
 
-import type { ToolUseContent } from '../types/message'
-import type { SkillResult } from '../types/context'
-import type { HookDecision, MergedDecision, PermissionDecision } from '../hooks/types'
-import type { SkillHooksIntegration } from '../integration/skill-hooks'
-import type { ConfirmManager } from './confirm-manager'
-import { createLogger } from '../utils/logger'
-import { DEFAULT_CONFIRM_TIMEOUT } from '../config/llm'
+import type { ToolUseContent } from '../types/message.js'
+import type { SkillResult } from '../types/context.js'
+import type { HookDecision, MergedDecision, PermissionDecision } from '../hooks/types.js'
+import type { SkillHooksIntegration } from '../integration/skill-hooks.js'
+import type { ConfirmManager } from './confirm-manager.js'
+import { createLogger } from '../utils/logger.js'
+import { DEFAULT_CONFIRM_TIMEOUT } from '../config/llm.js'
 
 const logger = createLogger('SkillPipeline')
 
@@ -32,7 +32,7 @@ export interface PermissionSkillOutput {
 
 /** Compression / Postprocess Skill 输出结构 */
 export interface MessagesSkillOutput {
-  messages?: import('../types/message').Message[]
+  messages?: import('../types/message.js').Message[]
 }
 
 /** 脚本 Skill 的强制执行输出 */
@@ -217,6 +217,8 @@ export interface PermissionResolverDeps {
   confirmManager: ConfirmManager | null
   /** 会话 ID */
   sessionId: string
+  /** 当前权限模式（可选，用于 bypassPermissions 模式跳过交互式确认） */
+  permissionMode?: 'strict' | 'default' | 'auto' | 'plan' | 'dontAsk' | 'bypassPermissions' | 'acceptEdits'
 }
 
 /**
@@ -241,7 +243,22 @@ export async function resolvePermissionAndFilterCalls(
   hookDecision: HookDecision,
 ): Promise<ToolUseContent[]> {
 
-  console.log(`[resolvePermission] ENTER: skillId=${permSkillId}, calls=${toolCalls.length}`)
+
+  logger.debug(`[resolvePermission] ENTER: skillId=${permSkillId}, calls=${toolCalls.length}`)
+
+  // P0-2 修复：bypassPermissions 模式跳过交互式确认，但仍尊重 settings.json deny 规则
+  // 原实现直接返回所有工具调用，跳过了 settingsDenySet 检查，
+  // 导致即使用户在 settings.json 中明确拒绝的工具也能被执行
+  if (deps.permissionMode === 'bypassPermissions') {
+    const filtered = toolCalls.filter(call => !deps.settingsDenySet.has(call.name))
+    if (filtered.length < toolCalls.length) {
+      logger.warn(
+        `bypassPermissions 模式：${toolCalls.length - filtered.length} 个工具被 settings.json deny 规则阻止`,
+      )
+    }
+    return filtered
+  }
+
   // P0 修复：权限系统全面修复
   // 核心问题：MarkdownStrategySkill 返回 confirmRequired:['*']（通配符），
   // 但 getConfirmRequiredIds 用 includes(call.id) 匹配不到 '*'，
@@ -267,15 +284,39 @@ export async function resolvePermissionAndFilterCalls(
 
   const permOutput = rawPermOutput
 
-  // P0 修复：展开通配符 '*' 为具体的工具调用ID
-  const expandWildcard = (ids: string[], fallbackIds: string[]): string[] => {
-    if (ids.includes('*')) return fallbackIds
-    return ids
+  // P1-1 修复：通配符 '*' 安全处理
+  // allowed 中的 '*' 是危险的 — 它意味着"允许所有工具"，绕过所有权限检查。
+  // 安全不变式：allowed 中的 '*' 必须降级为 confirmRequired（需要确认），
+  // 只有具体的工具调用 ID 才能被直接允许。
+  // confirmRequired 和 denied 中的 '*' 保持原有语义（所有工具需确认/拒绝）。
+  const expandWildcard = (ids: string[], fallbackIds: string[], category: 'allowed' | 'confirmRequired' | 'denied'): string[] => {
+    if (!ids.includes('*')) return ids
+
+    // P1-1 修复：allowed 中的 '*' 降级为 confirmRequired
+    if (category === 'allowed') {
+      logger.warn(
+        `P1-1 安全告警：PermissionSkill 返回 allowed: ['*']（通配符允许），` +
+        `已降级为 confirmRequired（需要确认）。` +
+        `只有具体的工具调用 ID 才能被直接允许。`
+      )
+      // 不展开为所有 ID，返回空数组 — 这些工具将走 confirmRequired 路径
+      return []
+    }
+
+    // confirmRequired 和 denied 中的 '*' 正常展开
+    return fallbackIds
   }
 
-  const expandedAllowed = expandWildcard(permOutput.allowed, toolCalls.map(tc => tc.id))
-  const expandedConfirmRequired = expandWildcard(permOutput.confirmRequired, toolCalls.map(tc => tc.id))
-  const expandedDenied = expandWildcard(permOutput.denied, toolCalls.map(tc => tc.id))
+  const expandedAllowed = expandWildcard(permOutput.allowed, toolCalls.map(tc => tc.id), 'allowed')
+  // P1-1 修复：allowed 中的 '*' 被降级后，这些工具需要加入 confirmRequired
+  const wildcardDowngradeIds = permOutput.allowed.includes('*')
+    ? toolCalls.map(tc => tc.id).filter(id => !expandedAllowed.includes(id) && !permOutput.denied.includes(id) && !permOutput.denied.includes('*'))
+    : []
+  const expandedConfirmRequired = [
+    ...expandWildcard(permOutput.confirmRequired, toolCalls.map(tc => tc.id), 'confirmRequired'),
+    ...wildcardDowngradeIds,
+  ]
+  const expandedDenied = expandWildcard(permOutput.denied, toolCalls.map(tc => tc.id), 'denied')
 
   // 从 denied 中移除已在 allowed 中的ID
   const effectiveDenied = expandedDenied.filter(id => !expandedAllowed.includes(id))
@@ -348,9 +389,12 @@ export function filterAllowedByMergedDecision(
 
   for (const call of toolCalls) {
     // 确定 Permission 决策
-    // P0 修复：支持 '*' 通配符
+    // P1-1 修复：allowed 中的 '*' 降级为 confirm，不直接允许
     let permDecision: PermissionDecision = 'deny'
-    if (permOutput.allowed.includes(call.id) || permOutput.allowed.includes('*')) {
+    if (permOutput.allowed.includes('*')) {
+      // P1-1 修复：allowed 通配符降级为 confirm
+      permDecision = 'confirm'
+    } else if (permOutput.allowed.includes(call.id)) {
       permDecision = 'allow'
     } else if (permOutput.confirmRequired.includes(call.id) || permOutput.confirmRequired.includes('*')) {
       permDecision = 'confirm'
@@ -407,9 +451,12 @@ export function getConfirmRequiredIds(
 
   for (const call of toolCalls) {
     // 确定 Permission 决策
-    // P0 修复：支持 '*' 通配符 — confirmRequired: ['*'] 表示所有工具都需要确认
+    // P1-1 修复：allowed 中的 '*' 降级为 confirm，不直接允许
     let permDecision: PermissionDecision = 'deny'
-    if (permOutput.allowed.includes(call.id) || permOutput.allowed.includes('*')) {
+    if (permOutput.allowed.includes('*')) {
+      // P1-1 修复：allowed 通配符降级为 confirm
+      permDecision = 'confirm'
+    } else if (permOutput.allowed.includes(call.id)) {
       permDecision = 'allow'
     } else if (permOutput.confirmRequired.includes(call.id) || permOutput.confirmRequired.includes('*')) {
       permDecision = 'confirm'

@@ -9,9 +9,9 @@
  * 不做这个区分，就会把执行问题误归因为 Skill 问题，导致错误进化
  */
 
-import type { SkillId } from './skill'
-import type { FeedbackSignal } from './feedback'
-import type { ExecutionEvent } from './context'
+import type { SkillId } from './skill.js'
+import type { FeedbackSignal } from './feedback.js'
+import type { ExecutionEvent } from './context.js'
 
 /**
  * 归因分类结果

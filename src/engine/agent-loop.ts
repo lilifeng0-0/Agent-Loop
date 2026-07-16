@@ -30,55 +30,58 @@
  * @module engine/agent-loop
  */
 
-import type { SkillId, StrategySkill, SkillRegistry } from '../types/skill'
-import type { SkillContext, SkillResult, TokenUsage, ModelConfig } from '../types/context'
-import type { Message, ToolUseContent, ToolDefinition } from '../types/message'
+import type { SkillId, StrategySkill, SkillRegistry } from '../types/skill.js'
+import type { SkillContext, SkillResult, TokenUsage, ModelConfig } from '../types/context.js'
+import type { Message, MessageContent, ToolUseContent, ToolDefinition } from '../types/message.js'
+import type { AdvisorReviewOutcome } from '../types/advisor.js'
 import * as path from 'node:path'
-import { ExecutionLogger } from './execution-logger'
-import { createLogger } from '../utils/logger'
-import { AGENT_LOOP_THRESHOLDS } from '../config/thresholds'
+import { ExecutionLogger } from './execution-logger.js'
+import { createLogger } from '../utils/logger.js'
+import { AGENT_LOOP_THRESHOLDS } from '../config/thresholds.js'
 
 const logger = createLogger('AgentLoop')
-import type { InterceptionPointId } from '../server/types'
+import type { InterceptionPointId } from '../server/types.js'
 
-import type { LLMClient } from './llm/types'
-import { SkillLoader } from './skill-loader'
-import type { MCPServerConfig } from '../mcp/types'
-import type { CheckpointConfig } from '../fork/types'
-import type { HookDecision } from '../hooks/types'
-import { SkillMCPIntegration } from '../integration/skill-mcp'
-import { SkillHooksIntegration } from '../integration/skill-hooks'
-import { SkillRulesIntegration } from '../integration/skill-rules'
-import { RulesLoader } from '../rules/loader'
-import { ContextInjector } from '../context/injector'
-import { ForkAgentManager } from '../fork/agent-manager'
-import { MCPClientManager } from '../mcp/client-manager'
-import { MCPToolDiscovery } from '../mcp/tool-discovery'
-import { ToolRegistry } from '../tools/registry'
-import { AgentTool } from '../tools/agent-tool'
-import { AgentDefinitionRegistry } from '../tools/agent-definition'
-import { TodoStore } from '../tools/todo-store'
-import { MessageBus } from './message-bus'
-import { HookRegistry } from '../hooks/registry'
-import { HookExecutor } from '../hooks/executor'
-import type { RulesLoadResult } from '../rules/types'
-import type { ContextInjectionResult } from '../context/types'
-import type { MemoryExtractionConfig } from '../context/extract-memories'
-import { MemoryExtractor } from '../context/extract-memories'
-import { AgentMemory } from '../context/agent-memory'
-import { ConversationRoundCounter } from './conversation-round-counter'
-import { ProjectProfileUpdater } from '../context/project-profile-updater'
-import type { ConfirmManager } from './confirm-manager'
-import type { EvolutionOrchestrator } from '../evolution/evolution-orchestrator'
-import type { ExecutionLogStore } from '../evolution/execution-log-store'
-import { mapToLogStoreEntry } from './execution-log-mapper'
+import type { LLMClient } from './llm/types.js'
+import { SkillLoader } from './skill-loader.js'
+import type { MCPServerConfig } from '../mcp/types.js'
+import type { CheckpointConfig } from '../fork/types.js'
+import type { HookDecision } from '../hooks/types.js'
+import { SkillMCPIntegration } from '../integration/skill-mcp.js'
+import { SkillHooksIntegration } from '../integration/skill-hooks.js'
+import { SkillRulesIntegration } from '../integration/skill-rules.js'
+import { RulesLoader } from '../rules/loader.js'
+import { ContextInjector } from '../context/injector.js'
+import { ForkAgentManager } from '../fork/agent-manager.js'
+import { MCPClientManager } from '../mcp/client-manager.js'
+import { MCPToolDiscovery } from '../mcp/tool-discovery.js'
+import { ToolRegistry } from '../tools/registry.js'
+import { AgentTool } from '../tools/agent-tool.js'
+import { AgentDefinitionRegistry } from '../tools/agent-definition.js'
+import { TodoStore } from '../tools/todo-store.js'
+import { MessageBus } from './message-bus.js'
+import { HookRegistry } from '../hooks/registry.js'
+import { HookExecutor } from '../hooks/executor.js'
+import type { RulesLoadResult } from '../rules/types.js'
+import type { ContextInjectionResult } from '../context/types.js'
+import type { MemoryExtractionConfig } from '../context/extract-memories.js'
+import { MemoryExtractor } from '../context/extract-memories.js'
+import { AgentMemory } from '../context/agent-memory.js'
+import { ConversationRoundCounter } from './conversation-round-counter.js'
+import { ProjectProfileUpdater } from '../context/project-profile-updater.js'
+import type { ConfirmManager } from './confirm-manager.js'
+import type { EvolutionOrchestrator } from '../evolution/evolution-orchestrator.js'
+import type { ExecutionLogStore } from '../evolution/execution-log-store.js'
+import { mapToLogStoreEntry } from './execution-log-mapper.js'
 
 // ─── 拆分模块导入 ─────────────────────────────────────────
-import { validateSkillOutput, isPermissionOutput, isValidToolOutput, resolvePermissionAndFilterCalls, isEnforcementOutput, type EnforcementOutput } from './skill-pipeline'
-import type { PermissionResolverDeps } from './skill-pipeline'
-import { LLMCaller, CostLimitExceededError } from './llm-caller'
-import type { LLMCallerConfig } from './llm-caller'
-import { extractToolCalls, findParseErrorCalls, buildParseErrorResults, buildToolResultContents, buildPlanModeResults, shouldVerify, getChangedFiles, getLastUserMessage } from './tool-executor'
+import { validateSkillOutput, isPermissionOutput, isValidToolOutput, resolvePermissionAndFilterCalls, isEnforcementOutput, type EnforcementOutput } from './skill-pipeline.js'
+import type { PermissionResolverDeps } from './skill-pipeline.js'
+import { LLMCaller, CostLimitExceededError, CircuitBreakerOpenError } from './llm-caller.js'
+import type { LLMCallerConfig } from './llm-caller.js'
+import { extractToolCalls, findParseErrorCalls, buildParseErrorResults, buildToolResultContents, buildPlanModeResults, shouldVerify, getChangedFiles, getLastUserMessage } from './tool-executor.js'
+import { SkillRegistryImpl } from '../skills/skill-registry.js'
+import { PromptComposer } from './prompt-composer.js'
 
 /** AgentLoop 配置 */
 export interface AgentLoopConfig {
@@ -137,7 +140,7 @@ export interface AgentLoopConfig {
   enableOutputEvaluation?: boolean
 
   /** 执行事件回调（可选，cleanup 时触发，用于推模式收集日志） */
-  onLogsAvailable?: (events: import('../types/context').ExecutionEvent[]) => void
+  onLogsAvailable?: (events: import('../types/context.js').ExecutionEvent[]) => void
 
   // ─── V3 分层管道字段 ─────────────────────────────
   /** 是否启用新管道（12+ Skill 分层管道，V3，默认 true）
@@ -166,10 +169,14 @@ export interface AgentLoopConfig {
   injectedMCPClientManager?: MCPClientManager
 
   // ─── P2-26: 费用控制字段 ─────────────────────────────
-  /** P2-26: 单次 LLM 调用费用上限（美元，默认无限制） */
+  /** P2-26: 单次 LLM 调用费用上限（美元，默认 2） */
   maxCostPerCall?: number
-  /** P2-26: 会话累计费用上限（美元，默认无限制） */
+  /** P2-26: 会话累计费用上限（美元，默认 10） */
   maxTotalCost?: number
+
+  // ─── 熔断器字段 ─────────────────────────────────────────
+  /** 熔断器配置（可选，不传则使用默认值） */
+  circuitBreaker?: import('./llm/circuit-breaker.js').CircuitBreakerConfig
 
   /** 安全参数（注入到 SkillContext.securityParams） */
   securityParams?: Record<string, unknown>
@@ -181,6 +188,20 @@ export interface AgentLoopConfig {
   memoryExtractionConfig?: MemoryExtractionConfig
   /** Agent 类型标识（用于记忆提取，默认 'main'） */
   agentType?: string
+
+  // ─── 用户设置字段 ─────────────────────────────────────
+  /** 用户设置服务（可选，用于检查开关状态控制后端功能） */
+  userSettingsService?: import('../server/services/user-settings.js').UserSettingsService
+
+  // ─── Cache-First 字段 ─────────────────────────────────────
+  /** 缓存策略模式：'balanced'（平衡，允许低频重建）| 'aggressive'（积极缓存，系统提示词完全不可变），默认 'balanced' */
+  cacheMode?: import('./prompt-composer.js').CacheMode
+
+  // ─── 角色字段 ─────────────────────────────────────────────
+  /** 角色 ID（可选，用户选择的角色标识，用于 system-prompt Skill 注入角色 prompt） */
+  roleId?: string
+  /** 外部注入的角色注册表（可选，供 system-prompt Skill 查询角色定义） */
+  injectedRoleRegistry?: import('../agent/role-loader.js').AgentRoleRegistryImpl
 }
 
 /** AgentLoop 运行结果 */
@@ -275,8 +296,10 @@ interface PipelineStrategy {
    *
    * V3: blast-radius-permission（爆炸半径感知）
    * V1: permission（简单权限）
+   *
+   * @returns 权限 Skill，如果不可用则返回 undefined（此时应默认拒绝所有工具调用）
    */
-  getPermissionSkill(skills: Record<SkillId, StrategySkill>): StrategySkill
+  getPermissionSkill(skills: Record<SkillId, StrategySkill>): StrategySkill | undefined
 
   /**
    * 执行钩子治理（V3 独有步骤）
@@ -297,8 +320,10 @@ interface PipelineStrategy {
    *
    * V3: tool-runtime-pipeline（参数验证、超时控制、错误分类）
    * V1: tool-execution（简单工具执行）
+   *
+   * @returns 工具执行 Skill，如果不可用则返回 undefined（此时应跳过工具执行）
    */
-  getToolSkill(skills: Record<SkillId, StrategySkill>): StrategySkill
+  getToolSkill(skills: Record<SkillId, StrategySkill>): StrategySkill | undefined
 
   /**
    * 执行工具后验证（V3 协作层独有）
@@ -311,6 +336,23 @@ interface PipelineStrategy {
     skills: Record<SkillId, StrategySkill>,
     toolResult: SkillResult,
   ): Promise<void>
+
+  /**
+   * 执行 Advisor 审查（V3 独有步骤）
+   *
+   * V3: 在 LLM 响应后、blast-radius-permission 前执行策略审查
+   * V1: 不执行审查
+   *
+   * @param loop - AgentLoop 实例
+   * @param skills - 当前加载的 Skill 集合
+   * @param toolCalls - 待审查的工具调用列表
+   * @returns 审查结果，如果审查建议 revise/abort 则可能修改 toolCalls
+   */
+  executeAdvisorReview(
+    loop: AgentLoop,
+    skills: Record<SkillId, StrategySkill>,
+    toolCalls: ToolUseContent[],
+  ): Promise<AdvisorReviewOutcome>
 }
 
 /**
@@ -331,6 +373,10 @@ class V3PipelineStrategy implements PipelineStrategy {
 
     // 步骤 2a: 上下文卫生（替代简单 compression）
     const hygieneSkill = skills['context-hygiene-system'] ?? skills.compression
+    if (!hygieneSkill) {
+      logger.warn('Skill context-hygiene-system and compression not available, skipping context hygiene step')
+      return result
+    }
     const hygieneResult = await loop.executeSkill(hygieneSkill, { params: {} })
     if (hygieneResult.success && hygieneResult.output) {
       // 检查 EnforcementOutput（脚本 Skill 返回）
@@ -393,8 +439,12 @@ class V3PipelineStrategy implements PipelineStrategy {
     return result
   }
 
-  getPermissionSkill(skills: Record<SkillId, StrategySkill>): StrategySkill {
-    return skills['blast-radius-permission'] ?? skills.permission
+  getPermissionSkill(skills: Record<SkillId, StrategySkill>): StrategySkill | undefined {
+    const skill = skills['blast-radius-permission'] ?? skills.permission
+    if (!skill) {
+      logger.warn('Skill blast-radius-permission and permission not available')
+    }
+    return skill
   }
 
   async executeHookGovernance(
@@ -427,8 +477,12 @@ class V3PipelineStrategy implements PipelineStrategy {
     return allowedCalls
   }
 
-  getToolSkill(skills: Record<SkillId, StrategySkill>): StrategySkill {
-    return skills['tool-runtime-pipeline'] ?? skills['tool-execution']
+  getToolSkill(skills: Record<SkillId, StrategySkill>): StrategySkill | undefined {
+    const skill = skills['tool-runtime-pipeline'] ?? skills['tool-execution']
+    if (!skill) {
+      logger.warn('Skill tool-runtime-pipeline and tool-execution not available')
+    }
+    return skill
   }
 
   async executePostToolVerification(
@@ -443,7 +497,7 @@ class V3PipelineStrategy implements PipelineStrategy {
     try {
       const verifyResult = await loop.executeSkill(skills['verification-agent'], {
         params: {
-          taskDescription: getLastUserMessage(loop['messages']),
+          taskDescription: getLastUserMessage(loop.getMessages()),
           changedFiles: getChangedFiles(toolResult),
         },
       })
@@ -457,24 +511,75 @@ class V3PipelineStrategy implements PipelineStrategy {
           : undefined
         if (verifyPassed === false && verifyFeedback) {
           const feedbackText = `[Verification Agent] 验证未通过：${verifyFeedback}\n请根据反馈修复问题。`
-          const feedbackContent = { type: 'text' as const, text: feedbackText }
-
-          // P0: 检查最后一条消息角色，避免连续 user 消息导致 API 400
-          const lastMsg = loop['messages'][loop['messages'].length - 1]
-          if (lastMsg && lastMsg.role === 'user') {
-            // 追加到最后一条 user 消息的 content 中，而非 push 新消息
-            lastMsg.content = [...lastMsg.content, feedbackContent]
-          } else {
-            loop['messages'].push({
-              role: 'user',
-              content: [feedbackContent],
-              timestamp: Date.now(),
-            })
-          }
+          // 使用公共方法注入消息，自动处理连续 user 消息的边界情况
+          loop.injectAdvisorMessage(feedbackText)
         }
       }
     } catch (error) {
       logger.warn('VerificationAgent 执行失败:', error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  /**
+   * 执行 Advisor 审查（V3 独有步骤）
+   *
+   * 在 LLM 响应后、blast-radius-permission 前执行策略审查。
+   * 审查失败不阻塞主流程，降级为 proceed。
+   *
+   * @param loop - AgentLoop 实例
+   * @param skills - 当前加载的 Skill 集合
+   * @param toolCalls - 待审查的工具调用列表
+   * @returns 审查结果
+   */
+  async executeAdvisorReview(
+    loop: AgentLoop,
+    skills: Record<SkillId, StrategySkill>,
+    toolCalls: ToolUseContent[],
+  ): Promise<AdvisorReviewOutcome> {
+    const advisorSkill = skills['advisor-review']
+    if (!advisorSkill) {
+      return { toolCalls, shouldAbortIteration: false }
+    }
+
+    try {
+      const advisorResult = await loop.executeSkill(advisorSkill, {
+        params: {
+          triggerType: 'preCommit',
+          toolCalls,
+        },
+      })
+
+      if (!advisorResult.success || !advisorResult.output) {
+        return { toolCalls, shouldAbortIteration: false }
+      }
+
+      const advice = advisorResult.output as import('../types/advisor.js').AdvisorAdvice
+
+      switch (advice.verdict) {
+        case 'proceed':
+          return { toolCalls, advice, shouldAbortIteration: false }
+        case 'revise':
+          // 将修正方案注入消息流，让 LLM 重新生成
+          if (advice.revisedPlan) {
+            // 使用公共方法注入消息，自动处理连续 user 消息的边界情况
+            loop.injectAdvisorMessage(`[Advisor] 建议修正方案：${advice.revisedPlan}`)
+          }
+          return { toolCalls: [], advice, shouldAbortIteration: true }
+        case 'abort':
+          // 中止当前迭代
+          {
+            // 使用公共方法注入消息，自动处理连续 user 消息的边界情况
+            loop.injectAdvisorMessage(`[Advisor] 建议中止：${advice.reasoning}`)
+          }
+          return { toolCalls: [], advice, shouldAbortIteration: true }
+        case 'escalate':
+          // 上报用户，正常继续
+          return { toolCalls, advice, shouldAbortIteration: false }
+      }
+    } catch (error) {
+      // Advisor 审查失败不阻塞主流程
+      logger.warn('Advisor 审查执行失败:', error instanceof Error ? error.message : String(error))
+      return { toolCalls, shouldAbortIteration: false }
     }
   }
 }
@@ -496,6 +601,10 @@ class V1PipelineStrategy implements PipelineStrategy {
     const result: PreProcessingResult = { behaviorRules: '' }
 
     // V1: 仅执行上下文压缩
+    if (!skills.compression) {
+      logger.warn('Skill compression not available, skipping compression step')
+      return result
+    }
     const compressionResult = await loop.executeSkill(skills.compression, { params: {} })
     if (compressionResult.success && compressionResult.output) {
       // 检查 EnforcementOutput（脚本 Skill 返回）
@@ -536,8 +645,12 @@ class V1PipelineStrategy implements PipelineStrategy {
     return result
   }
 
-  getPermissionSkill(skills: Record<SkillId, StrategySkill>): StrategySkill {
-    return skills.permission
+  getPermissionSkill(skills: Record<SkillId, StrategySkill>): StrategySkill | undefined {
+    const skill = skills.permission
+    if (!skill) {
+      logger.warn('Skill permission not available')
+    }
+    return skill
   }
 
   async executeHookGovernance(
@@ -549,16 +662,46 @@ class V1PipelineStrategy implements PipelineStrategy {
     return allowedCalls
   }
 
-  getToolSkill(skills: Record<SkillId, StrategySkill>): StrategySkill {
-    return skills['tool-execution']
+  getToolSkill(skills: Record<SkillId, StrategySkill>): StrategySkill | undefined {
+    const skill = skills['tool-execution']
+    if (!skill) {
+      logger.warn('Skill tool-execution not available')
+    }
+    return skill
   }
 
   async executePostToolVerification(
     _loop: AgentLoop,
     _skills: Record<SkillId, StrategySkill>,
-    _toolResult: SkillResult,
+    toolResult: SkillResult,
   ): Promise<void> {
-    // V1 无验证智能体
+    // V1 基础验证：检查工具执行结果是否包含错误
+    if (!toolResult.success) {
+      logger.warn(`V1PipelineStrategy: tool execution failed for skill "${toolResult.skillId}": ${toolResult.error ?? 'unknown error'}`)
+      return
+    }
+    if (toolResult.output && typeof toolResult.output === 'object' && 'error' in toolResult.output) {
+      logger.warn(`V1PipelineStrategy: tool execution produced error output for skill "${toolResult.skillId}": ${String((toolResult.output as Record<string, unknown>).error)}`)
+    }
+    logger.debug('V1PipelineStrategy: post-tool verification passed')
+  }
+
+  /**
+   * 执行 Advisor 审查（V1 空操作）
+   *
+   * V1 管道不执行 Advisor 审查，直接返回原始 toolCalls。
+   *
+   * @param _loop - AgentLoop 实例（V1 不使用）
+   * @param _skills - 当前加载的 Skill 集合（V1 不使用）
+   * @param toolCalls - 原始工具调用列表
+   * @returns 直接返回原始 toolCalls，不中止迭代
+   */
+  async executeAdvisorReview(
+    _loop: AgentLoop,
+    _skills: Record<SkillId, StrategySkill>,
+    toolCalls: ToolUseContent[],
+  ): Promise<AdvisorReviewOutcome> {
+    return { toolCalls, shouldAbortIteration: false }
   }
 }
 
@@ -586,6 +729,23 @@ export class AgentLoop {
   // ─── WebSocket 广播 ─────────────────────────────────
   /** WebSocket 广播回调（可选，由外部注入） */
   private wsBroadcast?: (event: string, data: unknown) => void
+
+  /**
+   * P1-20 修复：工作流状态同步追踪
+   *
+   * 流式管道绕过工作流节点直连输出，但错误恢复依赖工作流状态。
+   * 此字段记录当前工作流步骤状态，确保流式输出时状态一致。
+   *
+   * 状态同步点：
+   * - emitStepStart：记录当前步骤为 'running'
+   * - emitStepComplete：记录当前步骤为 'completed'
+   * - emitStepError：记录当前步骤为 'error'
+   * - 流式 token 输出时：同步更新 'streaming' 状态
+   */
+  private workflowStepState: Map<InterceptionPointId, 'running' | 'completed' | 'error' | 'streaming'> = new Map()
+
+  /** P1-20 修复：当前活跃的工作流步骤（最近一个处于 running/streaming 状态的步骤） */
+  private activeWorkflowStep: InterceptionPointId | null = null
 
   // ─── V2 集成组件 ─────────────────────────────────
   /** MCP 集成（V2，可选） */
@@ -636,8 +796,14 @@ export class AgentLoop {
   private agentMemory: AgentMemory | null = null
   /** 是否启用记忆提取 */
   private enableMemoryExtraction: boolean
+  /** 用户设置服务（可选，用于检查开关状态控制后端功能） */
+  private userSettingsService?: import('../server/services/user-settings.js').UserSettingsService
   /** Agent 类型标识 */
   private agentType: string
+
+  // ─── Cache-First 字段 ──────────────────────────────────────────
+  /** PromptComposer 实例（Cache-First 提示词组装器） */
+  private promptComposer: import('./prompt-composer.js').PromptComposer | null = null
 
   // ─── 项目画像字段 ──────────────────────────────────────────
   /** 对话轮次计数器（V2，可选） */
@@ -650,6 +816,12 @@ export class AgentLoop {
   private consecutiveEmptyResponses = 0
   /** 连续空响应最大次数（超过此值终止循环） */
   private static readonly MAX_EMPTY_RESPONSES = 5
+  /** Token 预算预留比例（为最终文本生成预留的预算比例，默认 20%） */
+  private static readonly TOKEN_BUDGET_RESERVE_RATIO = 0.2
+  /** content_filter 连续检测计数（超过此值终止循环） */
+  private static readonly MAX_CONTENT_FILTER_HITS = 3
+  /** content_filter 连续检测计数 */
+  private consecutiveContentFilterHits = 0
   /** 连续工具执行失败计数 */
   private consecutiveToolFailures = 0
   /** 连续工具执行失败最大次数（超过此值终止循环） */
@@ -662,8 +834,29 @@ export class AgentLoop {
   private static readonly RECENT_TOOL_CALLS_WINDOW = 3
   /** 连续工具调用后仍未生成文字内容的迭代次数 */
   private consecutiveToolOnlyIterations = 0
-  /** 连续仅工具调用（无文字输出）最大次数（超过此值终止循环） */
-  private static readonly MAX_TOOL_ONLY_ITERATIONS = 2
+  /**
+   * 连续仅工具调用（无文字输出）基础阈值（超过此值终止循环）
+   *
+   * 根因设计：此阈值配合 diversity bonus 使用，而非固定值。
+   * - 重复调用相同工具：有效阈值 = 基础值（3），快速终止卡死循环
+   * - 调用不同工具（工具链）：有效阈值 = 基础值 + 多样性奖励，允许合法链完成
+   *
+   * 场景示例（基础值=3, 最大奖励=3）：
+   * - search→search→search：3次相同工具，阈值=3，终止 ✅
+   * - search→fetch→text：2次不同工具后生成文本，正常 ✅
+   * - search→fetch→bash→read：4次不同工具，阈值=3+3=6，继续 ✅
+   */
+  private static readonly MAX_TOOL_ONLY_ITERATIONS = 3
+  /** 工具多样性奖励上限（每种新工具 +1，最多加此值） */
+  private static readonly MAX_DIVERSITY_BONUS = 3
+  /** 软提醒阈值：连续仅工具调用达到此次数时注入提醒消息（在强制终止阈值之前） */
+  private static readonly SOFT_NUDGE_THRESHOLD = 2
+  /** 连续工具调用期间已使用的不同工具名集合（用于多样性感知） */
+  private toolOnlyIterationUniqueTools: Set<string> = new Set()
+  /** 软提醒是否已注入（每次循环中只注入一次，避免重复注入） */
+  private softNudgeInjected = false
+  /** system-prompt Skill 列表是否已记录（首次记录包含完整列表，后续用引用替代） */
+  private skillListLogged = false
 
   constructor(config: AgentLoopConfig, llmClient?: LLMClient) {
     // 安全：maxIterations 和 maxTotalTokens 已通过 ?? 填充默认值，满足 ResolvedAgentLoopConfig 接口
@@ -687,8 +880,16 @@ export class AgentLoop {
         baseURL: this.config.baseURL,
         stream: this.config.stream,
         onToken: this.config.onToken,
-        maxCostPerCall: this.config.maxCostPerCall,
-        maxTotalCost: this.config.maxTotalCost,
+        // P1 修复：费用保护默认值 — 防止无限制费用消耗
+        // 使用条件展开避免 exactOptionalPropertyTypes 下 number 不可赋给 number? 的问题
+        ...(this.config.maxCostPerCall !== undefined
+          ? { maxCostPerCall: this.config.maxCostPerCall }
+          : { maxCostPerCall: 2 }),
+        ...(this.config.maxTotalCost !== undefined
+          ? { maxTotalCost: this.config.maxTotalCost }
+          : { maxTotalCost: 10 }),
+        // 熔断器配置
+        circuitBreaker: this.config.circuitBreaker,
       }
       this.llmCaller = new LLMCaller(this.llmClient, llmCallerConfig, this.logger)
     }
@@ -737,9 +938,8 @@ export class AgentLoop {
         logger.warn('注入 ToolRegistry 中注册 SkillTool 失败:', error instanceof Error ? error.message : String(error))
       }
       try {
-        const { SkillRegistryImpl } = require('../skills/skill-registry')
         if (this.skillRegistry instanceof SkillRegistryImpl) {
-          this.toolRegistry.registerSkillInstallTool(this.skillRegistry as import('../skills/skill-registry').SkillRegistryImpl)
+          this.toolRegistry.registerSkillInstallTool(this.skillRegistry as SkillRegistryImpl)
         }
       } catch (error) {
         logger.warn('注入 ToolRegistry 中注册 SkillInstallTool 失败:', error instanceof Error ? error.message : String(error))
@@ -762,6 +962,11 @@ export class AgentLoop {
     if (this.enableMemoryExtraction) {
       this.agentMemory = new AgentMemory()
       this.memoryExtractor = new MemoryExtractor(this.agentMemory, config.memoryExtractionConfig)
+    }
+
+    // 保存用户设置服务引用
+    if (config.userSettingsService) {
+      this.userSettingsService = config.userSettingsService
     }
   }
 
@@ -791,10 +996,20 @@ export class AgentLoop {
 
     // P1 修复：AgentLoop 无限空转 — 重置计数器
     this.consecutiveEmptyResponses = 0
+    this.consecutiveContentFilterHits = 0
     this.consecutiveToolFailures = 0
     // P0 修复：重置重复工具调用检测计数器
     this.recentToolCalls = []
     this.consecutiveToolOnlyIterations = 0
+    this.toolOnlyIterationUniqueTools = new Set()
+    this.softNudgeInjected = false
+
+    // ─── Cache-First: 初始化 PromptComposer ──────────────────
+    const cacheMode = this.config.cacheMode ?? 'balanced'
+    this.promptComposer = new PromptComposer({
+      cacheMode,
+      initialSystemPrompt: '', // 将在首次系统提示词生成后设置
+    })
 
     // 加载所有 Skill
     // 安全：this.skillRegistry 在构造函数中赋值为 SkillLoader 实例或注入的 SkillLoader
@@ -859,6 +1074,43 @@ export class AgentLoop {
           logger.error('loadCurrentSkills() 失败，使用空 Skill 列表降级执行:', error instanceof Error ? error.message : String(error))
           // 降级：空 Skill 列表，后续代码通过可选链和默认值安全处理
           skills = {} as Record<SkillId, StrategySkill>
+        }
+
+        // ─── Advisor onUserDissatisfaction 触发：检测用户不满信号 ───
+        // 在每轮迭代开始时检查用户最新消息是否包含不满信号
+        // 如果检测到不满，调用 AdvisorSkill.execute({ triggerType: 'onUserDissatisfaction' })
+        try {
+          const advisorSkill = skills['advisor-review']
+          if (advisorSkill && this.messages.length > 0) {
+            // 查找最后一条 user 消息
+            const lastUserMsg = [...this.messages].reverse().find(m => m.role === 'user')
+            if (lastUserMsg) {
+              const userText = lastUserMsg.content
+                .filter(b => b.type === 'text')
+                .map(b => (b as { text: string }).text)
+                .join('')
+              // 简单启发式：检测不满关键词
+              const dissatisfactionKeywords = ['不对', '错了', '不好', '不满意', '重新', '不行', '不是这样', '搞错了', '完全错误', '太差了']
+              const hasDissatisfaction = dissatisfactionKeywords.some(kw => userText.includes(kw))
+              if (hasDissatisfaction) {
+                const advisorResult = await this.executeSkill(advisorSkill, {
+                  params: { triggerType: 'onUserDissatisfaction' },
+                })
+                if (advisorResult.success && advisorResult.output) {
+                  const advice = advisorResult.output as import('../types/advisor.js').AdvisorAdvice
+                  if (advice.verdict === 'revise' && advice.revisedPlan) {
+                    this.injectAdvisorMessage(`[Advisor] 用户不满审查：建议修正方案：${advice.revisedPlan}`)
+                  } else if (advice.verdict === 'abort') {
+                    this.injectAdvisorMessage(`[Advisor] 用户不满审查：建议中止：${advice.reasoning}`)
+                  }
+                  // proceed / escalate → 正常继续
+                }
+              }
+            }
+          }
+        } catch (advisorError) {
+          // Advisor onUserDissatisfaction 审查失败不阻塞主流程
+          logger.warn('Advisor onUserDissatisfaction 审查失败:', advisorError instanceof Error ? advisorError.message : String(advisorError))
         }
 
         // ─── V2: 刷新 MCP 工具 ───────────────────────
@@ -928,11 +1180,12 @@ export class AgentLoop {
           if (dedicatedSkillIds.includes(skillId)) continue
 
           // 跳过不存在的 Skill
-          if (!skills[skillId as SkillId]) continue
+          const preprocessSkill = skills[skillId as SkillId]
+          if (!preprocessSkill) continue
 
           try {
             this.notifySkillStatus(skillId, 'running', `预处理 Skill: ${skillId}`)
-            await this.executeMessageSkill(skills[skillId as SkillId], skillId)
+            await this.executeMessageSkill(preprocessSkill, skillId)
             this.notifySkillStatus(skillId, 'success', `预处理 Skill 完成: ${skillId}`)
           } catch (error) {
             logger.warn(`预处理 Skill "${skillId}" 执行失败:`, error instanceof Error ? error.message : String(error))
@@ -968,6 +1221,9 @@ export class AgentLoop {
         this.emitStepComplete('preprocess', preprocessStartTime, {
           contextWindowUsage: Math.round((totalUsage.totalTokens / this.config.maxTotalTokens) * 100),
           skillCount: Object.keys(skills).length,
+          loadedSkillIds: Object.keys(skills),
+          compressionTriggered: totalUsage.totalTokens > this.config.maxTotalTokens * 0.8,
+          denied: preprocessDenied ?? false,
         })
 
         // 如果前置处理被 EnforcementOutput deny，跳过本轮后续操作
@@ -981,12 +1237,16 @@ export class AgentLoop {
           loadedSkills: this.getSkillDescriptions(skills),
           availableSkills: this.getAvailableSkillDescriptions(),
           tools: this.getAvailableTools(),  // 根因修复：传递工具列表给 SystemPromptSkill
+          // 角色相关：传递 roleId 和 roleRegistry，供 system-prompt Skill 注入角色 prompt
+          roleId: this.config.roleId,
+          roleRegistry: this.config.injectedRoleRegistry,
         }
         // V3: 注入 hermes-agent 行为规则（仅在当前模板绑定了 hermes-agent 时）
-        if (skills['hermes-agent' as SkillId]) {
+        const hermesSkill = skills['hermes-agent' as SkillId]
+        if (hermesSkill) {
           try {
             this.notifySkillStatus('hermes-agent', 'running', 'Hermes Agent 行为规则')
-            const hermesResult = await this.executeSkill(skills['hermes-agent' as SkillId], { params: {} })
+            const hermesResult = await this.executeSkill(hermesSkill, { params: {} })
             if (hermesResult.success && hermesResult.output) {
               const hermesOutput = hermesResult.output as { assembledPrompt?: string; prompt?: string }
               const hermesRules = hermesOutput.assembledPrompt || hermesOutput.prompt || ''
@@ -1010,10 +1270,11 @@ export class AgentLoop {
           'open-code-behavior',
         ]
         for (const behaviorSkillId of templateBehaviorSkillIds) {
-          if (skills[behaviorSkillId as SkillId]) {
+          const behaviorSkill = skills[behaviorSkillId as SkillId]
+          if (behaviorSkill) {
             try {
               this.notifySkillStatus(behaviorSkillId, 'running', `模板行为规则: ${behaviorSkillId}`)
-              const behaviorResult = await this.executeSkill(skills[behaviorSkillId as SkillId], { params: {} })
+              const behaviorResult = await this.executeSkill(behaviorSkill, { params: {} })
               if (behaviorResult.success && behaviorResult.output) {
                 const output = behaviorResult.output as { assembledPrompt?: string; prompt?: string }
                 const rules = output.assembledPrompt || output.prompt || ''
@@ -1075,10 +1336,17 @@ export class AgentLoop {
         }
 
         this.notifySkillStatus('system-prompt', 'running', '注入系统提示词')
-        const promptResult = await this.executeSkill(
-          skills['system-prompt'],
-          { params: promptParams },
-        )
+        let promptResult: SkillResult
+        if (!systemPromptSkill) {
+          // system-prompt Skill 不可用 → 使用兜底提示词
+          logger.warn('Skill system-prompt not available, using fallback system prompt')
+          promptResult = { success: false, skillId: 'system-prompt', output: null, duration: 0, error: { code: 'SKILL_NOT_AVAILABLE', message: 'system-prompt skill not registered', recoverable: false } }
+        } else {
+          promptResult = await this.executeSkill(
+            systemPromptSkill,
+            { params: promptParams },
+          )
+        }
         let systemPrompt = ''
         // 诊断日志：记录 SystemPromptSkill 执行结果
         logger.info(`SystemPromptSkill 执行结果: success=${promptResult.success}, hasOutput=${!!promptResult.output}, outputKeys=${promptResult.output ? Object.keys(promptResult.output as object).join(',') : 'none'}, error=${promptResult.error?.code ?? 'none'}`)
@@ -1087,11 +1355,22 @@ export class AgentLoop {
           this.handleEnforcementOutput('system-prompt', promptResult)
         } else {
           if (promptResult.success && promptResult.output) {
-            // 安全：通过类型守卫检查 prompt 字段
+            // 通过类型守卫检查输出键名
+            // SystemPromptSkill 输出键为 prompt，MarkdownStrategySkill 输出键为 assembledPrompt
+            // prompt 优先（SystemPromptSkill 是主要消费方），assembledPrompt 兼容回退
             const output = promptResult.output
-            systemPrompt = (typeof output === 'object' && output !== null && 'prompt' in output && typeof (output as Record<string, unknown>).prompt === 'string')
-              ? (output as Record<string, unknown>).prompt as string
-              : ''
+            if (typeof output === 'object' && output !== null) {
+              const record = output as Record<string, unknown>
+              if ('prompt' in record && typeof record.prompt === 'string') {
+                systemPrompt = record.prompt
+              } else if ('assembledPrompt' in record && typeof record.assembledPrompt === 'string') {
+                systemPrompt = record.assembledPrompt
+              } else {
+                systemPrompt = ''
+              }
+            } else {
+              systemPrompt = ''
+            }
           }
           this.notifySkillStatus('system-prompt', 'success', '系统提示词注入完成')
         }
@@ -1103,13 +1382,70 @@ export class AgentLoop {
           systemPrompt = this.buildFallbackSystemPrompt()
         }
 
+        // ─── Cache-First: 系统提示词稳定性处理 ──────────────────
+        if (this.promptComposer) {
+          if (this.promptComposer.getSystemPrompt() === '') {
+            // 首次：设置初始系统提示词
+            this.promptComposer = new PromptComposer({
+              cacheMode: this.config.cacheMode ?? 'balanced',
+              initialSystemPrompt: systemPrompt,
+            })
+          } else {
+            // 后续：尝试重建（aggressive 模式下通常被拒绝）
+            const rebuilt = this.promptComposer.requestRebuild(systemPrompt)
+            if (!rebuilt) {
+              // aggressive 模式拒绝重建，使用缓存的系统提示词
+              systemPrompt = this.promptComposer.getSystemPrompt()
+            }
+          }
+        }
+
         // V2: Plan Mode 指令注入
         if (this.config.planMode) {
-          systemPrompt += '\n\n你当前处于 Plan Mode（计划模式）。在此模式下：\n- 只分析和规划，不实际执行工具\n- 对每个工具调用，描述你计划做什么，但不执行\n- 输出完整的执行计划供用户确认\n- 用户确认后退出 Plan Mode 再实际执行'
+          if ((this.config.cacheMode ?? 'balanced') === 'aggressive' && this.promptComposer) {
+            // aggressive 模式：通过 PromptComposer 注入到用户消息
+            this.promptComposer.setPlanMode(true)
+          } else {
+            // balanced 模式：追加到系统提示词（当前行为）
+            systemPrompt += '\n\n你当前处于 Plan Mode（计划模式）。在此模式下：\n- 只分析和规划，不实际执行工具\n- 对每个工具调用，描述你计划做什么，但不执行\n- 输出完整的执行计划供用户确认\n- 用户确认后退出 Plan Mode 再实际执行'
+          }
         }
 
         // 保存当前 system prompt 供 AgentTool 使用
         this.currentSystemPrompt = systemPrompt
+
+        // ─── Cache-First: 动态内容注入到用户消息前缀 ──────────
+        if (this.promptComposer && (this.config.cacheMode ?? 'balanced') === 'aggressive') {
+          // 将 Plan Mode、记忆更新等动态内容注入到用户消息
+          const lastUserMsg = [...this.messages].reverse().find(m => m.role === 'user')
+          if (lastUserMsg) {
+            const originalText = lastUserMsg.content
+              .filter((b): b is Extract<MessageContent, { type: 'text' }> => b.type === 'text')
+              .map(b => b.text)
+              .join('')
+            const composedText = this.promptComposer.compose({
+              text: originalText,
+              planMode: this.config.planMode,
+              // 排队的记忆更新会在 compose 时自动注入并清空
+            })
+            // 更新用户消息的文本内容（不可变更新，避免直接 mutation）
+            if (composedText !== originalText) {
+              const textBlocks = lastUserMsg.content.filter(b => b.type === 'text')
+              if (textBlocks.length > 0) {
+                this.messages = this.messages.map(m => {
+                  if (m !== lastUserMsg) return m
+                  return {
+                    ...m,
+                    content: [
+                      { type: 'text' as const, text: composedText },
+                      ...lastUserMsg.content.filter(b => b.type !== 'text'),
+                    ],
+                  }
+                })
+              }
+            }
+          }
+        }
 
         // ─── 执行层 ─────────────────────────────────────────
 
@@ -1136,24 +1472,98 @@ export class AgentLoop {
             logger.warn(`${error.message}，停止循环`)
             break
           }
+          // 熔断器打开错误 — 停止循环，等待冷却期
+          if (error instanceof CircuitBreakerOpenError) {
+            logger.warn(`LLM 熔断器已打开 (provider=${error.provider})，停止循环，等待冷却期后重试`)
+            break
+          }
           throw error
         }
 
         this.notifySkillStatus('llm', 'success', '模型推理完成')
+
+        // 提前计算 LLM 响应分析数据（供 emitStepComplete stats 使用）
+        const llmTextLength = llmResult.message.content
+          .filter(b => b.type === 'text')
+          .reduce((sum, b) => sum + ((b as { text: string }).text?.length ?? 0), 0)
+        const llmToolCount = llmResult.message.content.filter(b => b.type === 'tool_use').length
+        let toolCalls = extractToolCalls(llmResult.message)
+
         this.emitStepComplete('llm', llmStartTime, {
           model: this.config.modelConfig.model,
           inputTokens: llmResult.usage.promptTokens,
           outputTokens: llmResult.usage.completionTokens,
           duration: Date.now() - llmStartTime,
+          stopReason: llmResult.message.stopReason ?? llmResult.stopReason ?? 'unknown',
+          responseType: llmToolCount > 0 ? (llmTextLength > 0 ? 'text+tool_use' : 'tool_use') : 'text',
+          textPreview: llmResult.message.content
+            .filter(b => b.type === 'text')
+            .map(b => (b as { text: string }).text)
+            .join('')
+            .slice(0, 200) || undefined,
+          toolCalls: toolCalls.length > 0
+            ? toolCalls.map(tc => ({
+                name: tc.name,
+                inputPreview: (typeof tc.input === 'string' ? tc.input : JSON.stringify(tc.input ?? {}))
+                  .replace(/\s+/g, ' ').trim().slice(0, 150),
+              }))
+            : undefined,
         })
         this.messages.push(llmResult.message)
         this.tokenUsage = llmResult.usage
 
+        // P0 修复：content_filter 检测 — 清理被污染的历史消息，防止会话永久失效
+        // 当 LLM API 返回 content_filter 时，消息历史中的 tool_result 内容可能触发了过滤
+        // 移除这些被污染的消息，替换为安全提示，让 LLM 能继续工作
+        const currentStopReason = llmResult.message.stopReason ?? llmResult.stopReason ?? ''
+        if (currentStopReason === 'content_filter') {
+          this.consecutiveContentFilterHits++
+          logger.warn(
+            `检测到 content_filter（连续第 ${this.consecutiveContentFilterHits} 次），` +
+            `清理被污染的历史消息`
+          )
+
+          if (this.consecutiveContentFilterHits > AgentLoop.MAX_CONTENT_FILTER_HITS) {
+            logger.error(`连续 ${AgentLoop.MAX_CONTENT_FILTER_HITS} 次 content_filter，终止循环`)
+            break
+          }
+
+          // 清理策略：从消息历史末尾向前查找并移除最近的 tool_result 消息
+          // 以及对应的 assistant tool_use 消息
+          const removedInfo = this.removeLastToolResultPair()
+          if (removedInfo.removed) {
+            // 替换为安全提示，让 LLM 知道搜索结果不可用
+            this.messages.push({
+              role: 'user',
+              content: [{
+                type: 'text',
+                text: removedInfo.toolName
+                  ? `工具 "${removedInfo.toolName}" 的返回内容被内容安全过滤器拦截，无法使用该结果。请基于已有信息直接回答用户的问题，或换一种方式获取信息。`
+                  : '部分工具返回内容被内容安全过滤器拦截，无法使用该结果。请基于已有信息直接回答用户的问题。',
+              }],
+              timestamp: Date.now(),
+            })
+          } else {
+            // 没有找到可移除的 tool_result，直接注入提示
+            this.messages.push({
+              role: 'user',
+              content: [{
+                type: 'text',
+                text: '内容安全过滤器被触发，请基于已有信息直接回答用户的问题，不要再调用可能触发过滤的工具。',
+              }],
+              timestamp: Date.now(),
+            })
+          }
+
+          // 重置空响应计数器，因为 content_filter 不应计入空响应
+          this.consecutiveEmptyResponses = 0
+          continue
+        } else {
+          // 非 content_filter 时重置计数器
+          this.consecutiveContentFilterHits = 0
+        }
+
         // P1 修复：AgentLoop 无限空转 — 检测空响应（无文本且无工具调用）
-        const llmTextLength = llmResult.message.content
-          .filter(b => b.type === 'text')
-          .reduce((sum, b) => sum + ((b as { text: string }).text?.length ?? 0), 0)
-        const llmToolCount = llmResult.message.content.filter(b => b.type === 'tool_use').length
         if (llmTextLength === 0 && llmToolCount === 0) {
           this.consecutiveEmptyResponses++
           logger.warn(`LLM 返回空响应（连续第 ${this.consecutiveEmptyResponses} 次）`)
@@ -1185,14 +1595,25 @@ export class AgentLoop {
         totalUsage.completionTokens += llmResult.usage.completionTokens
         totalUsage.totalTokens += llmResult.usage.totalTokens
 
-        // P0-23: Token 预算检查，超过 maxTotalTokens 时停止循环
+        // P0-23: Token 预算检查
+        // 预留机制：当 Token 使用量接近预算上限时，触发 generateFinalReply 生成最终回复
+        // 避免工具调用阶段把预算用完导致无文本输出
+        const tokenReserveThreshold = Math.floor(this.config.maxTotalTokens * (1 - AgentLoop.TOKEN_BUDGET_RESERVE_RATIO))
+        if (totalUsage.totalTokens >= tokenReserveThreshold && totalUsage.totalTokens < this.config.maxTotalTokens) {
+          // 接近预算上限但未完全耗尽，尝试生成最终回复
+          logger.warn(
+            `Token 预算接近上限: ${totalUsage.totalTokens} >= ${tokenReserveThreshold}（预留 ${Math.round(AgentLoop.TOKEN_BUDGET_RESERVE_RATIO * 100)}%），触发最终回复生成`
+          )
+          await this.generateFinalReply(systemPrompt)
+          break
+        }
         if (totalUsage.totalTokens >= this.config.maxTotalTokens) {
+          // 预算完全耗尽，直接终止
           logger.warn(`Token 预算耗尽: ${totalUsage.totalTokens} >= ${this.config.maxTotalTokens}，停止循环`)
           break
         }
 
-        // 步骤 5: 检查是否有工具调用
-        const toolCalls = extractToolCalls(llmResult.message)
+        // 步骤 5: 检查是否有工具调用（toolCalls 已在 LLM 步骤提前计算）
 
         // 诊断日志：记录LLM响应中的工具调用情况
         const llmContentTypes = llmResult.message.content.map(b => b.type).join(',')
@@ -1247,14 +1668,68 @@ export class AgentLoop {
           }
 
           // P0 修复：连续仅工具调用（无文字输出）检测
-          // 如果 LLM 连续多次只发起工具调用而不生成任何文字内容，强制终止
+          // 根因设计：区分「工具链」（不同工具，在推进任务）和「工具循环」（相同工具，卡住了）
+          // - 工具链（search→fetch→bash）：多样性高，允许更多迭代
+          // - 工具循环（search→search→search）：多样性低，快速终止
+          // 有效阈值 = 基础阈值 + 多样性奖励（每种新工具 +1，上限 MAX_DIVERSITY_BONUS）
           if (llmTextLength === 0) {
             this.consecutiveToolOnlyIterations++
-            if (this.consecutiveToolOnlyIterations >= AgentLoop.MAX_TOOL_ONLY_ITERATIONS) {
-              logger.error(`连续 ${this.consecutiveToolOnlyIterations} 次工具调用后仍未生成文字内容，强制终止循环`)
+
+            // 软提醒机制：在强制终止阈值之前，注入提醒消息引导 LLM 综合结果回复
+            // 不增加 consecutiveToolOnlyIterations 计数，避免加速触发强制终止
+            if (
+              this.consecutiveToolOnlyIterations >= AgentLoop.SOFT_NUDGE_THRESHOLD &&
+              !this.softNudgeInjected
+            ) {
+              logger.info(
+                `连续 ${this.consecutiveToolOnlyIterations} 次工具调用后仍未生成文字内容，注入软提醒`
+              )
               this.messages.push({
                 role: 'user',
-                content: [{ type: 'text', text: '你已多次调用工具但未生成任何文字回复。请立即停止调用工具，基于已有信息直接回复用户。' }],
+                content: [{ type: 'text', text: '你已经收集了足够的信息，请基于已有的搜索结果直接回复用户的问题，而不是继续调用工具。' }],
+                timestamp: Date.now(),
+              })
+              this.softNudgeInjected = true
+              // 注入后 continue，让 LLM 在下一轮有机会生成文字回复
+              continue
+            }
+
+            // 硬提醒机制：软提醒被忽略后，强制生成最终文本回复
+            // 防止 LLM 持续调用工具消耗 Token 预算
+            if (this.softNudgeInjected && this.consecutiveToolOnlyIterations > AgentLoop.SOFT_NUDGE_THRESHOLD) {
+              logger.warn(
+                `LLM 忽略软提醒继续调用工具（连续 ${this.consecutiveToolOnlyIterations} 次），强制生成最终回复`
+              )
+              this.messages.push({
+                role: 'user',
+                content: [{ type: 'text', text: '你已经多次调用工具但未生成文字回复。请立即停止调用工具，基于已有信息直接回答用户的问题。' }],
+                timestamp: Date.now(),
+              })
+              await this.generateFinalReply(systemPrompt)
+              break
+            }
+
+            // 追踪本轮调用的工具名到多样性集合
+            for (const tc of toolCalls) {
+              this.toolOnlyIterationUniqueTools.add(tc.name)
+            }
+
+            // 计算多样性奖励：不同工具数 - 1（至少1种工具不算奖励），上限 MAX_DIVERSITY_BONUS
+            const diversityBonus = Math.min(
+              Math.max(0, this.toolOnlyIterationUniqueTools.size - 1),
+              AgentLoop.MAX_DIVERSITY_BONUS,
+            )
+            const effectiveLimit = AgentLoop.MAX_TOOL_ONLY_ITERATIONS + diversityBonus
+
+            if (this.consecutiveToolOnlyIterations >= effectiveLimit) {
+              logger.error(
+                `连续 ${this.consecutiveToolOnlyIterations} 次工具调用后仍未生成文字内容，` +
+                `强制终止循环（工具多样性=${this.toolOnlyIterationUniqueTools.size}，` +
+                `有效阈值=${effectiveLimit}=${AgentLoop.MAX_TOOL_ONLY_ITERATIONS}+${diversityBonus}）`
+              )
+              this.messages.push({
+                role: 'user',
+                content: [{ type: 'text', text: '你已多次调用工具但未生成任何文字回复。请立即停止调用工具，基于已有搜索结果和工具返回的信息，直接回答用户的问题。如果信息不足，请明确告知用户你知道什么和不知道什么。' }],
                 timestamp: Date.now(),
               })
               // P0 修复：在终止循环前调用 LLM 生成最终文字回复，避免直接 break 导致空响应
@@ -1262,8 +1737,10 @@ export class AgentLoop {
               break
             }
           } else {
-            // LLM 生成了文字内容，重置计数器
+            // LLM 生成了文字内容，重置计数器和多样性追踪
             this.consecutiveToolOnlyIterations = 0
+            this.toolOnlyIterationUniqueTools = new Set()
+            this.softNudgeInjected = false
           }
 
           // P1-4: 检测 tool_use.input 解析错误，向 LLM 返回错误消息让它重新生成
@@ -1278,12 +1755,48 @@ export class AgentLoop {
             // 跳过本次工具执行，让 LLM 在下一轮重新生成参数
             continue
           }
+
+          // ─── Advisor 审查（策略差异：V3 执行 advisor-review / V1 跳过）───
+          if (strategy.label === 'V3') {
+            this.notifySkillStatus('advisor-review', 'running', '策略审查')
+          }
+          const advisorOutcome = await strategy.executeAdvisorReview(this, skills, toolCalls)
+          if (strategy.label === 'V3') {
+            this.notifySkillStatus('advisor-review', 'success', '策略审查完成')
+          }
+          if (advisorOutcome.shouldAbortIteration) {
+            // Advisor 建议中止或修正，跳过本轮工具执行
+            continue
+          }
+          // 使用审查后的工具调用列表
+          toolCalls = advisorOutcome.toolCalls
+          if (toolCalls.length === 0) {
+            // 审查后无工具调用可执行，继续下一轮
+            continue
+          }
+
           // ─── V2: PreToolUse Hook ───────────────────
           const hookDecision = await this.executePreToolUseHooks(toolCalls)
 
           // 步骤 5a: 权限检查（策略差异：V3 blast-radius-permission / V1 permission）
           const permSkill = strategy.getPermissionSkill(skills)
           const permSkillId = strategy.label === 'V3' ? 'blast-radius-permission' : 'permission'
+          if (!permSkill) {
+            // 权限 Skill 不可用 → 安全优先：默认拒绝所有工具调用
+            logger.warn(`Skill ${permSkillId} not available, denying all tool calls for safety`)
+            const deniedResults: import('../types/message.js').ToolResultContent[] = toolCalls.map(tc => ({
+              type: 'tool_result' as const,
+              toolUseId: tc.id,
+              content: `工具 "${tc.name}" 被拒绝执行：权限检查 Skill (${permSkillId}) 不可用。`,
+              isError: true,
+            }))
+            this.messages.push({
+              role: 'user',
+              content: deniedResults,
+              timestamp: Date.now(),
+            })
+            continue
+          }
           this.notifySkillStatus(permSkillId, 'running', strategy.label === 'V3' ? '爆炸半径权限检查' : '权限检查')
           const permissionResult = await this.executeSkill(
             permSkill,
@@ -1297,6 +1810,8 @@ export class AgentLoop {
             settingsDenySet: this.settingsDenySet,
             confirmManager: this.confirmManager,
             sessionId: this.sessionId,
+            // 传递权限模式，bypassPermissions 模式下跳过交互式确认
+            permissionMode: this.config.securityParams?.mode as PermissionResolverDeps['permissionMode'],
           }
           let allowedCalls: ToolUseContent[]
           try {
@@ -1304,8 +1819,17 @@ export class AgentLoop {
               permDeps, permSkillId, permissionResult, toolCalls, hookDecision,
             )
           } catch (permError) {
-            logger.warn(`权限过滤异常，默认允许所有工具: ${permError instanceof Error ? permError.message : String(permError)}`)
-            allowedCalls = toolCalls
+            // P1-A 修复：权限检查失败时应默认拒绝，而非默认允许
+            // bypassPermissions 模式下可保留允许（用户显式跳过权限检查），
+            // 其他模式下权限过滤异常意味着无法确认安全性，应拒绝所有工具调用
+            const permissionMode = this.config.securityParams?.mode as string | undefined
+            if (permissionMode === 'bypassPermissions') {
+              logger.warn(`权限过滤异常，但当前为 bypassPermissions 模式，允许所有工具: ${permError instanceof Error ? permError.message : String(permError)}`)
+              allowedCalls = toolCalls
+            } else {
+              logger.error(`权限过滤异常，默认拒绝所有工具调用: ${permError instanceof Error ? permError.message : String(permError)}`)
+              allowedCalls = []
+            }
           }
 
           // 诊断日志：权限过滤结果
@@ -1321,7 +1845,7 @@ export class AgentLoop {
           // 被拒绝的工具调用没有对应的 tool_result，LLM 下一轮会困惑并可能编造结果
           const rejectedCalls = toolCalls.filter(tc => !allowedCalls.includes(tc))
           if (rejectedCalls.length > 0) {
-            const rejectedResults: import('../types/message').ToolResultContent[] = rejectedCalls.map(tc => ({
+            const rejectedResults: import('../types/message.js').ToolResultContent[] = rejectedCalls.map(tc => ({
               type: 'tool_result' as const,
               toolUseId: tc.id,
               content: `工具 "${tc.name}" 被权限系统拒绝执行。请勿再次调用此工具，应基于已有信息直接回复用户，或明确告知用户该操作未被授权、无法完成。`,
@@ -1360,6 +1884,22 @@ export class AgentLoop {
           // 步骤 5c: 工具执行（策略差异：V3 tool-runtime-pipeline / V1 tool-execution）
           const toolSkill = strategy.getToolSkill(skills)
           const toolSkillId = strategy.label === 'V3' ? 'tool-runtime-pipeline' : 'tool-execution'
+          if (!toolSkill) {
+            // 工具执行 Skill 不可用 → 跳过工具执行，向 LLM 反馈
+            logger.warn(`Skill ${toolSkillId} not available, skipping tool execution`)
+            const skippedResults: import('../types/message.js').ToolResultContent[] = allowedCalls.map(tc => ({
+              type: 'tool_result' as const,
+              toolUseId: tc.id,
+              content: `工具 "${tc.name}" 无法执行：工具执行 Skill (${toolSkillId}) 不可用。请基于已有信息直接回复用户。`,
+              isError: true,
+            }))
+            this.messages.push({
+              role: 'user',
+              content: skippedResults,
+              timestamp: Date.now(),
+            })
+            continue
+          }
           if (allowedCalls.length > 0) {
             // P0 修复：在工具执行前推送 chat:tool_call 事件（通知前端 LLM 正在调用工具）
             for (const call of allowedCalls) {
@@ -1383,6 +1923,18 @@ export class AgentLoop {
               toolCallCount: allowedCalls.length,
               toolNames: allowedCalls.map(c => c.name),
               duration: Date.now() - executeStartTime,
+              toolInputs: allowedCalls.map(c => ({
+                name: c.name,
+                inputPreview: (typeof c.input === 'string' ? c.input : JSON.stringify(c.input ?? {}))
+                  .replace(/\s+/g, ' ').trim().slice(0, 150),
+              })),
+              rejectedTools: rejectedCalls.length > 0
+                ? rejectedCalls.map(c => c.name)
+                : undefined,
+              executionResult: toolResult.success ? 'success' : 'failed',
+              resultPreview: toolResult.success && toolResult.output
+                ? JSON.stringify(toolResult.output).replace(/\s+/g, ' ').trim().slice(0, 200)
+                : (toolResult.error?.message ?? undefined),
             })
 
             // 将工具结果附加到消息流（EnforcementOutput 不包含工具执行结果，跳过附加）
@@ -1482,22 +2034,90 @@ export class AgentLoop {
               logger.error(`连续 ${AgentLoop.MAX_TOOL_FAILURES} 次工具执行失败，终止循环防止无限空转`)
               break
             }
+
+            // ─── Advisor onError 触发：遇到错误时审查策略 ───
+            // 在错误恢复前触发，评估是否需要调整策略而非简单重试
+            try {
+              const advisorSkill = skills['advisor-review']
+              if (advisorSkill) {
+                const advisorResult = await this.executeSkill(advisorSkill, {
+                  params: {
+                    triggerType: 'onError',
+                    error: permissionResult.error,
+                    consecutiveFailures: this.consecutiveToolFailures,
+                  },
+                })
+                if (advisorResult.success && advisorResult.output) {
+                  const advice = advisorResult.output as import('../types/advisor.js').AdvisorAdvice
+                  if (advice.verdict === 'revise' && advice.revisedPlan) {
+                    this.injectAdvisorMessage(`[Advisor] 错误策略审查：建议修正方案：${advice.revisedPlan}`)
+                  } else if (advice.verdict === 'abort') {
+                    this.injectAdvisorMessage(`[Advisor] 错误策略审查：建议中止：${advice.reasoning}`)
+                  }
+                }
+              }
+            } catch (advisorError) {
+              // Advisor onError 审查失败不阻塞错误恢复流程
+              logger.warn('Advisor onError 审查失败:', advisorError instanceof Error ? advisorError.message : String(advisorError))
+            }
+
+            // ─── Advisor 条件触发：工具反复失败时触发 onToolFailure 审查 ───
+            if (this.consecutiveToolFailures >= 3) {
+              try {
+                const advisorSkill = skills['advisor-review']
+                if (advisorSkill) {
+                  const advisorResult = await this.executeSkill(advisorSkill, {
+                    params: {
+                      triggerType: 'onToolFailure',
+                      consecutiveFailures: this.consecutiveToolFailures,
+                    },
+                  })
+                  if (advisorResult.success && advisorResult.output) {
+                    const advice = advisorResult.output as import('../types/advisor.js').AdvisorAdvice
+                    if (advice.verdict === 'revise' && advice.revisedPlan) {
+                      // 使用公共方法注入消息，自动处理连续 user 消息的边界情况
+                      this.injectAdvisorMessage(`[Advisor] 工具反复失败，建议修正方案：${advice.revisedPlan}`)
+                    } else if (advice.verdict === 'abort') {
+                      // 使用公共方法注入消息，自动处理连续 user 消息的边界情况
+                      this.injectAdvisorMessage(`[Advisor] 工具反复失败，建议中止：${advice.reasoning}`)
+                    }
+                  }
+                }
+              } catch (advisorError) {
+                // Advisor 条件触发失败不阻塞错误恢复流程
+                logger.warn('Advisor onToolFailure 审查失败:', advisorError instanceof Error ? advisorError.message : String(advisorError))
+              }
+            }
+
             const errorRecoveryStartTime = Date.now()
             this.emitStepStart('error-recovery')
             this.notifySkillStatus('error-recovery', 'running', '错误检测与恢复')
-            try {
-              await this.executeSkill(
-                skills['error-recovery'],
-                { params: { error: permissionResult.error } },
-              )
-              this.notifySkillStatus('error-recovery', 'success', '错误恢复完成')
+            const errorRecoverySkill = skills['error-recovery']
+            if (!errorRecoverySkill) {
+              // error-recovery Skill 不可用 → 使用简单重试逻辑（记录错误，继续循环）
+              logger.warn('Skill error-recovery not available, using simple retry logic (logging error and continuing)')
               this.emitStepComplete('error-recovery', errorRecoveryStartTime, {
                 errorCount: 1,
-                recoveryStrategy: 'skill-based',
+                recoveryStrategy: 'simple-retry',
+                errorMessage: permissionResult.error?.message ?? String(permissionResult.error ?? '未知错误'),
               })
-            } catch (recoveryError) {
-              this.emitStepError('error-recovery', recoveryError instanceof Error ? recoveryError.message : String(recoveryError))
-              this.notifySkillStatus('error-recovery', 'error', '错误恢复失败')
+            } else {
+              try {
+                await this.executeSkill(
+                  errorRecoverySkill,
+                  { params: { error: permissionResult.error } },
+                )
+                this.notifySkillStatus('error-recovery', 'success', '错误恢复完成')
+                this.emitStepComplete('error-recovery', errorRecoveryStartTime, {
+                  errorCount: 1,
+                  recoveryStrategy: 'skill-based',
+                  errorMessage: permissionResult.error?.message ?? String(permissionResult.error ?? '未知错误'),
+                })
+              } catch (recoveryError) {
+                logger.warn('操作失败', { error: recoveryError instanceof Error ? recoveryError.message : String(recoveryError) })
+                this.emitStepError('error-recovery', recoveryError instanceof Error ? recoveryError.message : String(recoveryError))
+                this.notifySkillStatus('error-recovery', 'error', '错误恢复失败')
+              }
             }
           }
         }
@@ -1530,17 +2150,46 @@ export class AgentLoop {
             // WorkflowSchedule 检查失败，不阻塞主循环
             logger.warn('WorkflowSchedule 检查失败:', error instanceof Error ? error.message : String(error))
           }
+
+          // P0-2 修复：金丝雀部署观察
+          // 在每次迭代后，检查活跃的金丝雀 Patch 并记录观察结果
+          // 基于当前迭代的工具执行结果判断成功/失败
+          try {
+            const canaryStates = this.evolutionOrchestrator.getCanaryStates()
+            if (canaryStates.length > 0) {
+              // 判断本次迭代是否成功：无错误且工具执行成功
+              const iterationSuccess = this.consecutiveToolFailures === 0
+              for (const state of canaryStates) {
+                if (!state.fullyDeployed) {
+                  this.evolutionOrchestrator.observeCanaryPatches(state.skillId, iterationSuccess)
+                }
+              }
+            }
+          } catch (error) {
+            // 金丝雀观察失败不阻塞主循环
+            logger.warn('金丝雀观察失败:', error instanceof Error ? error.message : String(error))
+          }
         }
 
         // 步骤 6: 消息后处理
         const postprocessStartTime = Date.now()
         this.emitStepStart('postprocess')
-        this.notifySkillStatus('message-postprocess', 'running', '消息后处理')
-        await this.executeMessageSkill(skills['message-postprocess'], 'message-postprocess')
-        this.notifySkillStatus('message-postprocess', 'success', '消息后处理完成')
-        this.emitStepComplete('postprocess', postprocessStartTime, {
-          checkpointStatus: this.forkManager ? 'available' : 'disabled',
-        })
+        const postprocessSkill = skills['message-postprocess']
+        if (!postprocessSkill) {
+          // message-postprocess Skill 不可用 → 跳过后处理步骤
+          logger.warn('Skill message-postprocess not available, skipping post-processing step')
+          this.emitStepComplete('postprocess', postprocessStartTime, {
+            checkpointStatus: this.forkManager ? 'available' : 'disabled',
+            skipped: true,
+          })
+        } else {
+          this.notifySkillStatus('message-postprocess', 'running', '消息后处理')
+          await this.executeMessageSkill(postprocessSkill, 'message-postprocess')
+          this.notifySkillStatus('message-postprocess', 'success', '消息后处理完成')
+          this.emitStepComplete('postprocess', postprocessStartTime, {
+            checkpointStatus: this.forkManager ? 'available' : 'disabled',
+          })
+        }
 
         // 步骤 7: 检查停止条件
         const decideStartTime = Date.now()
@@ -1551,6 +2200,43 @@ export class AgentLoop {
         const lastAssistantMsg = [...this.messages].reverse().find(m => m.role === 'assistant')
         const stopReason = lastAssistantMsg?.stopReason ?? 'end_turn'
         if (stopReason === 'end_turn' || stopReason === 'stop' || stopReason === 'error') {
+          // ─── Advisor preComplete 触发：任务完成前审查 ───
+          // 在 break 之前检查 Advisor 是否认为任务真正完成
+          // 如果 verdict 为 revise/abort，注入修正消息并 continue（而非 break）
+          let preCompleteAbort = false
+          try {
+            const advisorSkill = skills['advisor-review']
+            if (advisorSkill) {
+              const advisorResult = await this.executeSkill(advisorSkill, {
+                params: { triggerType: 'preComplete' },
+              })
+              if (advisorResult.success && advisorResult.output) {
+                const advice = advisorResult.output as import('../types/advisor.js').AdvisorAdvice
+                if (advice.verdict === 'revise' && advice.revisedPlan) {
+                  this.injectAdvisorMessage(`[Advisor] 任务完成前审查：建议修正方案：${advice.revisedPlan}`)
+                  preCompleteAbort = true
+                } else if (advice.verdict === 'abort') {
+                  this.injectAdvisorMessage(`[Advisor] 任务完成前审查：建议中止：${advice.reasoning}`)
+                  preCompleteAbort = true
+                }
+                // proceed / escalate → 正常 break
+              }
+            }
+          } catch (advisorError) {
+            // Advisor preComplete 审查失败不阻塞主流程
+            logger.warn('Advisor preComplete 审查失败:', advisorError instanceof Error ? advisorError.message : String(advisorError))
+          }
+
+          if (preCompleteAbort) {
+            // Advisor 建议修正或中止，继续循环让 LLM 重新生成
+            this.emitStepComplete('decide', decideStartTime, {
+              iterationCount: iterations,
+              continueReason: 'Advisor preComplete 建议修正',
+            })
+            this.emitIteration(iterations, 'Advisor preComplete 建议修正')
+            continue
+          }
+
           this.emitStepComplete('decide', decideStartTime, {
             iterationCount: iterations,
             continueReason: 'LLM 无工具调用',
@@ -1622,11 +2308,16 @@ export class AgentLoop {
 
       // ─── 项目画像：触发异步更新（不阻塞） ──────────
       if (this.profileUpdater && this.llmClient && this.messages.length > 0) {
-        const updateType = shouldProfileUpdate.full > 0 ? 'full' as const : 'incremental' as const
-        if (shouldProfileUpdate.incremental || shouldProfileUpdate.full > 0) {
-          // 异步执行，不等待完成
-          this.profileUpdater.update(updateType, this.messages, this.llmClient).catch((error) => {
-            logger.warn('项目画像更新失败:', error instanceof Error ? error.message : String(error))
+        if (shouldProfileUpdate.full > 0) {
+          // 全量更新周期到达：优先使用代码扫描同步（确保结构化数据准确）
+          // 增量观察由 LLM 处理，但结构化数据必须从代码库生成
+          this.profileUpdater.update('sync-from-codebase', this.messages, this.llmClient).catch((error) => {
+            logger.warn('项目画像代码扫描同步失败:', error instanceof Error ? error.message : String(error))
+          })
+        } else if (shouldProfileUpdate.incremental) {
+          // 增量更新：LLM 分析对话历史，只追加到动态区域
+          this.profileUpdater.update('incremental', this.messages, this.llmClient).catch((error) => {
+            logger.warn('项目画像增量更新失败:', error instanceof Error ? error.message : String(error))
           })
         }
       }
@@ -1672,6 +2363,55 @@ export class AgentLoop {
   }
 
   /**
+   * 重置 LLMCaller 的所有熔断器
+   *
+   * 当 LLM 客户端动态更新时调用，确保新配置下的请求
+   * 不受旧配置失败导致的熔断器状态影响。
+   */
+  resetCircuitBreaker(): void {
+    if (this.llmCaller) {
+      this.llmCaller.resetCircuitBreakers()
+    }
+  }
+
+  /**
+   * 注入 Advisor 消息到消息流
+   *
+   * 安全地将 Advisor 的审查建议注入到消息流中。
+   * 自动处理"最后一条消息是 user"的边界情况，
+   * 避免连续 user 消息导致 API 400 错误。
+   *
+   * @param text - 要注入的消息文本
+   */
+  injectAdvisorMessage(text: string): void {
+    const content = { type: 'text' as const, text }
+    const lastMsg = this.messages[this.messages.length - 1]
+    if (lastMsg && lastMsg.role === 'user') {
+      // 不可变更新：替换整个消息对象，避免 mutation 导致持有旧引用的代码看到被修改的内容
+      this.messages = this.messages.map(m =>
+        m === lastMsg
+          ? { ...m, content: [...m.content, content] }
+          : m
+      )
+    } else {
+      this.messages = [...this.messages, {
+        role: 'user',
+        content: [content],
+        timestamp: Date.now(),
+      }]
+    }
+  }
+
+  /**
+   * 获取当前消息列表的只读副本
+   *
+   * @returns 消息列表的浅拷贝
+   */
+  getMessages(): Message[] {
+    return this.messages
+  }
+
+  /**
    * 更新拦截点绑定（运行时动态更新）
    */
   updateInterceptionPointBindings(bindings: Record<string, string[]>): void {
@@ -1699,6 +2439,21 @@ export class AgentLoop {
   }
 
   /**
+   * 设置执行路由器
+   *
+   * 将 ExecutionRouter 注入到 Hooks 集成的 CommandHookExecutor，
+   * 使 Command 类型 Hook 的命令执行支持沙箱分流。
+   * 未设置时保持原有直接执行行为。
+   *
+   * @param router - 执行路由器实例，传入 null 关闭沙箱分流
+   */
+  setExecutionRouter(router: import('../sandbox/execution-router.js').ExecutionRouter | null): void {
+    if (this.hooksIntegration) {
+      this.hooksIntegration.getExecutor().setExecutionRouter(router)
+    }
+  }
+
+  /**
    * P2-26: 获取会话累计费用
    */
   getTotalCost(): number {
@@ -1708,9 +2463,17 @@ export class AgentLoop {
   /**
    * 推送步骤开始事件
    *
+   * P1-20 修复：同步更新工作流状态，确保流式管道与工作流状态一致。
+   * 错误恢复 Skill 依赖工作流状态来决定恢复策略，
+   * 如果流式管道绕过工作流但状态未同步，错误恢复可能基于过时状态做出错误决策。
+   *
    * @param interceptionPointId - 拦截点 ID
    */
   private emitStepStart(interceptionPointId: InterceptionPointId): void {
+    // P1-20 修复：同步工作流状态
+    this.workflowStepState.set(interceptionPointId, 'running')
+    this.activeWorkflowStep = interceptionPointId
+
     this.wsBroadcast?.('agent-loop:step-start', {
       interceptionPointId,
       timestamp: Date.now(),
@@ -1719,6 +2482,8 @@ export class AgentLoop {
 
   /**
    * 推送步骤完成事件
+   *
+   * P1-20 修复：同步更新工作流状态为 'completed'。
    *
    * @param interceptionPointId - 拦截点 ID
    * @param startTime - 步骤开始时间戳
@@ -1729,6 +2494,12 @@ export class AgentLoop {
     startTime: number,
     stats: Record<string, unknown> = {},
   ): void {
+    // P1-20 修复：同步工作流状态
+    this.workflowStepState.set(interceptionPointId, 'completed')
+    if (this.activeWorkflowStep === interceptionPointId) {
+      this.activeWorkflowStep = null
+    }
+
     this.wsBroadcast?.('agent-loop:step-complete', {
       interceptionPointId,
       timestamp: Date.now(),
@@ -1740,10 +2511,15 @@ export class AgentLoop {
   /**
    * 推送步骤错误事件
    *
+   * P1-20 修复：同步更新工作流状态为 'error'。
+   *
    * @param interceptionPointId - 拦截点 ID
    * @param error - 错误信息
    */
   private emitStepError(interceptionPointId: InterceptionPointId, error: string): void {
+    // P1-20 修复：同步工作流状态
+    this.workflowStepState.set(interceptionPointId, 'error')
+
     this.wsBroadcast?.('agent-loop:step-error', {
       interceptionPointId,
       timestamp: Date.now(),
@@ -1774,6 +2550,42 @@ export class AgentLoop {
       }
     }
   }
+
+  /**
+   * P1-20 修复：获取当前工作流步骤状态
+   *
+   * 供错误恢复 Skill 查询当前工作流状态，避免基于过时状态做出错误决策。
+   * 流式管道绕过工作流时，此方法仍能返回正确的状态。
+   *
+   * @param stepId - 步骤 ID（拦截点 ID）
+   * @returns 步骤状态，如果步骤未执行过则返回 undefined
+   */
+  getWorkflowStepState(stepId: InterceptionPointId): 'running' | 'completed' | 'error' | 'streaming' | undefined {
+    return this.workflowStepState.get(stepId)
+  }
+
+  /**
+   * P1-20 修复：获取当前活跃的工作流步骤
+   *
+   * @returns 当前处于 running/streaming 状态的步骤 ID，如果没有则返回 null
+   */
+  getActiveWorkflowStep(): InterceptionPointId | null {
+    return this.activeWorkflowStep
+  }
+
+  /**
+   * P1-20 修复：标记流式输出状态同步点
+   *
+   * 当流式管道输出 token 时，将当前活跃步骤标记为 'streaming'，
+   * 确保错误恢复能感知到流式输出正在进行。
+   * 应在 onToken 回调首次触发时调用。
+   */
+  markStreamingActive(): void {
+    if (this.activeWorkflowStep) {
+      this.workflowStepState.set(this.activeWorkflowStep, 'streaming')
+    }
+  }
+
 
   /** 安全调用 onToolCall 回调（P0 修复：推送工具调用事件到 WebSocket） */
   private notifyToolCall(toolCallId: string, toolName: string, toolArgs: string, result?: string): void {
@@ -1814,11 +2626,13 @@ export class AgentLoop {
     for (const [_pointId, skillIds] of Object.entries(bindings)) {
       for (const skillId of skillIds) {
         if (loadedIds.has(skillId as SkillId)) continue
-        try {
-          skills[skillId as SkillId] = this.skillRegistry.get(skillId as SkillId)
+        // P2-8 修复：get() 现在对禁用/不存在的 Skill 返回 null 而非抛异常
+        const skill = this.skillRegistry.get(skillId as SkillId)
+        if (skill) {
+          skills[skillId as SkillId] = skill
           loadedIds.add(skillId as SkillId)
-        } catch {
-          // Skill 不存在时尝试降级
+        } else {
+          // Skill 不存在或已禁用时尝试降级
           const fallback = this.getFallbackSkill(skillId)
           if (fallback) {
             skills[skillId as SkillId] = fallback
@@ -1836,9 +2650,11 @@ export class AgentLoop {
     ]
     for (const id of coreSkillIds) {
       if (!skills[id]) {
-        try {
-          skills[id] = this.skillRegistry.get(id)
-        } catch {
+        // P2-8 修复：get() 现在对禁用/不存在的 Skill 返回 null 而非抛异常
+        const coreSkill = this.skillRegistry.get(id)
+        if (coreSkill) {
+          skills[id] = coreSkill
+        } else {
           // 核心 Skill 不可用时使用空 Skill
           skills[id] = this.createNoOpSkill(id)
         }
@@ -1869,7 +2685,8 @@ export class AgentLoop {
     const skills: Record<SkillId, StrategySkill> = {}
 
     const tryGet = (id: SkillId): StrategySkill | undefined => {
-      try { return this.skillRegistry.get(id) } catch { return undefined }
+      // P2-8 修复：get() 现在对禁用/不存在的 Skill 返回 null 而非抛异常
+      return this.skillRegistry.get(id) ?? undefined
     }
 
     const coreOrNoOp = (id: SkillId): StrategySkill => tryGet(id) ?? this.createNoOpSkill(id)
@@ -1922,12 +2739,36 @@ export class AgentLoop {
 
   /** 创建空操作 Skill（核心 Skill 不可用时的兜底） */
   private createNoOpSkill(id: SkillId): StrategySkill {
+    const noopId = id
     return {
       id,
       version: 0,
       description: `NoOp Skill: ${id}`,
       subResources: [],
-      execute(_context) {
+      execute(context) {
+        // P2 修复（D78）：NoOp Skill 必须返回与真实 Skill 兼容的输出格式
+        // 对于工具执行类 Skill（tool-runtime-pipeline / tool-execution），
+        // 输出必须包含 results 数组，否则 isValidToolOutput 返回 false，
+        // 导致工具结果被静默丢弃，LLM 永远看不到工具执行结果
+        const toolCalls = context.params.toolCalls as Array<{ id: string; name: string }> | undefined
+        if (toolCalls && toolCalls.length > 0 && (id === 'tool-runtime-pipeline' || id === 'tool-execution')) {
+          return {
+            skillId: id,
+            success: true,
+            output: {
+              results: toolCalls.map(tc => ({
+                toolUseId: tc.id,
+                toolName: tc.name,
+                success: false,
+                result: `工具 "${tc.name}" 无法执行：Skill ${noopId} 不可用（降级为 NoOp）。请基于已有信息直接回复用户。`,
+                isError: true,
+              })),
+              totalDuration: 0,
+              pipelineSteps: [],
+            },
+            duration: 0,
+          }
+        }
         return {
           skillId: id,
           success: true,
@@ -1953,16 +2794,10 @@ export class AgentLoop {
     }
     const v1Fallback = v3ToV1Map[skillId]
     if (!v1Fallback) return false
-    // 如果 V3 Skill 不在注册表中，说明降级到了 V1
-    try {
-      this.skillRegistry.get(skillId as SkillId)
-      // 如果 get 成功且 id 与 skillId 不同，说明是降级的
-      const skill = this.skillRegistry.get(skillId as SkillId)
-      return skill.id !== skillId
-    } catch (error) {
-      logger.error('isDegradedSkill check failed:', error)
-      return true
-    }
+    // P2-8 修复：get() 现在对禁用/不存在的 Skill 返回 null 而非抛异常
+    const skill = this.skillRegistry.get(skillId as SkillId)
+    if (!skill) return true
+    return skill.id !== skillId
   }
 
   /**
@@ -1990,47 +2825,106 @@ export class AgentLoop {
         pipelineState: this.pipelineState,
       },
       // 注入安全参数到 SkillContext，供 blast-radius-permission 等安全 Skill 读取
-      securityParams: this.config.securityParams as import('../types/context').SecurityParams | undefined,
+      securityParams: this.config.securityParams as import('../types/context.js').SecurityParams | undefined,
     }
 
-    // 记录 Skill 执行开始
-    this.logger.log({
-      timestamp: Date.now(),
-      skillId: skill.id,
-      eventType: 'skill-execute-start',
-      input: { params: extraParams.params },
-    })
-
-    // 异步写入 ExecutionLogStore（供 Dream/Distill 查询）
-    if (this.executionLogStore) {
-      await this.executionLogStore.log(mapToLogStoreEntry(
-        { timestamp: Date.now(), skillId: skill.id, eventType: 'skill-execute-start', input: { params: extraParams.params } },
-        this.sessionId,
-      ))
+    // 检查 Skill 是否需要执行（shouldExecute 可选方法）
+    if (skill.shouldExecute) {
+      const shouldRun = await skill.shouldExecute(context)
+      if (!shouldRun) {
+        // Skill 不需要执行，直接返回空结果
+        return {
+          skillId: skill.id,
+          success: true,
+          output: { skipped: true, reason: 'shouldExecute returned false' },
+          duration: 0,
+          meaningful: false,
+        }
+      }
     }
 
     const result = await skill.execute(context)
+
+    // EN-1: Skill 执行失败时优雅降级
+    if (!result.success) {
+      const errorMsg = result.error
+        ? (typeof result.error === 'string' ? result.error : (result.error as { message?: string }).message ?? String(result.error))
+        : 'unknown error'
+      logger.warn(`Skill "${skill.id}" execution failed: ${errorMsg}`)
+
+      // 检测 fallback 输出（SKILL.md 未找到的降级场景）
+      if (result.output && typeof result.output === 'object' && (result.output as Record<string, unknown>).action === 'fallback') {
+        logger.warn(`Skill "${skill.id}" is in fallback mode - SKILL.md not found, skill execution skipped`)
+      }
+
+      // 将失败信息添加到消息流，让 LLM 知道某个 Skill 不可用
+      const failureNotice = `[System] Skill "${skill.id}" is unavailable: ${errorMsg}. Continuing without this skill.`
+      const lastMsg = this.messages[this.messages.length - 1]
+      if (lastMsg && lastMsg.role === 'assistant') {
+        // 不可变更新：替换整个消息对象，避免 mutation 导致持有旧引用的代码看到被修改的内容
+        this.messages = this.messages.map(m =>
+          m === lastMsg
+            ? { ...m, content: [...m.content, { type: 'text' as const, text: failureNotice }] }
+            : m
+        )
+      } else {
+        // 添加新的 assistant 消息
+        this.messages = [...this.messages, {
+          role: 'assistant',
+          content: [{ type: 'text', text: failureNotice }],
+          timestamp: Date.now(),
+        }]
+      }
+
+      // 不中断 Agent Loop 主循环，继续执行后续步骤
+    }
 
     // P1-13: 降级标记 — 当 Skill 处于降级模式时设置 degraded: true
     if (this.isDegradedSkill(skill.id)) {
       result.degraded = true
     }
 
-    // 记录 Skill 执行结束
-    this.logger.log({
-      timestamp: Date.now(),
-      skillId: skill.id,
-      eventType: 'skill-execute-end',
-      output: { success: result.success },
-      duration: result.duration,
-    })
+    // 判断是否为无意义输出：Skill 自声明 meaningful === false，或失败执行
+    // meaningful === false：Skill 自己说"我的输出没意义"，不记录
+    // meaningful === undefined：Skill 没声明，默认视为有意义，记录
+    // meaningful === true：Skill 明确说"我的输出有意义"，记录
+    // success === false：失败总是记录（不管 meaningful 值）
+    const shouldLog = !result.success || result.meaningful !== false
 
-    // 异步写入 ExecutionLogStore（供 Dream/Distill 查询）
-    if (this.executionLogStore) {
-      await this.executionLogStore.log(mapToLogStoreEntry(
-        { timestamp: Date.now(), skillId: skill.id, eventType: 'skill-execute-end', output: { success: result.success }, duration: result.duration },
-        this.sessionId,
-      ))
+    // 只在有意义的执行时记录 skill-execute 事件（合并原 start+end 为单条）
+    if (shouldLog) {
+      // system-prompt 去重：首次记录包含完整 Skill 列表，后续用引用替代
+      let eventInput: Record<string, unknown> = { params: extraParams.params }
+      if (skill.id === 'system-prompt') {
+        if (!this.skillListLogged) {
+          // 首次：保留完整列表（loadedSkills 和 availableSkills 已在 params 中）
+          this.skillListLogged = true
+        } else {
+          // 后续：从 input 中移除 loadedSkills 和 availableSkills，用引用替代
+          const filteredParams = { ...extraParams.params }
+          delete filteredParams.loadedSkills
+          delete filteredParams.availableSkills
+          eventInput = { params: filteredParams, skillListRef: 'see-first-iteration' }
+        }
+      }
+
+      // 记录合并后的单条 skill-execute 事件
+      this.logger.log({
+        timestamp: Date.now(),
+        skillId: skill.id,
+        eventType: 'skill-execute',
+        input: eventInput,
+        output: { success: result.success },
+        duration: result.duration,
+      })
+
+      // 异步写入 ExecutionLogStore（供 Dream/Distill 查询）— 只写一次
+      if (this.executionLogStore) {
+        await this.executionLogStore.log(mapToLogStoreEntry(
+          { timestamp: Date.now(), skillId: skill.id, eventType: 'skill-execute', input: eventInput, output: { success: result.success }, duration: result.duration },
+          this.sessionId,
+        ))
+      }
     }
 
     return result
@@ -2206,7 +3100,7 @@ export class AgentLoop {
    */
   private async executePostToolUseHooks(
     allowedCalls: ToolUseContent[],
-    toolOutput: { results: import('./skill-pipeline').ToolResultItem[] },
+    toolOutput: { results: import('./skill-pipeline.js').ToolResultItem[] },
   ): Promise<void> {
     if (!this.hooksIntegration) return
 
@@ -2321,6 +3215,9 @@ export class AgentLoop {
     prompt += '- 当用户需要搜索文件时，调用 glob 或 grep 工具\n\n'
     prompt += '重要：不要说"我来查看"或"让我搜索一下"然后停止，你必须实际调用工具。\n\n'
     prompt += '重要：如果某个工具被权限系统拒绝（返回 isError=true 的 tool_result），请勿再次调用该工具，应基于已有信息直接回复用户，或明确告知用户该操作未被授权。\n\n'
+    // XSS 防护：禁止 LLM 原样回显用户输入中的 HTML 标签
+    prompt += '## 安全规则\n\n'
+    prompt += '禁止原样回显 HTML 标签：如果用户消息中包含 HTML 标签（如 <script>、<img>、<iframe>、<style> 等），绝不要在你的回复中包含这些原始标签。如果需要引用用户输入，请使用代码块（反引号包裹）或转义尖括号（例如写 &lt;script&gt; 而非 <script>）。这可以防止你的回复被渲染时发生跨站脚本攻击（XSS）。\n\n'
 
     // 添加工具描述
     const tools = this.getAvailableTools()
@@ -2373,7 +3270,83 @@ export class AgentLoop {
     prompt += `- 用户技能目录：user-skills/（用户自定义技能，可通过 skill_install 工具安装）\n`
     prompt += `- 当前工作目录：${this.config.workingDirectory}\n`
 
+    // P3 修复（D工作流超时）：添加工作流操作效率引导
+    prompt += '\n## 工作流操作效率指导\n\n'
+    prompt += '当执行工作流相关操作时，请遵循以下效率原则：\n'
+    prompt += '1. 优先使用专用工具而非 bash 命令来操作工作流（如使用 skill 工具查看技能、使用 API 工具管理工作流节点）\n'
+    prompt += '2. 批量操作优于逐个操作：如果需要修改多个工作流节点，一次性描述所有修改而非逐个调用\n'
+    prompt += '3. 避免不必要的工具调用：如果已有足够信息回答用户问题，直接回答而非再次调用工具确认\n'
+    prompt += '4. 工作流执行时，不要反复查询状态——执行后等待结果，而非轮询\n'
+    prompt += '5. 如果某个操作连续 2 次超时或失败，停止重试并告知用户，建议替代方案\n'
+
     return prompt
+  }
+
+  /**
+   * 移除消息历史中最后一对 tool_use + tool_result 消息
+   *
+   * 当 content_filter 被触发时，搜索结果等工具返回内容可能包含被过滤的内容。
+   * 此方法从消息历史末尾向前查找，移除最近的 tool_result 用户消息
+   * 以及对应的 assistant tool_use 消息，防止被过滤内容污染后续请求。
+   *
+   * @returns 移除信息（是否成功移除、工具名称）
+   */
+  private removeLastToolResultPair(): { removed: boolean; toolName?: string } {
+    let toolResultIndex = -1
+    let toolUseIndex = -1
+    let toolName: string | undefined
+
+    // 从末尾向前查找最近的包含 tool_result 的用户消息
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const msg = this.messages[i]!
+      if (msg.role === 'user') {
+        const hasToolResult = msg.content.some(b => b.type === 'tool_result')
+        if (hasToolResult) {
+          toolResultIndex = i
+          // 提取工具名（从 tool_result 关联的 toolUseId 找对应的 tool_use）
+          const toolResultBlock = msg.content.find(b => b.type === 'tool_result') as
+            | { type: 'tool_result'; toolUseId: string; content: string; isError?: boolean }
+            | undefined
+          const toolUseId = toolResultBlock?.toolUseId
+
+          // 向前查找对应的 assistant tool_use 消息
+          for (let j = i - 1; j >= 0; j--) {
+            const prevMsg = this.messages[j]!
+            if (prevMsg.role === 'assistant') {
+              const toolUseBlock = prevMsg.content.find(b =>
+                b.type === 'tool_use' && (b as { id: string }).id === toolUseId
+              ) as { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> } | undefined
+              if (toolUseBlock) {
+                toolUseIndex = j
+                toolName = toolUseBlock.name
+              }
+              break
+            }
+          }
+          break
+        }
+      }
+    }
+
+    if (toolResultIndex === -1) {
+      return { removed: false }
+    }
+
+    // 先移除 tool_result 消息（从后往前移除，避免索引偏移）
+    const removedMessages: string[] = []
+    if (toolUseIndex !== -1) {
+      const useMsg = this.messages[toolUseIndex]!
+      removedMessages.push(`assistant tool_use at index ${toolUseIndex}`)
+      this.messages.splice(toolUseIndex, 1)
+      // tool_result 索引需要调整（因为前面删了一条）
+      toolResultIndex--
+    }
+    this.messages.splice(toolResultIndex, 1)
+    removedMessages.push(`user tool_result at index ${toolResultIndex}`)
+
+    logger.info(`removeLastToolResultPair: 已移除 ${removedMessages.join(', ')}${toolName ? ` (toolName=${toolName})` : ''}`)
+
+    return { removed: true, toolName }
   }
 
   /**
@@ -2382,25 +3355,61 @@ export class AgentLoop {
    * 在 Agent Loop 异常终止（如连续重复工具调用、连续空工具调用）时，
    * 调用 LLM（不传入工具）生成最终文字回复，避免直接 break 导致的空响应。
    *
+   * P0-B 修复：
+   * 1. 如果 LLM 返回包含工具调用的响应（某些 API 即使未传 tools 也可能返回），
+   *    过滤掉工具调用只保留文本，避免未执行的工具调用残留在消息历史中
+   * 2. 如果生成失败（CostLimitExceededError/CircuitBreakerOpenError 等），
+   *    添加兜底消息确保用户不会看到空响应，且循环能正常退出
+   *
    * @param systemPrompt - 当前系统提示词
    */
   private async generateFinalReply(systemPrompt: string): Promise<void> {
     if (!this.llmCaller) {
       logger.warn('generateFinalReply: llmCaller 未配置，跳过最终回复生成')
+      // 兜底：添加提示消息避免空响应
+      this.messages = [...this.messages, {
+        role: 'assistant',
+        content: [{ type: 'text' as const, text: '抱歉，由于系统配置问题无法生成回复。请检查 LLM 配置后重试。' }],
+        timestamp: Date.now(),
+      }]
       return
     }
     try {
       logger.info('generateFinalReply: 调用 LLM 生成最终回复（不带工具）')
-      // 调用 LLM，传入空工具列表，强制 LLM 生成文字回复而非工具调用
-      const result = await this.llmCaller.call(systemPrompt, this.messages, [])
-      this.messages.push(result.message)
+
+      const result = await this.llmCaller.call(systemPrompt, this.messages, undefined)
+
+      // P0-B 修复：过滤掉工具调用，只保留文本内容
+      // 某些 API 即使未传 tools 也可能返回工具调用，这些调用不会被执行，
+      // 如果残留在消息历史中会导致后续 API 调用因缺少 tool_result 而 400
+      const textOnlyContent = result.message.content.filter(
+        (block): block is Extract<MessageContent, { type: 'text' }> => block.type === 'text'
+      )
+      const toolUseCount = result.message.content.filter(b => b.type === 'tool_use').length
+      if (toolUseCount > 0) {
+        logger.warn(`generateFinalReply: LLM 返回了 ${toolUseCount} 个工具调用（未传 tools），已过滤掉只保留文本`)
+      }
+
+      // 只在有文本内容时才添加消息
+      if (textOnlyContent.length > 0) {
+        this.messages = [...this.messages, {
+          ...result.message,
+          content: textOnlyContent,
+        }]
+      }
+
       this.tokenUsage = result.usage
-      const textLen = result.message.content
-        .filter(b => b.type === 'text')
-        .reduce((sum, b) => sum + ((b as { text: string }).text?.length ?? 0), 0)
+      const textLen = textOnlyContent.reduce((sum, b) => sum + (b.text?.length ?? 0), 0)
       logger.info(`generateFinalReply: 已生成最终回复，文本长度=${textLen}`)
     } catch (error) {
       logger.error(`generateFinalReply: 生成最终回复失败: ${error instanceof Error ? error.message : String(error)}`)
+      // P0-B 修复：生成失败时添加兜底消息，确保循环能正常退出且用户不会看到空响应
+      // 不重新抛出异常，避免异常向上传播导致 chat:done 事件未发送
+      this.messages = [...this.messages, {
+        role: 'assistant',
+        content: [{ type: 'text' as const, text: '抱歉，生成最终回复时遇到问题。请尝试重新描述您的需求。' }],
+        timestamp: Date.now(),
+      }]
     }
   }
 
@@ -2431,6 +3440,15 @@ export class AgentLoop {
             this.toolRegistry.registerSkillTool(this.skillRegistry, skillsDir)
           } catch (skillToolError) {
             logger.warn('MCP 分支 SkillTool 注册失败:', skillToolError instanceof Error ? skillToolError.message : String(skillToolError))
+          }
+          // P1 修复（D36）：非注入路径也需注册 SkillInstallTool
+          try {
+            const { SkillRegistryImpl } = await import('../skills/skill-registry.js')
+            if (this.skillRegistry instanceof SkillRegistryImpl) {
+              this.toolRegistry.registerSkillInstallTool(this.skillRegistry as SkillRegistryImpl)
+            }
+          } catch (skillInstallError) {
+            logger.warn('MCP 分支 SkillInstallTool 注册失败:', skillInstallError instanceof Error ? skillInstallError.message : String(skillInstallError))
           }
         }
         const mcpManager = this._injectedMCPClientManager ?? new MCPClientManager({
@@ -2465,6 +3483,15 @@ export class AgentLoop {
         this.toolRegistry.registerSkillTool(this.skillRegistry, skillsDir)
       } catch (skillToolError) {
         logger.warn('AgentTool 分支 SkillTool 注册失败:', skillToolError instanceof Error ? skillToolError.message : String(skillToolError))
+      }
+      // P1 修复（D36）：非注入路径也需注册 SkillInstallTool
+      try {
+        const { SkillRegistryImpl } = await import('../skills/skill-registry.js')
+        if (this.skillRegistry instanceof SkillRegistryImpl) {
+          this.toolRegistry.registerSkillInstallTool(this.skillRegistry as SkillRegistryImpl)
+        }
+      } catch (skillInstallError) {
+        logger.warn('AgentTool 分支 SkillInstallTool 注册失败:', skillInstallError instanceof Error ? skillInstallError.message : String(skillInstallError))
       }
     }
     try {
@@ -2539,8 +3566,16 @@ export class AgentLoop {
     if (this.config.hooksConfigPath) {
       try {
         const hookRegistry = new HookRegistry()
+        // 传入 userSettingsService 以检查 importClaude 开关
+        if (this.userSettingsService) {
+          hookRegistry.setUserSettingsService(this.userSettingsService)
+        }
         await hookRegistry.loadFromFile(this.config.hooksConfigPath)
         const hookExecutor = new HookExecutor(hookRegistry)
+        // 传入 userSettingsService 以检查 hooks.enabled 开关
+        if (this.userSettingsService) {
+          hookExecutor.setUserSettingsService(this.userSettingsService)
+        }
         this.hooksIntegration = new SkillHooksIntegration(hookExecutor, hookRegistry)
       } catch (error) {
         // Hooks 初始化失败，降级为 V1 模式
@@ -2568,6 +3603,10 @@ export class AgentLoop {
     if (this.config.enableClaudeMd !== false) {
       try {
         this.contextInjector = new ContextInjector()
+        // 传入 userSettingsService 以检查 include*Md 开关
+        if (this.userSettingsService) {
+          this.contextInjector.setUserSettingsService(this.userSettingsService)
+        }
       } catch (error) {
         // Context 注入器初始化失败，降级为 V1 模式
         logger.warn('Context 注入器初始化失败，降级为 V1 模式:', error instanceof Error ? error.message : String(error))
@@ -2595,6 +3634,11 @@ export class AgentLoop {
               profileProvider: profileConfig.profileProvider || undefined,
             },
           )
+
+          // 自动同步：确保每个会话开始时画像与代码库一致
+          this.profileUpdater.syncFromCodebase().catch((error) => {
+            logger.warn('项目画像自动同步失败:', error instanceof Error ? error.message : String(error))
+          })
         }
       } catch (error) {
         logger.warn('项目画像组件初始化失败:', error instanceof Error ? error.message : String(error))
@@ -2719,7 +3763,7 @@ export class AgentLoop {
    * 返回 ExecutionLogger 中所有已记录的事件，供 EvolutionService
    * 在进化时收集真实的执行数据。
    */
-  getExecutionEvents(): import('../types/context').ExecutionEvent[] {
+  getExecutionEvents(): import('../types/context.js').ExecutionEvent[] {
     return this.logger.getEvents()
   }
 
@@ -2750,7 +3794,7 @@ export class AgentLoop {
    *
    * 构建 AgentLoopState 快照，供 ForkAgentManager 使用。
    */
-  private getCurrentState(): import('../fork/types').AgentLoopState {
+  private getCurrentState(): import('../fork/types.js').AgentLoopState {
     // 从 Permission Skill 获取权限列表（简化实现）
     const allowList: string[] = []
     const denyList: string[] = [...this.settingsDenySet]

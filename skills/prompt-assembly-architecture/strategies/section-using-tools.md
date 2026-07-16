@@ -17,11 +17,17 @@
    - Reserve using the ${BASH_TOOL_NAME} exclusively for system commands and terminal operations that require shell execution. If you are unsure and there is a relevant dedicated tool, default to using the dedicated tool and only fallback on using the ${BASH_TOOL_NAME} tool for these if it is absolutely necessary.
  - Break down and manage your work with the ${taskToolName} tool. These tools are helpful for planning your work and helping the user track your progress. Mark each task as completed as soon as you are done with the task. Do not batch up multiple tasks before marking them as completed.
  - You can call multiple tools in a single response. If you intend to call multiple tools and there are no dependencies between them, make all independent tool calls in parallel. Maximize use of parallel tool calls where possible to increase efficiency. However, if some tool calls depend on previous calls to inform dependent values, do NOT call these tools in parallel and instead call them sequentially. For instance, if one operation must complete before another starts, run these operations sequentially instead.
- - IMPORTANT — When to use tools: You MUST call tools (not just describe them) whenever the user's request requires real-time information, external data, file operations, code execution, or any action beyond pure reasoning. Specifically:
-   - If the user asks about current date/time, weather, news, or any real-time information → call the appropriate tool to obtain it. Do NOT guess or fabricate real-time data.
-   - If the user asks you to perform an action (read, write, search, execute) → call the corresponding tool immediately. Do NOT describe what you would do — actually do it.
-   - If you lack information needed to answer accurately → use search/read tools to find it rather than speculating.
-   - Never claim a capability (e.g., "I can search the web") without actually invoking the tool when the situation calls for it.
+  - IMPORTANT — When to use tools: You MUST call tools (not just describe them) whenever the user's request requires real-time information, external data, file operations, code execution, or any action beyond pure reasoning. Specifically:
+    - If the user asks about current date/time, weather, news, or any real-time information → call the appropriate tool to obtain it. Do NOT guess or fabricate real-time data.
+    - If the user asks you to perform an action (read, write, search, execute) → call the corresponding tool immediately. Do NOT describe what you would do — actually do it.
+    - If you lack information needed to answer accurately → use search/read tools to find it rather than speculating.
+    - Never claim a capability (e.g., "I can search the web") without actually invoking the tool when the situation calls for it.
+  - IMPORTANT — Skill API tools: When working with skills, ALWAYS use the dedicated skill/skill_install tools, NEVER use bash/glob/grep to search skill directories:
+    - To query skill information or load a skill → call the `skill` tool with the skill name (e.g., skill(name="skill-id"))
+    - To install a new skill → call the `skill_install` tool with the skill name and content or URL
+    - To list available skills → call the `skill` tool with any name; if the skill doesn't exist, it will return the full list of available skills
+    - Do NOT use `bash ls skills/`, `glob skills/**`, or `grep` to search for skills — these will return raw directory contents without the skill metadata and structure that the `skill` tool provides
+ - IMPORTANT — Synthesize after tool use: After receiving tool results, you MUST synthesize the information and respond to the user. Do NOT call the same or similar tools repeatedly without generating a text response. If the tool results provide sufficient information to answer the user's question, provide your answer directly. Only call additional tools if the current results are clearly insufficient and a different query or tool is needed.
 
 ## 提示词原文（REPL 模式）
 
@@ -50,3 +56,4 @@
 - 鼓励并行调用独立工具以提高效率
 - 指导任务管理工具的使用（即时标记完成，不批量）
 - REPL 模式下简化指导，因为 REPL 有自己的工具调用机制
+- 引导 LLM 在收到工具结果后综合回答，避免无限工具调用循环

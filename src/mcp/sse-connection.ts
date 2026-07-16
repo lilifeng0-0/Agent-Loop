@@ -12,7 +12,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import type { MCPConnectionConfig } from './types.js'
 import { MCPConnection } from './connection.js'
-import { version } from '../../package.json'
+import pkg from '../../package.json' with { type: 'json' }
+const { version } = pkg
 import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('SSEMCPConnection')
@@ -87,7 +88,7 @@ export class SSEMCPConnection extends MCPConnection {
 
     // 创建 MCP Client
     this.client = new Client(
-      { name: 'skill-canvas', version },
+      { name: 'evo-forge', version },
       { capabilities: {} },
     )
 
@@ -120,6 +121,8 @@ export class SSEMCPConnection extends MCPConnection {
 
     try {
       if (this.transport) {
+        // 先清理 onclose 回调，防止 close() 触发回调再次调用 handleDisconnection()
+        this.transport.onclose = undefined
         await this.transport.close()
         this.transport = null
       }

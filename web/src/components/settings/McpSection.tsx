@@ -2,22 +2,24 @@
  * MCP 服务器设置区域
  *
  * 管理 MCP 服务器导入配置和服务器列表。
- * 支持全局启用/停止开关、编辑服务器配置。
+ * 支持每个服务器独立的启用/禁用开关、编辑服务器配置。
  * @module components/settings/McpSection
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { Circle, Trash, Pencil, Plug } from '@phosphor-icons/react'
+import { Circle, Trash, Pencil, Warning } from '@phosphor-icons/react'
 import { useV2Store } from '../../store/useV2Store'
 import { MCPServerPanel } from '../MCPServerPanel'
 import { Toggle } from './Toggle'
-import { s, API_BASE } from './shared'
+import { s, API_BASE, safeManagementFetch } from './shared'
+import { useAnimationState, scaleFadeIn, scaleFadeOut, fadeIn, fadeOut, slideInDown, DURATION } from './animation-utils'
 import type { MCPServerConfigForm, MCPTransportType } from '../../types/v2'
 
 // ===== 编辑服务器对话框 =====
 
 /** 编辑 MCP 服务器配置对话框 */
 function EditServerDialog({ serverName, onClose }: { serverName: string; onClose: () => void }) {
+  const { isVisible, shouldRender, triggerExit } = useAnimationState(true)
   const [transportType, setTransportType] = useState<MCPTransportType>('stdio')
   const [command, setCommand] = useState('')
   const [args, setArgs] = useState('')
@@ -30,6 +32,12 @@ function EditServerDialog({ serverName, onClose }: { serverName: string; onClose
   const [saveActive, setSaveActive] = useState(false)
   const [stdioHover, setStdioHover] = useState(false)
   const [sseHover, setSseHover] = useState(false)
+
+  /** 触发退场动画后关闭 */
+  const handleClose = useCallback(() => {
+    triggerExit()
+    setTimeout(onClose, DURATION.fast)
+  }, [triggerExit, onClose])
 
   // 加载当前服务器配置
   useEffect(() => {
@@ -71,18 +79,20 @@ function EditServerDialog({ serverName, onClose }: { serverName: string; onClose
       })
 
       if (res.ok) {
-        onClose()
+        handleClose()
       }
     } catch {
       console.warn('[McpSection] 更新 MCP 服务器配置失败')
     }
 
     setIsSubmitting(false)
-  }, [serverName, transportType, command, args, endpoint, onClose])
+  }, [serverName, transportType, command, args, endpoint, handleClose])
+
+  if (!shouldRender) return null
 
   return (
-    <div style={{ position: 'fixed', top: 0, right: 0, bottom: 0, left: 0, zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0, 0, 0, 0.6)', backdropFilter: 'blur(4px)' }}>
-      <div style={{ width: 360 }}>
+    <div style={{ position: 'fixed', top: 0, right: 0, bottom: 0, left: 0, zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0, 0, 0, 0.6)', backdropFilter: 'blur(4px)', ...(isVisible ? fadeIn : fadeOut) }}>
+      <div style={{ width: 360, ...(isVisible ? scaleFadeIn : scaleFadeOut) }}>
         <div style={{ background: 'var(--color-panel)', borderRadius: 6, border: '1px solid var(--color-border)' }}>
           <div style={{ padding: '16px 20px', borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: 'var(--color-border)', display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-text)' }}>编辑 MCP 服务器</span>
@@ -181,7 +191,7 @@ function EditServerDialog({ serverName, onClose }: { serverName: string; onClose
           {/* 操作按钮 */}
           <div style={{ padding: '16px 20px', borderTop: '1px solid var(--color-border)', display: 'flex', gap: 12, justifyContent: 'flex-end' }}>
             <button
-              onClick={onClose}
+              onClick={handleClose}
               onMouseEnter={() => setCancelHover(true)}
               onMouseLeave={() => setCancelHover(false)}
               style={{
@@ -241,32 +251,40 @@ interface MCPToolInfo {
 export function McpSection() {
   const mcpServers = useV2Store((s) => s.mcpServers)
   const setMcpServers = useV2Store((s) => s.setMcpServers)
-  const mcpEnabled = useV2Store((s) => s.mcpEnabled)
-  const setMcpEnabled = useV2Store((s) => s.setMcpEnabled)
   const mcpEditingServer = useV2Store((s) => s.mcpEditingServer)
   const setMcpEditingServer = useV2Store((s) => s.setMcpEditingServer)
-  const [importClaudeMcp, setImportClaudeMcp] = useState(true)
-  const [importProjectMcp, setImportProjectMcp] = useState(true)
-  const [toggleLoading, setToggleLoading] = useState(false)
+  const importClaudeMcp = useV2Store((s) => s.importClaudeMcp)
+  const setImportClaudeMcp = useV2Store((s) => s.setImportClaudeMcp)
+  const importProjectMcp = useV2Store((s) => s.importProjectMcp)
+  const setImportProjectMcp = useV2Store((s) => s.setImportProjectMcp)
+
+  const saveUserSettings = useV2Store((s) => s.saveUserSettings)
   const [tools, setTools] = useState<MCPToolInfo[]>([])
   const retryRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [toggleError, setToggleError] = useState<string | null>(null)
 
-  /** 获取 MCP 概览（含 enabled 状态和服务器列表） */
+  const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  /** 设置 toggle 错误信息，3 秒后自动清除 */
+  const showToggleError = useCallback((message: string) => {
+    if (errorTimerRef.current) clearTimeout(errorTimerRef.current)
+    setToggleError(message)
+    errorTimerRef.current = setTimeout(() => setToggleError(null), 3000)
+  }, [])
+
+  /** 获取 MCP 概览（含服务器列表） */
   const fetchMcpOverview = useCallback(async () => {
     try {
       const res = await fetch(`${API_BASE}/mcp`)
       if (res.ok) {
         const data = await res.json()
-        if (typeof data.enabled === 'boolean') {
-          setMcpEnabled(data.enabled)
-        }
         const servers = Array.isArray(data.servers) ? data.servers : []
         setMcpServers(servers)
       }
     } catch (err) {
       console.warn('[McpSection] 获取 MCP 概览失败:', err)
     }
-  }, [setMcpServers, setMcpEnabled])
+  }, [setMcpServers])
 
   /** 获取 MCP 服务器列表 */
   const fetchMcpServers = useCallback(async () => {
@@ -304,42 +322,33 @@ export function McpSection() {
 
   /** 切换工具启用/禁用状态 */
   const handleToggleTool = async (tool: MCPToolInfo) => {
-    try {
-      await fetch(`${API_BASE}/mcp/tools/toggle`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ toolName: tool.prefixedName, enabled: !tool.enabled }),
-      })
+    const result = await safeManagementFetch(`${API_BASE}/mcp/tools/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ toolName: tool.prefixedName, enabled: !tool.enabled }),
+    })
+    if (result.ok) {
+      setToggleError(null)
       fetchMcpTools()
-    } catch (err) {
-      console.warn('[McpSection] 切换工具状态失败:', err)
+    } else {
+      showToggleError(result.error ?? '切换工具状态失败')
     }
   }
 
-  /** 全局 MCP 启用/停止切换 */
-  const handleToggleGlobal = useCallback(async (checked: boolean) => {
-    if (toggleLoading) return
-    setToggleLoading(true)
-    try {
-      const res = await fetch(`${API_BASE}/mcp/toggle`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: checked }),
-      })
-      if (res.ok) {
-        setMcpEnabled(checked)
-        // 启用时重新获取服务器列表
-        if (checked) {
-          setTimeout(() => { fetchMcpServers() }, 1000)
-        } else {
-          setMcpServers([])
-        }
-      }
-    } catch (err) {
-      console.warn('[McpSection] 切换 MCP 全局状态失败:', err)
+  /** 切换单个服务器启用/禁用状态 */
+  const handleToggleServer = async (serverName: string, currentEnabled: boolean) => {
+    const result = await safeManagementFetch(`${API_BASE}/mcp/servers/${encodeURIComponent(serverName)}/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: !currentEnabled }),
+    })
+    if (result.ok) {
+      setToggleError(null)
+      fetchMcpOverview()
+    } else {
+      showToggleError(result.error ?? '切换服务器状态失败')
     }
-    setToggleLoading(false)
-  }, [setMcpEnabled, setMcpServers, fetchMcpServers])
+  }
 
   /** 删除服务器 */
   const handleDeleteServer = async (serverName: string) => {
@@ -356,11 +365,7 @@ export function McpSection() {
   const handleToggleImportClaude = async (checked: boolean) => {
     setImportClaudeMcp(checked)
     try {
-      await fetch(`${API_BASE}/mcp/import-settings`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ source: 'claude', enabled: checked }),
-      })
+      await saveUserSettings('mcp', { importClaude: checked })
       if (checked) fetchMcpServers()
     } catch (err) {
       console.warn('[McpSection] 切换 Claude MCP 导入失败:', err)
@@ -370,11 +375,7 @@ export function McpSection() {
   const handleToggleImportProject = async (checked: boolean) => {
     setImportProjectMcp(checked)
     try {
-      await fetch(`${API_BASE}/mcp/import-settings`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ source: 'project', enabled: checked }),
-      })
+      await saveUserSettings('mcp', { importProject: checked })
       if (checked) fetchMcpServers()
     } catch (err) {
       console.warn('[McpSection] 切换项目 MCP 导入失败:', err)
@@ -384,29 +385,12 @@ export function McpSection() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div style={{ flex: 1, overflowY: 'auto', padding: 24, display: 'flex', flexDirection: 'column', gap: 32 }}>
-        {/* ─── 全局启用/停止开关 ─── */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Plug size={16} style={{ color: mcpEnabled ? 'var(--color-accent)' : 'var(--color-text-tertiary)' }} />
-              <div style={{ ...s.textBase, ...s.semibold, ...s.text }}>MCP 功能</div>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ ...s.text2xs, color: mcpEnabled ? 'var(--color-success)' : 'var(--color-text-tertiary)' }}>
-                {toggleLoading ? '切换中...' : mcpEnabled ? '已启用' : '已停止'}
-              </span>
-              <Toggle checked={mcpEnabled} onChange={handleToggleGlobal} />
-            </div>
-          </div>
-        </div>
-
-        <div style={{ height: 1, background: 'var(--color-border)' }} />
 
         {/* ─── 导入设置 ─── */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
           <div style={{ ...s.textBase, ...s.semibold, ...s.text }}>导入设置</div>
 
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 20, opacity: mcpEnabled ? 1 : 0.5, pointerEvents: mcpEnabled ? 'auto' : 'none' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 20 }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ ...s.textSm, ...s.textSecondary }}>~/.claude/mcp.json</div>
               <div style={{ ...s.textSm, ...s.textTertiary, marginTop: 4 }}>用户级 Claude Code MCP 配置文件。</div>
@@ -414,7 +398,7 @@ export function McpSection() {
             <Toggle checked={importClaudeMcp} onChange={handleToggleImportClaude} />
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 20, opacity: mcpEnabled ? 1 : 0.5, pointerEvents: mcpEnabled ? 'auto' : 'none' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 20 }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ ...s.textSm, ...s.textSecondary }}>项目级 .mcp.json</div>
               <div style={{ ...s.textSm, ...s.textTertiary, marginTop: 4 }}>项目根目录下的 MCP 配置文件。</div>
@@ -426,40 +410,62 @@ export function McpSection() {
         <div style={{ height: 1, background: 'var(--color-border)' }} />
 
         {/* ─── MCP Servers 列表 ─── */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, opacity: mcpEnabled ? 1 : 0.5 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div style={{ ...s.textBase, ...s.semibold, ...s.text }}>MCP Servers</div>
             <span style={{ ...s.textSm, ...s.textTertiary }}>{mcpServers.length} 个</span>
           </div>
 
+          {/* toggle 错误提示 */}
+          {toggleError && (
+            <div style={{
+              padding: '10px 12px', borderRadius: 6, fontSize: 13,
+              color: 'var(--color-danger)', background: 'rgba(239, 68, 68, 0.1)',
+              border: '1px solid rgba(239, 68, 68, 0.2)',
+              display: 'flex', alignItems: 'center', gap: 8,
+              ...slideInDown,
+            }}>
+              <Warning size={14} style={{ flexShrink: 0 }} />
+              <span style={{ flex: 1 }}>{toggleError}</span>
+
+            </div>
+          )}
+
           {mcpServers.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {mcpServers.map((server) => (
-                <div key={server.serverName} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 12px', borderRadius: 6, ...s.surface }}>
-                  <Circle
-                    size={11}
-                    weight="fill"
-                    style={{ flexShrink: 0, color: server.status === 'connected' ? 'var(--color-success)' : server.status === 'connecting' ? 'var(--color-warning)' : server.status === 'error' ? 'var(--color-danger)' : 'var(--color-text-tertiary)' }}
-                  />
-                  <span style={{ ...s.textSm, ...s.text, flex: 1 }}>{server.serverName}</span>
-                  <span style={{ ...s.text2xs, ...s.textTertiary }}>{server.toolCount} 工具</span>
-                  <span style={{ ...s.text2xs, ...s.textTertiary }}>{server.resourceCount} 资源</span>
-                  <button
-                    onClick={() => setMcpEditingServer(server.serverName)}
-                    style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--color-text-tertiary)', padding: 2, display: 'flex', alignItems: 'center' }}
-                    title="编辑"
-                  >
-                    <Pencil size={14} />
-                  </button>
-                  <button
-                    onClick={() => handleDeleteServer(server.serverName)}
-                    style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--color-text-tertiary)', padding: 2, display: 'flex', alignItems: 'center' }}
-                    title="删除"
-                  >
-                    <Trash size={14} />
-                  </button>
-                </div>
-              ))}
+              {mcpServers.map((server) => {
+                const serverEnabled = server.status === 'connected' || server.status === 'connecting'
+                return (
+                  <div key={server.serverName} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 12px', borderRadius: 6, ...s.surface }}>
+                    <Circle
+                      size={11}
+                      weight="fill"
+                      style={{ flexShrink: 0, color: server.status === 'connected' ? 'var(--color-success)' : server.status === 'connecting' ? 'var(--color-warning)' : server.status === 'error' ? 'var(--color-danger)' : 'var(--color-text-tertiary)' }}
+                    />
+                    <span style={{ ...s.textSm, ...s.text, flex: 1 }}>{server.serverName}</span>
+                    <span style={{ ...s.text2xs, ...s.textTertiary }}>{server.toolCount} 工具</span>
+                    <span style={{ ...s.text2xs, ...s.textTertiary }}>{server.resourceCount} 资源</span>
+                    <Toggle
+                      checked={serverEnabled}
+                      onChange={() => handleToggleServer(server.serverName, serverEnabled)}
+                    />
+                    <button
+                      onClick={() => setMcpEditingServer(server.serverName)}
+                      style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--color-text-tertiary)', padding: 2, display: 'flex', alignItems: 'center' }}
+                      title="编辑"
+                    >
+                      <Pencil size={14} />
+                    </button>
+                    <button
+                      onClick={() => handleDeleteServer(server.serverName)}
+                      style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--color-text-tertiary)', padding: 2, display: 'flex', alignItems: 'center' }}
+                      title="删除"
+                    >
+                      <Trash size={14} />
+                    </button>
+                  </div>
+                )
+              })}
             </div>
           )}
         </div>
@@ -467,11 +473,26 @@ export function McpSection() {
         <div style={{ height: 1, background: 'var(--color-border)' }} />
 
         {/* ─── MCP Tools 列表（能力启用/禁用）── */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, opacity: mcpEnabled ? 1 : 0.5 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div style={{ ...s.textBase, ...s.semibold, ...s.text }}>MCP Tools</div>
             <span style={{ ...s.textSm, ...s.textTertiary }}>{tools.length} 个</span>
           </div>
+
+          {/* toggle 错误提示（Tools 区域） */}
+          {toggleError && (
+            <div style={{
+              padding: '10px 12px', borderRadius: 6, fontSize: 13,
+              color: 'var(--color-danger)', background: 'rgba(239, 68, 68, 0.1)',
+              border: '1px solid rgba(239, 68, 68, 0.2)',
+              display: 'flex', alignItems: 'center', gap: 8,
+              ...slideInDown,
+            }}>
+              <Warning size={14} style={{ flexShrink: 0 }} />
+              <span style={{ flex: 1 }}>{toggleError}</span>
+
+            </div>
+          )}
 
           {tools.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -486,21 +507,7 @@ export function McpSection() {
                     <div style={{ ...s.textSm, ...s.text }}>{tool.toolName}</div>
                     <div style={{ ...s.text2xs, ...s.textTertiary, marginTop: 2 }}>{tool.serverName} - {tool.description?.slice(0, 60)}{tool.description?.length > 60 ? '...' : ''}</div>
                   </div>
-                  <button
-                    onClick={() => handleToggleTool(tool)}
-                    style={{
-                      width: 40, height: 22, borderRadius: 11, border: 'none', cursor: 'pointer',
-                      background: tool.enabled ? '#4ECDC4' : 'var(--color-border)',
-                      position: 'relative', transition: 'background 0.2s',
-                    }}
-                    title={tool.enabled ? '禁用此工具' : '启用此工具'}
-                  >
-                    <span style={{
-                      width: 18, height: 18, borderRadius: '50%', background: 'white',
-                      position: 'absolute', top: 2, left: tool.enabled ? 20 : 2,
-                      transition: 'left 0.2s',
-                    }} />
-                  </button>
+                  <Toggle checked={tool.enabled} onChange={() => handleToggleTool(tool)} />
                 </div>
               ))}
             </div>

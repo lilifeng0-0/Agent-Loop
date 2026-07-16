@@ -10,7 +10,8 @@
 
 import { useState, useCallback, useEffect } from 'react'
 import { Brain, X, Plus, Check, PencilSimple, Lightning, Warning } from '@phosphor-icons/react'
-import { s } from './shared'
+import { s, isRateLimitError, delay } from './shared'
+import { slideInDown, useStaggerAnimation, transitions } from './animation-utils'
 import { wsClient } from '../../services/ws-client'
 import { useFlowStore } from '../../store/useFlowStore'
 import { DOMESTIC_PRESETS, OVERSEAS_PRESETS, DOMESTIC_PROVIDERS, OVERSEAS_PROVIDERS } from '../../config/model-presets'
@@ -65,6 +66,9 @@ export function ModelSection() {
   const [activeCredentialId, setActiveCredentialId] = useState<number | null>(null)
   const [llmConfigured, setLlmConfigured] = useState(false)
 
+  /* 凭证列表交错动画 */
+  const getCredentialStyle = useStaggerAnimation(credentials.length)
+
   /* ---- 添加模型表单 ---- */
   const [showAddModel, setShowAddModel] = useState(false)
   const [modelName, setModelName] = useState('')
@@ -100,6 +104,19 @@ export function ModelSection() {
     } catch (err) {
       // P1-3 修复：空 catch 块添加日志
       console.warn('[ModelSection] 获取凭证列表失败:', err)
+      // 429 重试：首次加载凭证列表失败时自动重试一次
+      if (isRateLimitError(err)) {
+        try {
+          await delay(2000)
+          const retryResult = await wsClient.getLLMCredentials()
+          setCredentials(retryResult.credentials)
+          if (retryResult.activeCredentialId != null) {
+            setActiveCredentialId(retryResult.activeCredentialId)
+          }
+        } catch (retryErr) {
+          console.warn('[ModelSection] 获取凭证列表重试仍失败:', retryErr)
+        }
+      }
     }
   }, [])
 
@@ -108,7 +125,7 @@ export function ModelSection() {
     loadCredentials()
     wsClient.getLLMConfig().then((config) => {
       setLlmConfigured(config.configured)
-      console.log('[ModelSection] 后端 LLM 状态:', config.configured ? `已配置 ${config.provider}/${config.model}` : '未配置 LLM')
+
     }).catch((err) => {
       // P1-3 修复：空 catch 块添加日志
       console.warn('[ModelSection] 获取 LLM 配置失败:', err)
@@ -124,6 +141,19 @@ export function ModelSection() {
       await wsClient.activateCredential(cred.id)
     } catch (err: any) {
       console.warn('[ModelSection] 激活凭证失败:', err)
+      // 429 特殊处理：显示友好提示并自动重试
+      if (isRateLimitError(err)) {
+        setSyncError('模型切换过于频繁，请等待几秒后重试')
+        try {
+          await delay(3000)
+          await wsClient.activateCredential(cred.id)
+          setSyncError(null)
+        } catch (retryErr) {
+          console.warn('[ModelSection] 激活凭证重试仍失败:', retryErr)
+          setSyncError('模型切换过于频繁，请稍后再试')
+        }
+        return
+      }
       setSyncError('后端同步失败: ' + (err.message ?? String(err)))
       return
     }
@@ -215,7 +245,12 @@ export function ModelSection() {
       window.dispatchEvent(new CustomEvent('llm-credentials-changed'))
     } catch (err: any) {
       console.warn('[ModelSection] 保存凭证到后端失败:', err)
-      setSyncError('保存凭证失败: ' + (err.message ?? String(err)))
+      // 429 特殊处理：区分速率限制和其他错误
+      if (isRateLimitError(err)) {
+        setSyncError('操作过于频繁，请等待几秒后重试')
+      } else {
+        setSyncError('保存凭证失败: ' + (err.message ?? String(err)))
+      }
     }
   }, [modelName, presetProvider, baseUrl, apiKey, testResult, loadCredentials, setActiveModelName])
 
@@ -392,6 +427,7 @@ export function ModelSection() {
             color: 'var(--color-warning)', background: 'rgba(234, 179, 8, 0.1)',
             display: 'flex', alignItems: 'center', gap: 8,
             border: '1px solid rgba(234, 179, 8, 0.2)',
+            ...slideInDown,
           }}>
             <Warning size={18} weight="fill" />
             <span>LLM 未配置，请添加模型配置后才能使用对话功能</span>
@@ -403,6 +439,7 @@ export function ModelSection() {
           <div style={{
             padding: '6px 12px', borderRadius: 6, fontSize: 13,
             color: 'var(--color-warning)', background: 'rgba(234, 179, 8, 0.1)',
+            ...slideInDown,
           }}>
             {syncError}
           </div>
@@ -423,7 +460,7 @@ export function ModelSection() {
                       padding: '4px 10px', borderRadius: 6,
                       fontSize: 13, border: '1px solid var(--color-border)', cursor: 'pointer',
                       background: 'var(--color-surface)', color: 'var(--color-text-secondary)',
-                      transition: 'all 150ms ease',
+                      transition: transitions.fast,
                     }}
                   >
                     <span style={{ ...s.text2xs, ...s.textTertiary }}>{preset.provider}</span>
@@ -444,7 +481,7 @@ export function ModelSection() {
                       padding: '4px 10px', borderRadius: 6,
                       fontSize: 13, border: '1px solid var(--color-border)', cursor: 'pointer',
                       background: 'var(--color-surface)', color: 'var(--color-text-secondary)',
-                      transition: 'all 150ms ease',
+                      transition: transitions.fast,
                     }}
                   >
                     <span style={{ ...s.text2xs, ...s.textTertiary }}>{preset.provider}</span>
@@ -469,7 +506,7 @@ export function ModelSection() {
                       padding: '2px 8px', borderRadius: 4,
                       fontSize: 12, border: '1px solid var(--color-border)', cursor: 'pointer',
                       background: 'var(--color-canvas)', color: 'var(--color-text-secondary)',
-                      transition: 'all 150ms ease',
+                      transition: transitions.fast,
                     }}
                   >
                     {preset.name}
@@ -483,7 +520,7 @@ export function ModelSection() {
                       padding: '2px 8px', borderRadius: 4,
                       fontSize: 12, border: '1px solid var(--color-border)', cursor: 'pointer',
                       background: 'var(--color-canvas)', color: 'var(--color-text-secondary)',
-                      transition: 'all 150ms ease',
+                      transition: transitions.fast,
                     }}
                   >
                     {preset.name}
@@ -583,7 +620,7 @@ export function ModelSection() {
         {credentials.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div style={{ ...s.textSm, ...s.medium, ...s.textTertiary, paddingLeft: 4 }}>已配置模型</div>
-            {credentials.map((cred) => {
+            {credentials.map((cred, credIndex) => {
               const isActive = cred.id === activeCredentialId
               const isEditing = editingCredentialId === cred.id
 
@@ -654,11 +691,12 @@ export function ModelSection() {
                   key={cred.id}
                   onClick={() => handleSelectCredential(cred)}
                   style={{
+                    ...getCredentialStyle(credIndex),
                     padding: '8px 12px', borderRadius: 6,
                     cursor: 'pointer',
                     borderLeft: isActive ? '3px solid var(--color-accent)' : '3px solid transparent',
                     background: isActive ? 'var(--color-accent-subtle, rgba(59, 130, 246, 0.08))' : 'var(--color-surface)',
-                    transition: 'all 150ms ease',
+                    transition: transitions.fast,
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>

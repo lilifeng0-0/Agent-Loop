@@ -8,7 +8,7 @@
  * @module fork/types
  */
 
-import type { Message, ToolDefinition } from '../types/message'
+import type { Message, ToolDefinition } from '../types/message.js'
 
 // ─── 权限规则集 ─────────────────────────────────────────────
 

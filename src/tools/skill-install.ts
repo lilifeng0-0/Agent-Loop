@@ -21,54 +21,24 @@
 
 import * as path from 'node:path'
 import { mkdir, writeFile, stat } from 'node:fs/promises'
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
-import type { SkillRegistryImpl } from '../skills/skill-registry'
-import { SkillScannerImpl } from '../skills/skill-scanner'
-import { MarkdownStrategySkill } from '../skills/markdown-strategy-skill'
-import { ScriptSkill } from '../skills/script-skill'
-import { isValidSkillId } from '../skills/skill-id-utils'
-import { SYSTEM_RESERVED_PREFIX } from '../types/skill'
-import { isUrlAllowed } from '../utils/ssrf-protection'
-import { createLogger } from '../utils/logger'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
+import type { SkillRegistryImpl } from '../skills/skill-registry.js'
+import { SkillScannerImpl } from '../skills/skill-scanner.js'
+import { MarkdownStrategySkill } from '../skills/markdown-strategy-skill.js'
+import { ScriptSkill } from '../skills/script-skill.js'
+import { isValidSkillId } from '../skills/skill-id-utils.js'
+import { SYSTEM_RESERVED_PREFIX } from '../types/skill.js'
+import { isUrlAllowed } from '../utils/ssrf-protection.js'
+import { createLogger } from '../utils/logger.js'
 
-async function fetchSkillContent(url: string): Promise<string> {
-  const headers = {
-    'User-Agent': 'skill-canvas/1.0',
-    'Accept': 'text/markdown, text/plain, application/json',
-  }
-
-  const ssrfResult = await isUrlAllowed(url)
-  if (!ssrfResult.allowed) {
-    throw new Error(`SSRF 防护：${ssrfResult.reason}`)
-  }
-
-  let targetUrl = url
-
-  // URL 转换：GitHub/Gist 地址转换为 raw 地址
-  // 注意：SSRF 检查只针对用户输入的原始 URL，转换后的 targetUrl 不重新检查
-  // 这是安全的，因为转换逻辑硬编码指向已知安全的域名（raw.githubusercontent.com, gist.githubusercontent.com）
-  // 如果后续添加新的转换规则，必须确保目标域名是安全的，或添加额外的 SSRF 检查
-  if (url.startsWith('https://github.com/')) {
-    const match = url.match(/^https:\/\/github\.com\/([^\/]+)\/([^\/]+)(?:\/tree\/([^\/]+))?(?:\/(.+))?$/)
-    if (match) {
-      const [, owner, repo, branch, filePath] = match
-      const defaultBranch = branch || 'main'
-      let contentPath = filePath || 'SKILL.md'
-
-      if (!contentPath.endsWith('.md')) {
-        contentPath = `${contentPath}/SKILL.md`
-      }
-
-      targetUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${defaultBranch}/${contentPath}`
-    }
-  } else if (url.startsWith('https://gist.github.com/')) {
-    const match = url.match(/^https:\/\/gist\.github\.com\/([^\/]+)\/([^\/]+)(?:\/raw)?$/)
-    if (match) {
-      const [, owner, id] = match
-      targetUrl = `https://gist.githubusercontent.com/${owner}/${id}/raw`
-    }
-  }
-
+/**
+ * 从单个 URL 获取内容
+ *
+ * @param targetUrl - 目标 URL
+ * @param headers - HTTP 请求头
+ * @returns 文件内容字符串；请求失败或内容为空时抛出异常
+ */
+async function fetchSingleUrl(targetUrl: string, headers: Record<string, string>): Promise<string> {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), 30000)
 
@@ -86,27 +56,160 @@ async function fetchSkillContent(url: string): Promise<string> {
     }
 
     return content
+  } catch (err) {
+    // 铁律5 修复：处理 AbortController 超时和 Node.js fetch 网络错误
+    // 根因：Node.js fetch 在 DNS 解析失败、连接超时等场景下抛出 TypeError: fetch failed，
+    // 原始错误消息不友好，需要提取 cause.message 提供更详细的错误信息
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error(`请求超时（30000ms）: ${targetUrl}`)
+    }
+    // 处理 Node.js fetch 网络错误（TypeError: fetch failed）
+    if (err instanceof TypeError) {
+      const cause = (err as TypeError & { cause?: Error }).cause
+      throw new Error(`网络请求失败: ${cause?.message ?? err.message} (${targetUrl})`)
+    }
+    if (err instanceof Error) {
+      throw new Error(`下载失败: ${err.message} (${targetUrl})`)
+    }
+    throw new Error(`下载失败: ${String(err)} (${targetUrl})`)
   } finally {
     clearTimeout(timeoutId)
   }
 }
 
+/**
+ * 生成 GitHub 仓库的候选 SKILL.md URL 列表
+ *
+ * 按优先级依次尝试多个常见路径：
+ * 1. SKILL.md（根目录）
+ * 2. .agents/skills/<repo-name>/SKILL.md（Claude Code 风格）
+ * 3. skills/<repo-name>/SKILL.md（EvoForge 风格）
+ * 4. .claude/skills/<repo-name>/SKILL.md（Claude Code 旧风格）
+ * 5. AGENT.md（根目录，Claude Code 旧格式）
+ *
+ * 如果用户指定了具体文件路径，则只生成该路径的 URL。
+ * 支持多分支回退：当用户未指定分支时，默认尝试 main 和 master 两个分支。
+ *
+ * @param owner - GitHub 仓库所有者
+ * @param repo - GitHub 仓库名称
+ * @param filePath - 用户指定的文件路径（可选）
+ * @param branches - 要尝试的分支列表（默认 ['main', 'master']）
+ * @returns 候选 URL 列表
+ */
+export function buildGitHubCandidateUrls(
+  owner: string,
+  repo: string,
+  filePath?: string,
+  branches: string[] = ['main', 'master'],
+): string[] {
+  const candidates: string[] = []
+
+  // 如果用户指定了具体文件路径，只生成该路径的 URL
+  if (filePath && filePath.endsWith('.md')) {
+    for (const branch of branches) {
+      candidates.push(`https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${filePath}`)
+    }
+    return candidates
+  }
+
+  if (filePath) {
+    for (const branch of branches) {
+      candidates.push(`https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${filePath}/SKILL.md`)
+    }
+    return candidates
+  }
+
+  // 尝试多个常见路径
+  const skillPaths = [
+    'SKILL.md',
+    `.agents/skills/${repo}/SKILL.md`,
+    `skills/${repo}/SKILL.md`,
+    `.claude/skills/${repo}/SKILL.md`,
+    'AGENT.md',
+  ]
+
+  for (const branch of branches) {
+    for (const skillPath of skillPaths) {
+      candidates.push(`https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${skillPath}`)
+    }
+  }
+
+  return candidates
+}
+
+async function fetchSkillContent(url: string): Promise<string> {
+  const headers = {
+    'User-Agent': 'evo-forge/1.0',
+    'Accept': 'text/markdown, text/plain, application/json',
+  }
+
+  const ssrfResult = await isUrlAllowed(url)
+  if (!ssrfResult.allowed) {
+    throw new Error(`SSRF 防护：${ssrfResult.reason}`)
+  }
+
+  let candidateUrls: string[] = [url]
+
+  // URL 转换：GitHub/Gist 地址转换为 raw 地址
+  // 注意：SSRF 检查只针对用户输入的原始 URL，转换后的 candidateUrls 不重新检查
+  // 这是安全的，因为转换逻辑硬编码指向已知安全的域名（raw.githubusercontent.com, gist.githubusercontent.com）
+  // 如果后续添加新的转换规则，必须确保目标域名是安全的，或添加额外的 SSRF 检查
+  if (url.startsWith('https://github.com/')) {
+    const match = url.match(/^https:\/\/github\.com\/([^\/]+)\/([^\/]+)(?:\/tree\/([^\/]+))?(?:\/(.+))?$/)
+    if (match) {
+      const owner = match[1]!
+      const repo = match[2]!
+      const branch = match[3]
+      const filePath = match[4]
+      // 用户指定分支时只尝试该分支，否则默认回退 main + master
+      const branches = branch ? [branch] : ['main', 'master']
+      candidateUrls = buildGitHubCandidateUrls(owner, repo, filePath, branches)
+    }
+  } else if (url.startsWith('https://gist.github.com/')) {
+    const match = url.match(/^https:\/\/gist\.github\.com\/([^\/]+)\/([^\/]+)(?:\/raw)?$/)
+    if (match) {
+      const [, owner, id] = match
+      candidateUrls = [`https://gist.githubusercontent.com/${owner}/${id}/raw`]
+    }
+  }
+
+  // 并行尝试候选 URL，首个成功即返回
+  const results = await Promise.allSettled(
+    candidateUrls.map(candidateUrl => fetchSingleUrl(candidateUrl, headers)),
+  )
+  const successResult = results.find(r => r.status === 'fulfilled')
+  if (successResult && successResult.status === 'fulfilled') {
+    return successResult.value
+  }
+
+  // 所有候选 URL 均失败，收集错误信息
+  const errors = results
+    .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+    .map(r => r.reason)
+  const lastError = errors.length > 0
+    ? errors[errors.length - 1] instanceof Error
+      ? errors[errors.length - 1]!
+      : new Error(String(errors[errors.length - 1]))
+    : null
+  throw lastError ?? new Error(`所有候选 URL 均无法访问: ${url}`)
+}
+
 function extractSkillNameFromUrl(url: string): string | null {
   const githubMatch = url.match(/^https:\/\/github\.com\/[^\/]+\/([^\/]+)/)
   if (githubMatch) {
-    return githubMatch[1].toLowerCase().replace(/_/g, '-')
+    return (githubMatch[1] ?? '').toLowerCase().replace(/_/g, '-')
   }
 
   const gistMatch = url.match(/^https:\/\/gist\.github\.com\/[^\/]+\/([^\/]+)/)
   if (gistMatch) {
-    return `gist-${gistMatch[1]}`
+    return `gist-${gistMatch[1] ?? 'unknown'}`
   }
 
   try {
     const parsedUrl = new URL(url)
     const pathParts = parsedUrl.pathname.split('/').filter(p => p)
     if (pathParts.length > 0) {
-      return pathParts[pathParts.length - 1].toLowerCase().replace(/_/g, '-').replace(/\.[^.]+$/, '')
+      return (pathParts[pathParts.length - 1] ?? '').toLowerCase().replace(/_/g, '-').replace(/\.[^.]+$/, '')
     }
   } catch {
     // URL 解析失败
@@ -190,6 +293,7 @@ export class SkillInstallTool implements ToolExecutor {
         skillContent = await fetchSkillContent(trimmedUrl)
         logger.info(`技能内容下载成功，长度: ${skillContent.length} 字节`)
       } catch (error) {
+        logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
         return {
           success: false,
           output: `从 URL 获取技能内容失败: ${error instanceof Error ? error.message : String(error)}`,
@@ -262,6 +366,7 @@ export class SkillInstallTool implements ToolExecutor {
       await writeFile(skillFilePath, skillContent, 'utf-8')
       logger.info(`SKILL.md 已写入: ${skillFilePath}`)
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       return {
         success: false,
         output: `写入 SKILL.md 失败: ${error instanceof Error ? error.message : String(error)}`,
@@ -321,6 +426,7 @@ export class SkillInstallTool implements ToolExecutor {
         duration: Date.now() - startTime,
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       return {
         success: false,
         output: `技能扫描/注册失败: ${error instanceof Error ? error.message : String(error)}。文件已保存到 user-skills/${trimmedName}/SKILL.md，重启后可能生效。`,
@@ -331,7 +437,7 @@ export class SkillInstallTool implements ToolExecutor {
   }
 }
 
-async function createSkillFromScanned(scanned: import('../skills/skill-scanner').ScannedSkill): Promise<import('../types/skill').StrategySkill> {
+async function createSkillFromScanned(scanned: import('../skills/skill-scanner.js').ScannedSkill): Promise<import('../types/skill.js').StrategySkill> {
   if (scanned.manifest.type === 'script') {
     const scriptRelPath = scanned.manifest.script
     if (!scriptRelPath) {
@@ -360,7 +466,7 @@ async function createSkillFromScanned(scanned: import('../skills/skill-scanner')
     try {
       await skill.loadStrategies(scanned.dirPath)
     } catch (err) {
-      logger.warn(`Skill "${scanned.manifest.id}" 策略加载失败: ${(err as Error).message}`)
+      logger.warn(`Skill "${scanned.manifest.id}" 策略加载失败: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
 

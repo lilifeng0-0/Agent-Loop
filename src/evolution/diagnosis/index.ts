@@ -4,6 +4,6 @@
  * @module evolution/diagnosis
  */
 
-export { FailureDiagnostician } from './diagnostician'
-export { LLMFailureDiagnostician } from './llm-diagnostician'
-export type { LLMDiagnosticianConfig } from './llm-diagnostician'
+export { FailureDiagnostician } from './diagnostician.js'
+export { LLMFailureDiagnostician } from './llm-diagnostician.js'
+export type { LLMDiagnosticianConfig } from './llm-diagnostician.js'

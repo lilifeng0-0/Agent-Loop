@@ -12,9 +12,9 @@
  * @module skills/message-postprocess
  */
 
-import type { StrategySkill, SkillId } from '../types/skill'
-import type { SkillContext, SkillResult } from '../types/context'
-import type { Message, MessageContent, ToolUseContent, ToolResultContent } from '../types/message'
+import type { StrategySkill, SkillId } from '../types/skill.js'
+import type { SkillContext, SkillResult } from '../types/context.js'
+import type { Message, MessageContent, ToolUseContent, ToolResultContent } from '../types/message.js'
 
 
 /** 后处理输出 */
@@ -72,6 +72,28 @@ export class MessagePostprocessSkill implements StrategySkill {
   /** 连续相同工具调用的折叠阈值 */
   private foldThreshold = 3
 
+  /**
+   * 按需执行：只在有工具调用结果需要后处理时才执行
+   *
+   * 检查最后一条消息是否包含工具调用（tool_use），
+   * 如果没有则跳过执行。
+   * 保守策略：只要存在 tool_use 块就执行，确保工具调用被正确后处理。
+   */
+  shouldExecute(context: SkillContext): boolean {
+    const messages = context.messages
+    if (messages.length === 0) return false
+
+    const lastMsg = messages[messages.length - 1]!
+    if (lastMsg.role !== 'assistant') return false
+
+    // 检查是否包含工具调用
+    const hasToolUse = lastMsg.content.some(
+      (block: { type: string }) => block.type === 'tool_use'
+    )
+
+    return hasToolUse
+  }
+
   execute(context: SkillContext): SkillResult {
     const startTime = Date.now()
 
@@ -112,6 +134,11 @@ export class MessagePostprocessSkill implements StrategySkill {
       success: true,
       output,
       duration: Date.now() - startTime,
+      // 当没有实际后处理操作时，标记为无意义
+      meaningful: stats.foldedOperations > 0
+        || stats.trimmedMessages > 0
+        || stats.filteredSensitive > 0
+        || stats.groupedToolCalls > 0,
     }
   }
 

@@ -21,8 +21,10 @@ import { MCP_TOOL_PREFIX } from '../mcp/types.js'
 import type { MCPClientManager } from '../mcp/client-manager.js'
 import type { MCPToolDiscovery } from '../mcp/tool-discovery.js'
 import type { ToolRegistry } from '../tools/registry.js'
-
 import type { ToolDefinition } from '../types/message.js'
+import { createLogger } from '../utils/logger.js'
+
+const logger = createLogger('SkillMCP')
 
 // ─── 类型定义 ─────────────────────────────────────────────────
 
@@ -113,10 +115,7 @@ export class SkillMCPIntegration {
             await this.mcpManager.connect(serverConfig)
           } catch (error) {
             // 单个服务器连接失败不阻塞其他服务器
-            console.warn(
-              `MCP 服务器 "${serverConfig.serverName}" 连接失败:`,
-              error instanceof Error ? error.message : String(error),
-            )
+            logger.warn(`MCP 服务器 "${serverConfig.serverName}" 连接失败`, { error: error instanceof Error ? error.message : String(error) })
           }
         }
 
@@ -124,7 +123,7 @@ export class SkillMCPIntegration {
         await this.toolDiscovery.discoverAndRegisterAll()
       } catch (error) {
         // MCP 初始化整体失败，降级为无 MCP 工具模式
-        console.warn('MCP 集成初始化失败，降级为无 MCP 工具模式:', error)
+        logger.warn('MCP 集成初始化失败，降级为无 MCP 工具模式', { error: error instanceof Error ? error.message : String(error) })
       }
     }
 
@@ -151,7 +150,7 @@ export class SkillMCPIntegration {
       }
     } catch (error) {
       // 刷新失败不阻塞 Agent Loop
-      console.warn('MCP 工具刷新失败:', error)
+      logger.warn('MCP 工具刷新失败', { error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -202,7 +201,7 @@ export class SkillMCPIntegration {
       try {
         await this.toolDiscovery.discoverAndRegisterAll()
       } catch (error) {
-        console.warn('MCP 工具重新注册失败:', error)
+        logger.warn('MCP 工具重新注册失败', { error: error instanceof Error ? error.message : String(error) })
       }
     }
   }
@@ -234,7 +233,7 @@ export class SkillMCPIntegration {
     try {
       await this.mcpManager.close()
     } catch (error) {
-      console.warn('MCP 集成关闭失败:', error)
+      logger.warn('MCP 集成关闭失败', { error: error instanceof Error ? error.message : String(error) })
     }
 
     this.initialized = false

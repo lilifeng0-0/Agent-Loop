@@ -17,9 +17,9 @@
 
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { AgentMemory } from './agent-memory'
-import { createLogger } from '../utils/logger'
-import { PATHS } from '../config/paths'
+import { AgentMemory } from './agent-memory.js'
+import { createLogger } from '../utils/logger.js'
+import { PATHS } from '../config/paths.js'
 
 const logger = createLogger('AgentMemorySnapshot')
 
@@ -138,6 +138,7 @@ export class AgentMemorySnapshot {
         contentLength: snapshot.content.length,
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       return {
         synced: false,
         state: this.getSyncState(agentType),
@@ -174,7 +175,13 @@ export class AgentMemorySnapshot {
         const stat = await fs.stat(snapshot.filePath)
         snapshotMtime = stat.mtimeMs
       } catch (error) {
-        logger.error('snapshot file stat failed:', error)
+        // P0 修复：ENOENT 是预期行为（文件可能被外部删除），降级为 debug
+        const errorCode = (error as NodeJS.ErrnoException).code
+        if (errorCode === 'ENOENT') {
+          logger.debug(`snapshot file not found (may have been deleted externally): ${snapshot.filePath}`)
+        } else {
+          logger.error('snapshot file stat failed:', error)
+        }
         return this.createSyncResult(agentType, snapshot.filePath, '', false, 0, '无法获取快照文件 mtime')
       }
 
@@ -218,6 +225,7 @@ export class AgentMemorySnapshot {
         contentLength: newContent.length,
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       return {
         synced: false,
         state: this.getSyncState(agentType),
@@ -247,8 +255,13 @@ export class AgentMemorySnapshot {
       const stat = await fs.stat(snapshotPath)
         mtime = stat.mtimeMs
       } catch (error) {
-        // 文件不存在，使用 0
-        logger.error('snapshot mtime stat failed:', error)
+        // P0 修复：ENOENT 是预期行为（文件可能被外部删除），降级为 debug
+        const errorCode = (error as NodeJS.ErrnoException).code
+        if (errorCode === 'ENOENT') {
+          logger.debug(`snapshot file not found for mtime check: ${snapshotPath}`)
+        } else {
+          logger.error('snapshot mtime stat failed:', error)
+        }
       }
 
     const state: SnapshotSyncState = {

@@ -7,7 +7,7 @@
  * @module skills/skill-id-utils
  */
 
-import { SKILL_ID_PATTERN, SYSTEM_RESERVED_PREFIX } from '../types/skill'
+import { SKILL_ID_PATTERN, SYSTEM_RESERVED_PREFIX } from '../types/skill.js'
 
 // ─── ID 格式校验 ────────────────────────────────────────────
 

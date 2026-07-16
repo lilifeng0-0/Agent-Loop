@@ -44,7 +44,7 @@ export type AgentRoleMode = 'primary' | 'subagent'
  *   toolPermissions: { '*': false, 'bash': true, 'read': true },
  *   prompt: '你是一个代码审查智能体...',
  *   source: 'user',
- *   filePath: '.skill-canvas/agents/code-reviewer.md',
+ *   filePath: '.evo-forge/agents/code-reviewer.md',
  * }
  * ```
  */
@@ -105,6 +105,44 @@ export interface AgentRoleFrontmatter {
   color?: string
   /** 工具权限配置：工具名 → 是否允许 */
   tools?: Record<string, boolean>
+}
+
+// ─── 预设角色信息 ──────────────────────────────────────────
+
+/**
+ * 预设角色信息（轻量级，供下拉选择使用）
+ *
+ * 从 dynamic-agent/agents/ 目录加载的预设角色模板，
+ * 仅包含角色基本信息和提示词，不包含工具权限等完整配置。
+ * 与 AgentRoleDefinition 不同，预设角色不会被注册到角色注册表。
+ *
+ * @example
+ * ```typescript
+ * const preset: PresetRoleInfo = {
+ *   id: 'sales-engineer',
+ *   name: 'Sales Engineer',
+ *   description: 'Senior pre-sales engineer specializing in...',
+ *   color: '#2E5090',
+ *   model: 'claude-3-5-sonnet',
+ *   prompt: '# Sales Engineer Agent\n\n## Role Definition\n...',
+ * }
+ * ```
+ */
+export interface PresetRoleInfo {
+  /** 角色唯一标识（来自文件名，kebab-case） */
+  id: string
+  /** 角色显示名称 */
+  name: string
+  /** 角色描述 */
+  description: string
+  /** 主题颜色（HEX 格式） */
+  color: string
+  /** 运行模式 */
+  mode: 'primary' | 'subagent'
+  /** 指定使用的模型 */
+  model?: string
+  /** 角色提示词 */
+  prompt: string
 }
 
 // ─── 角色注册表接口 ────────────────────────────────────────

@@ -21,8 +21,10 @@ import { useSkillRegistryStore, PHASE_CONFIGS, PHASE_ORDER, INTERCEPTION_POINTS,
 interface SkillSelectorModalProps {
   /** 占位节点 ID */
   placeholderNodeId: string
-  /** 弹出位置（屏幕坐标） */
+  /** 锚点位置（屏幕坐标，弹窗根据 anchorAlign 相对锚点定位） */
   position: { x: number; y: number }
+  /** 弹窗相对于锚点的对齐方式：'right' 弹窗在锚点右侧，'left' 弹窗在锚点左侧 */
+  anchorAlign?: 'left' | 'right'
   /** 关闭回调（未选择 Skill 时调用） */
   onClose: () => void
   /** 选择确认回调 */
@@ -59,14 +61,57 @@ function buildFallbackEntries(): SkillEntry[] {
 
 /* ---- 主组件 ---- */
 
-export function SkillSelectorModal({ placeholderNodeId, position, onClose, onSelect }: SkillSelectorModalProps) {
+/** 弹窗宽度 */
+const MODAL_WIDTH = 360
+/** 弹窗与锚点的间距 */
+const ANCHOR_GAP = 4
+
+export function SkillSelectorModal({ placeholderNodeId, position, anchorAlign = 'right', onClose, onSelect }: SkillSelectorModalProps) {
   const [search, setSearch] = useState('')
   const [selectedSkillType, setSelectedSkillType] = useState<string | null>(null)
   const [selectedModelName, setSelectedModelName] = useState<string | null>(null)
   const [models, setModels] = useState<ModelOption[]>([])
   const [modelsError, setModelsError] = useState(false)
 
+  // 拖拽偏移量
+  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 })
+  const dragStartRef = useRef<{ x: number; y: number; offsetX: number; offsetY: number } | null>(null)
+
   const panelRef = useRef<HTMLDivElement>(null)
+
+  // 拖拽开始
+  const handleDragStart = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    dragStartRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      offsetX: dragOffset.x,
+      offsetY: dragOffset.y,
+    }
+    document.body.style.cursor = 'move'
+    document.body.style.userSelect = 'none'
+
+    const handleDragMove = (e: MouseEvent) => {
+      if (!dragStartRef.current) return
+      const dx = e.clientX - dragStartRef.current.x
+      const dy = e.clientY - dragStartRef.current.y
+      setDragOffset({
+        x: dragStartRef.current.offsetX + dx,
+        y: dragStartRef.current.offsetY + dy,
+      })
+    }
+
+    const handleDragEnd = () => {
+      dragStartRef.current = null
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      document.removeEventListener('mousemove', handleDragMove)
+      document.removeEventListener('mouseup', handleDragEnd)
+    }
+
+    document.addEventListener('mousemove', handleDragMove)
+    document.addEventListener('mouseup', handleDragEnd)
+  }, [dragOffset.x, dragOffset.y])
 
   // 从 useSkillRegistryStore 获取可用 Skill 列表（不在 selector 中 .filter()，避免无限循环）
   const allEntries = useSkillRegistryStore((s) => s.entries)
@@ -163,12 +208,18 @@ export function SkillSelectorModal({ placeholderNodeId, position, onClose, onSel
     }
   }, [selectedSkillType, selectedModelName, onSelect])
 
-  // 计算面板位置（确保不超出视窗）
+  // 计算面板位置（根据 anchorAlign 和拖拽偏移量）
+  const baseLeft = anchorAlign === 'left'
+    ? (position.x - MODAL_WIDTH - ANCHOR_GAP >= 0
+        ? position.x - MODAL_WIDTH - ANCHOR_GAP
+        : Math.min(position.x + ANCHOR_GAP, window.innerWidth - MODAL_WIDTH - 20))
+    : Math.min(position.x, window.innerWidth - MODAL_WIDTH - 20)
+
   const panelStyle: React.CSSProperties = {
     position: 'fixed',
-    left: Math.min(position.x, window.innerWidth - 380),
-    top: Math.min(position.y, window.innerHeight - 500),
-    width: 360,
+    left: baseLeft + dragOffset.x,
+    top: Math.min(position.y, window.innerHeight - 500) + dragOffset.y,
+    width: MODAL_WIDTH,
     maxHeight: 480,
     background: 'var(--color-panel)',
     border: '1px solid var(--color-border)',
@@ -182,15 +233,33 @@ export function SkillSelectorModal({ placeholderNodeId, position, onClose, onSel
 
   return (
     <div ref={panelRef} style={panelStyle}>
-      {/* 头部 */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        padding: '10px 14px',
-        borderBottom: '1px solid var(--color-border)',
-        flexShrink: 0,
-      }}>
+      {/* 头部（可拖拽） */}
+      <div
+        onMouseDown={handleDragStart}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '10px 14px',
+          borderBottom: '1px solid var(--color-border)',
+          flexShrink: 0,
+          cursor: 'move',
+          userSelect: 'none',
+          position: 'relative',
+        }}
+      >
+        {/* 拖拽把手指示器 */}
+        <div style={{
+          position: 'absolute',
+          top: 4,
+          left: '50%',
+          transform: 'translateX(-50%)',
+          width: 32,
+          height: 3,
+          borderRadius: 2,
+          background: 'var(--color-text-tertiary)',
+          opacity: 0.4,
+        }} />
         <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--color-text)' }}>
           选择 Skill
         </span>

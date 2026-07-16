@@ -1,41 +1,11 @@
 import { memo, type ReactNode } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import {
-  ArrowsIn, ArrowClockwise, Wrench, Scroll, LockSimple, Sparkle,
-  Brain, Hammer, Dna, ArrowDown, ArrowUp,
-  FileText, FloppyDisk, Broom, Package, ShieldChevron, ShieldCheck,
-  Plugs, FlowArrow, Users, ArrowsClockwise, Plug, CheckCircle,
-} from '@phosphor-icons/react'
+import { Brain } from '@phosphor-icons/react'
 import { colorToRgb } from '../../utils/colorUtils'
+import { createIconMap } from './shared-icon-map'
 
-/** 图标映射表 */
-const iconMap: Record<string, ReactNode> = {
-  // 旧技能
-  compress: <ArrowsIn size={22} />,
-  errorRecovery: <ArrowClockwise size={22} />,
-  toolExecution: <Wrench size={22} />,
-  systemPrompt: <Scroll size={22} />,
-  permission: <LockSimple size={22} />,
-  postProcess: <Sparkle size={22} />,
-  llm: <Brain size={22} />,
-  toolSet: <Hammer size={22} />,
-  evolution: <Dna size={22} />,
-  entry: <ArrowDown size={22} />,
-  exit: <ArrowUp size={22} />,
-  // 新技能
-  promptAssembly: <FileText size={22} />,
-  promptCache: <FloppyDisk size={22} />,
-  contextHygiene: <Broom size={22} />,
-  skillWorkflow: <Package size={22} />,
-  behaviorInstitution: <ShieldChevron size={22} />,
-  blastRadiusPermission: <ShieldCheck size={22} />,
-  hookGovernance: <Plugs size={22} />,
-  toolRuntimePipeline: <FlowArrow size={22} />,
-  multiAgentOrchestration: <Users size={22} />,
-  agentLifecycle: <ArrowsClockwise size={22} />,
-  mcpIntegration: <Plug size={22} />,
-  verificationAgent: <CheckCircle size={22} />,
-}
+/** 图标映射表（FunctionNode 使用 22px 图标） */
+const iconMap = createIconMap(22)
 
 /** 节点状态 → 颜色映射 */
 const statusColors: Record<string, string> = {
@@ -43,6 +13,14 @@ const statusColors: Record<string, string> = {
   running: 'var(--color-warning)',
   success: 'var(--color-success)',
   error: 'var(--color-danger)',
+}
+
+/** 节点状态 → 标签映射 */
+const statusLabels: Record<string, string> = {
+  idle: '就绪',
+  running: '运行中',
+  success: '完成',
+  error: '错误',
 }
 
 /**
@@ -58,10 +36,10 @@ function FunctionNodeComponent({ data, selected }: NodeProps) {
     color: string
     isActive: boolean
     status: string
-    inactive?: boolean
+    enabled?: boolean
   }
   const accentColor = d.color || 'var(--color-success)'
-  const isInactive = d.inactive ?? false
+  const isEnabled = d.enabled !== false
 
   /** 渲染图标：通过 iconMap 查找 Phosphor 图标 */
   const iconEl: ReactNode = iconMap[d.icon] ?? <Brain size={22} weight="regular" style={{ color: accentColor, flexShrink: 0, marginTop: 1 }} />
@@ -78,8 +56,8 @@ function FunctionNodeComponent({ data, selected }: NodeProps) {
         borderBottomColor: selected ? accentColor : 'var(--color-divider)',
         borderLeftColor: accentColor,
         borderLeftWidth: selected ? 4 : 1,
-        opacity: isInactive ? 0.3 : 1,
-        transition: 'opacity 300ms ease, border-color var(--transition-base), border-left-width var(--transition-base)',
+        opacity: isEnabled ? 1 : 0.3,
+        transition: 'opacity var(--transition-slow), border-color var(--transition-base), border-left-width var(--transition-spring), box-shadow var(--transition-slow)',
         ['--node-accent-rgb' as string]: colorToRgb(accentColor),
       }}
     >
@@ -107,8 +85,10 @@ function FunctionNodeComponent({ data, selected }: NodeProps) {
           borderRadius: '50%',
           backgroundColor: statusColors[d.status] ?? 'var(--color-text-tertiary)',
           border: '1px solid var(--color-canvas)',
+          transition: 'background-color var(--transition-base)',
+          ...(d.status === 'running' ? { animation: 'statusPulse calc(var(--transition-status-pulse) * var(--animation-enabled)) cubic-bezier(0.4, 0, 0.6, 1) infinite' } : {}),
         }}
-        title={d.status === 'running' ? '处理中...' : d.status}
+        title={statusLabels[d.status] ?? d.status}
       />
 
       {/* 内容区：图标 + 标签/描述垂直排列 */}

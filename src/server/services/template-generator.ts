@@ -17,12 +17,12 @@
 import { readFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { LLMClient, LLMCallConfig } from '../../engine/llm/types'
-import type { SkillRegistryImpl, SkillEntry } from '../../skills/skill-registry'
-import type { AgentLoopPhase } from '../../skills/skill-manifest'
-import type { Message } from '../../types/message'
-import { createLogger } from '../../utils/logger'
-import { DEFAULT_MODEL, LLM_DEFAULTS } from '../../config'
+import type { LLMClient, LLMCallConfig } from '../../engine/llm/types.js'
+import type { SkillRegistryImpl, SkillEntry } from '../../skills/skill-registry.js'
+import type { AgentLoopPhase } from '../../skills/skill-manifest.js'
+import type { Message } from '../../types/message.js'
+import { createLogger } from '../../utils/logger.js'
+import { DEFAULT_MODEL, LLM_DEFAULTS } from '../../config/index.js'
 
 
 const logger = createLogger('TemplateGenerator')
@@ -987,7 +987,11 @@ export class TemplateGenerator {
     let optimizePrompt = ''
 
     try {
+      // P2-8 修复：get() 现在对禁用/不存在的 Skill 返回 null 而非抛异常
       const skill = this.registry.get('prompt-optimize')
+      if (!skill) {
+        throw new Error('prompt-optimize skill not found')
+      }
       const skillContext = {
         params: {},
         tools: [],
@@ -1023,7 +1027,7 @@ export class TemplateGenerator {
         }
       }
     } catch (err) {
-      logger.warn(`prompt-optimize 技能加载失败，回退到内置优化提示词: ${(err as Error).message}`)
+      logger.warn(`prompt-optimize 技能加载失败，回退到内置优化提示词: ${err instanceof Error ? err.message : String(err)}`)
     }
 
     // 回退：使用内置的上下文感知优化提示词

@@ -10,6 +10,11 @@
  * @module store/canvasStore
  */
 
+/**
+ * @deprecated 此文件为拆分标记，类型定义仅为过渡用途。
+ * 请直接从 useFlowStore 导入所需类型。
+ */
+
 // ===== 从 useFlowStore 导出的画布相关类型和辅助函数 =====
 
 export type { SkillFileVersion, SkillContentVersion } from './useFlowStore'

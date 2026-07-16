@@ -178,14 +178,28 @@ export function CodeEditor({
     }
   }, [filePath, content, onSave, readOnly, isSaving])
 
-  /** 键盘快捷键：Ctrl+S 保存 */
+  /** 键盘快捷键：Ctrl+S 保存（P3-38: 组件内注册而非全局） */
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 's') {
         e.preventDefault()
+        e.stopPropagation()
         handleSave()
       }
     }
+    // P3-38: 使用 capture 阶段在组件容器上拦截，而非全局 window
+    const container = editorRef.current as HTMLElement | null
+    if (container) {
+      container.addEventListener('keydown', handleKeyDown as EventListener, true)
+      return () => container.removeEventListener('keydown', handleKeyDown as EventListener, true)
+    }
+    // 降级：如果容器不可用，仍使用 window 但限制在组件挂载期间
+    const editorWrapper = document.querySelector('[data-code-editor]')
+    if (editorWrapper) {
+      editorWrapper.addEventListener('keydown', handleKeyDown as EventListener, true)
+      return () => editorWrapper.removeEventListener('keydown', handleKeyDown as EventListener, true)
+    }
+    // 最终降级：window 监听（仅在组件挂载期间生效）
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [handleSave])
@@ -193,6 +207,21 @@ export function CodeEditor({
   /** Monaco Editor 挂载回调 */
   const handleEditorMount = useCallback((editor: unknown) => {
     editorRef.current = editor
+  }, [])
+
+  // P3-44: 组件卸载时清理 Monaco Editor 实例，防止内存泄漏
+  useEffect(() => {
+    return () => {
+      const editor = editorRef.current as { dispose?: () => void } | null
+      if (editor && typeof editor.dispose === 'function') {
+        try {
+          editor.dispose()
+        } catch {
+          // Monaco dispose 可能抛出异常，忽略
+        }
+      }
+      editorRef.current = null
+    }
   }, [])
 
   // 文件名提取

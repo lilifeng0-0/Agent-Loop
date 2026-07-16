@@ -15,9 +15,11 @@
 
 import { readFile, readdir } from 'node:fs/promises'
 import * as path from 'node:path'
-import type { StrategySkill } from '../types/skill'
-import type { SkillContext, SkillResult, SkillError } from '../types/context'
-import { BUNDLED_SKILL_PROMPTS } from './bundled-skill-prompts'
+import type { StrategySkill } from '../types/skill.js'
+import type { SkillContext, SkillResult, SkillError } from '../types/context.js'
+import { BUNDLED_SKILL_PROMPTS } from './bundled-skill-prompts.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('MarkdownStrategySkill')
 
 // ─── 配置接口 ───────────────────────────────────────────────
 
@@ -201,6 +203,17 @@ export class MarkdownStrategySkill implements StrategySkill {
       files = await readdir(dirPath)
     } catch (err) {
       const error = err as NodeJS.ErrnoException
+      // P0 修复：策略目录不存在时优雅降级，不抛异常
+      // 之前直接 throw 导致 SystemPromptSkill.loadStrategies 也抛异常，
+      // SystemPromptSkill.loaded 不会被设为 true，execute 走硬编码回退路径
+      // 修复后：warn 日志 + 正常返回，parsedStrategies 为空，
+      // execute 时会走 bundled prompt 回退（如果有）或空 prompt
+      if (error.code === 'ENOENT') {
+        logger.warn(
+          `MarkdownStrategySkill: 策略目录不存在（首次使用或路径错误），跳过加载: "${dirPath}"`
+        )
+        return
+      }
       throw new Error(
         `MarkdownStrategySkill: 无法读取策略目录 "${dirPath}": ${error.message}`
       )
@@ -216,10 +229,13 @@ export class MarkdownStrategySkill implements StrategySkill {
         this.parsedStrategies.set(file, parsed)
         this.subResources.push(path.relative(baseDir, filePath).replace(/\\/g, '/'))
       } catch (err) {
+        // P0 修复：单个策略文件读取失败时 warn 并跳过，不阻塞其他文件加载
         const error = err as NodeJS.ErrnoException
-        throw new Error(
-          `MarkdownStrategySkill: 无法读取策略文件 "${filePath}": ${error.message}`
-        )
+        if (error.code === 'ENOENT') {
+          logger.warn(`MarkdownStrategySkill: 策略文件不存在（可能被并发删除），跳过: "${filePath}"`)
+        } else {
+          logger.warn(`MarkdownStrategySkill: 无法读取策略文件，跳过: "${filePath}": ${error.message}`)
+        }
       }
     }
   }
@@ -303,7 +319,7 @@ export class MarkdownStrategySkill implements StrategySkill {
       if (h1Match) {
         flushSection()
         currentSection = ''
-        result.title = h1Match[1].trim()
+        result.title = (h1Match[1] ?? '').trim()
         continue
       }
 
@@ -311,7 +327,7 @@ export class MarkdownStrategySkill implements StrategySkill {
       const h2Match = line.match(/^##\s+(.+)$/)
       if (h2Match) {
         flushSection()
-        currentSection = h2Match[1].trim()
+        currentSection = (h2Match[1] ?? '').trim()
         continue
       }
 
@@ -335,7 +351,7 @@ export class MarkdownStrategySkill implements StrategySkill {
       // 匹配 - `${VAR}`：描述 或 - ${VAR}: 描述 或 - `${VAR}`：描述
       const match = line.match(/^-\s*`?\$\{(\w+)\}`?\s*[：:]\s*(.+)$/)
       if (match) {
-        variables.set(match[1], match[2].trim())
+        variables.set(match[1] ?? '', (match[2] ?? '').trim())
       }
     }
   }
@@ -352,8 +368,8 @@ export class MarkdownStrategySkill implements StrategySkill {
       const match1 = line.match(/^-\s*\*\*(.+?)\*\*\s*[：:]\s*`?(.+?)`?\s*→\s*(.+)$/)
       if (match1) {
         conditions.push({
-          condition: match1[2].trim(),
-          content: match1[3].trim(),
+          condition: (match1[2] ?? '').trim(),
+          content: (match1[3] ?? '').trim(),
         })
         continue
       }
@@ -362,8 +378,8 @@ export class MarkdownStrategySkill implements StrategySkill {
       const match2 = line.match(/^-\s*(.+?)\s*→\s*(.+)$/)
       if (match2) {
         conditions.push({
-          condition: match2[1].trim(),
-          content: match2[2].trim(),
+          condition: (match2[1] ?? '').trim(),
+          content: (match2[2] ?? '').trim(),
         })
       }
     }
@@ -405,8 +421,8 @@ export class MarkdownStrategySkill implements StrategySkill {
       // 格式1：- param: value # 说明
       const matchWithValue = line.match(/^-\s*(\S+(?:\.\S+)*\??)\s*:\s*(.+?)(?:\s*#\s*(.+))?$/)
       if (matchWithValue) {
-        parameters.set(matchWithValue[1], {
-          value: matchWithValue[2].trim(),
+        parameters.set(matchWithValue[1] ?? '', {
+          value: (matchWithValue[2] ?? '').trim(),
           comment: matchWithValue[3]?.trim() ?? '',
         })
         continue
@@ -415,7 +431,7 @@ export class MarkdownStrategySkill implements StrategySkill {
       // 格式2：- param # 说明（无冒号分隔的值）
       const matchNoValue = line.match(/^-\s*(\S+(?:\.\S+)*\??)(?:\s*#\s*(.+))?$/)
       if (matchNoValue) {
-        parameters.set(matchNoValue[1], {
+        parameters.set(matchNoValue[1] ?? '', {
           value: '',
           comment: matchNoValue[2]?.trim() ?? '',
         })
@@ -475,22 +491,25 @@ export class MarkdownStrategySkill implements StrategySkill {
     // "有 XXX" 格式：检查参数是否存在且非空
     const hasMatch = condition.match(/^有\s+(\w+)$/)
     if (hasMatch) {
-      const key = hasMatch[1]
+      const key = hasMatch[1] ?? ''
+      if (!key) return true
       return params[key] != null && params[key] !== false
     }
 
     // "无 XXX" 格式：检查参数是否不存在或为空
     const noMatch = condition.match(/^无\s+(\w+)$/)
     if (noMatch) {
-      const key = noMatch[1]
+      const key = noMatch[1] ?? ''
+      if (!key) return true
       return params[key] == null || params[key] === false
     }
 
     // `process.env.USER_TYPE === 'value'` 格式
     const envMatch = condition.match(/^process\.env\.(\w+)\s*===?\s*['"](.+?)['"]$/)
     if (envMatch) {
-      const envKey = envMatch[1]
-      const envValue = envMatch[2]
+      const envKey = envMatch[1] ?? ''
+      const envValue = envMatch[2] ?? ''
+      if (!envKey) return true
       const actualValue = params[envKey]
       return String(actualValue) === envValue
     }
@@ -498,8 +517,9 @@ export class MarkdownStrategySkill implements StrategySkill {
     // `variable === 'value'` 格式
     const strictEqualMatch = condition.match(/^(\w+)\s*===?\s*['"](.+?)['"]$/)
     if (strictEqualMatch) {
-      const key = strictEqualMatch[1]
-      const expectedValue = strictEqualMatch[2]
+      const key = strictEqualMatch[1] ?? ''
+      const expectedValue = strictEqualMatch[2] ?? ''
+      if (!key) return true
       const actualValue = params[key]
       return String(actualValue) === expectedValue
     }
@@ -507,7 +527,8 @@ export class MarkdownStrategySkill implements StrategySkill {
     // `feature.FLAG` 格式：检查功能标志
     const featureMatch = condition.match(/^feature\.(\w+)$/)
     if (featureMatch) {
-      const flag = featureMatch[1]
+      const flag = featureMatch[1] ?? ''
+      if (!flag) return true
       const features = params.feature as Record<string, unknown> | undefined
       return features?.[flag] === true
     }
@@ -515,8 +536,9 @@ export class MarkdownStrategySkill implements StrategySkill {
     // `variable !== 'value'` 格式
     const notEqualMatch = condition.match(/^(\w+)\s*!==?\s*['"](.+?)['"]$/)
     if (notEqualMatch) {
-      const key = notEqualMatch[1]
-      const expectedValue = notEqualMatch[2]
+      const key = notEqualMatch[1] ?? ''
+      const expectedValue = notEqualMatch[2] ?? ''
+      if (!key) return true
       const actualValue = params[key]
       return String(actualValue) !== expectedValue
     }
@@ -528,6 +550,16 @@ export class MarkdownStrategySkill implements StrategySkill {
     }
 
     // 无法解析的条件默认返回 true（宽松策略，避免因条件解析失败而丢失内容）
+    return true
+  }
+
+  // ─── 按需执行 ────────────────────────────────────────────
+
+  /**
+   * 默认的 shouldExecute 实现：总是返回 true
+   * 子类可以覆盖此方法来实现按需执行逻辑
+   */
+  shouldExecute(_context: import('../types/context.js').SkillContext): boolean {
     return true
   }
 
@@ -560,12 +592,15 @@ export class MarkdownStrategySkill implements StrategySkill {
         return this.executeRulesStrategy(context, startTime)
       }
     } catch (err) {
-      const error = err as Error
+      logger.warn('操作失败，返回降级结果', { error: err instanceof Error ? err.message : String(err) })
+      // P1-B 同类修复：安全处理非 Error 类型异常
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      const errorStack = err instanceof Error ? err.stack : undefined
       const skillError: SkillError = {
         code: 'MARKDOWN_STRATEGY_EXECUTION_ERROR',
-        message: error.message,
+        message: errorMessage,
         recoverable: true,
-        details: { stack: error.stack },
+        details: { stack: errorStack },
       }
 
       return {

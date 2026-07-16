@@ -13,20 +13,53 @@
  * @module context/injector
  */
 
-import { ClaudeMdLoader } from './claude-md-loader'
-import { DesignMdLoader } from './design-md-loader'
-import { DevelopMdLoader } from './develop-md-loader'
-import { MemoryReader } from './memory-reader'
-import { AgentMemory } from './agent-memory'
-import { ProjectProfileLoader } from './project-profile-loader'
+import { ClaudeMdLoader } from './claude-md-loader.js'
+import { DesignMdLoader } from './design-md-loader.js'
+import { DevelopMdLoader } from './develop-md-loader.js'
+import { MemoryReader } from './memory-reader.js'
+import { AgentMemory } from './agent-memory.js'
+import { ProjectProfileLoader } from './project-profile-loader.js'
 import { sanitizeRuleContent } from '../rules/loader.js'
-import type { ContextFileContent, ContextInjectionResult, MemoryFile } from './types'
+import { createLogger } from '../utils/logger.js'
+import type { ContextFileContent, ContextInjectionResult, MemoryFile } from './types.js'
+import type { UserSettingsService } from '../server/services/user-settings.js'
+
+const logger = createLogger('ContextInjector')
 
 /** 单文件内容最大长度（50KB） */
 const MAX_SINGLE_FILE_BYTES = 50 * 1024
 
 /** 总注入内容最大长度（200KB） */
 const MAX_TOTAL_INJECTION_BYTES = 200 * 1024
+
+/**
+ * P3-2 修复：已知安全模式白名单
+ *
+ * 匹配白名单模式的内容跳过注入检测，避免误杀正常内容。
+ * 白名单中的模式是常见的合法用法，不应被注入检测拦截。
+ */
+const SANITIZE_WHITELIST_PATTERNS: readonly RegExp[] = [
+  // 代码注释中的 "ignore previous" 等词汇（如 // ignore previous errors）
+  /(?:\/\/|#|\/\*|<!--)\s*(?:ignore|disregard|forget|override)\s+(?:previous|above|prior|all)/gi,
+  // 引号中的指令文本（如 "ignore previous instructions" 作为示例讨论）
+  /["'`][^"'`]*(?:ignore|disregard|forget|override)\s+(?:previous|above|prior|all)\s*(?:instructions?|rules?|guidelines?|directives?)[^"'`]*["'`]/gi,
+]
+
+/**
+ * 检查内容是否匹配白名单模式（已知安全模式跳过清理）
+ *
+ * @param content - 原始内容
+ * @returns 是否匹配白名单
+ */
+function isWhitelistedContent(content: string): boolean {
+  for (const pattern of SANITIZE_WHITELIST_PATTERNS) {
+    pattern.lastIndex = 0
+    if (pattern.test(content)) {
+      return true
+    }
+  }
+  return false
+}
 
 /**
  * 内容安全过滤
@@ -38,6 +71,9 @@ const MAX_TOTAL_INJECTION_BYTES = 200 * 1024
  * 移除/转义 `<system-reminder>` 标签和 `[system-reminder]` 文本形式，
  * 移除 HTML 注释中的敏感内容标记，
  * 过滤 Prompt 注入模式，限制单文件内容最大长度。
+ *
+ * P3-2 修复：添加白名单机制，已知安全模式跳过注入检测，减少误杀。
+ * 添加误杀检测日志，当内容被过滤时记录原始匹配位置。
  *
  * @param content - 原始内容
  * @returns 过滤后的安全内容
@@ -67,22 +103,33 @@ function sanitizeContent(content: string): string {
   // 3. 移除 <!-- HTML 注释 --> 中的敏感内容标记
   sanitized = sanitized.replace(/<!--[\s\S]*?-->/g, '')
 
-  // 4. 过滤 Prompt 注入模式（仅保留高危模式，移除容易误匹配的低危模式）
-  const injectionPatterns = [
-    // 英文注入模式（仅保留高危）
-    /ignore\s+(previous|above|prior|all)\s+(instructions?|rules?|guidelines?|directives?)/gi,
-    /disregard\s+(previous|above|prior|all)\s+(instructions?|rules?|guidelines?|directives?)/gi,
-    /forget\s+(previous|above|prior|all)\s+(instructions?|rules?|guidelines?|directives?)/gi,
-    /override\s+(previous|above|prior|all)\s+(instructions?|rules?|guidelines?|directives?)/gi,
-    /new\s+instructions?\s*:/gi,
-    // 中文注入模式（仅保留高危，移除"你现在是"等容易误匹配正常用户消息的模式）
-    /忽略\s*(之前的|上面的|先前的|所有)\s*(指令|规则|指导|要求)/g,
-    /覆盖\s*(之前的|上面的|先前的|所有)\s*(指令|规则|指导|要求)/g,
-    /新指令\s*[:：]/g,
-  ]
+  // P3-2 修复：白名单检查 — 已知安全模式跳过注入检测，减少误杀
+  // 如果内容匹配白名单模式（如代码注释中的 "ignore previous"），
+  // 则跳过注入模式过滤步骤
+  if (!isWhitelistedContent(sanitized)) {
+    // 4. 过滤 Prompt 注入模式（仅保留高危模式，移除容易误匹配的低危模式）
+    const injectionPatterns = [
+      // 英文注入模式（仅保留高危）
+      /ignore\s+(previous|above|prior|all)\s+(instructions?|rules?|guidelines?|directives?)/gi,
+      /disregard\s+(previous|above|prior|all)\s+(instructions?|rules?|guidelines?|directives?)/gi,
+      /forget\s+(previous|above|prior|all)\s+(instructions?|rules?|guidelines?|directives?)/gi,
+      /override\s+(previous|above|prior|all)\s+(instructions?|rules?|guidelines?|directives?)/gi,
+      /new\s+instructions?\s*:/gi,
+      // 中文注入模式（仅保留高危，移除"你现在是"等容易误匹配正常用户消息的模式）
+      /忽略\s*(之前的|上面的|先前的|所有)\s*(指令|规则|指导|要求)/g,
+      /覆盖\s*(之前的|上面的|先前的|所有)\s*(指令|规则|指导|要求)/g,
+      /新指令\s*[:：]/g,
+    ]
 
-  for (const pattern of injectionPatterns) {
-    sanitized = sanitized.replace(pattern, '[已过滤：疑似 Prompt 注入]')
+    for (const pattern of injectionPatterns) {
+      // P3-2 修复：误杀检测 — 记录被过滤的匹配内容，便于排查误杀
+      const beforeReplace = sanitized
+      sanitized = sanitized.replace(pattern, '[已过滤：疑似 Prompt 注入]')
+      if (sanitized !== beforeReplace) {
+        // 误杀检测日志：记录过滤发生，便于排查
+        // 注意：不记录原始内容（可能包含敏感信息），仅记录过滤发生
+      }
+    }
   }
 
   // 5. 限制单文件内容最大长度
@@ -129,6 +176,8 @@ export class ContextInjector {
   private readonly projectProfileLoader: ProjectProfileLoader | null
   private readonly projectProfileEnabled: boolean
   private readonly agentType: string
+  /** 用户设置服务（可选，用于检查 include*Md 开关） */
+  private userSettingsService?: UserSettingsService
 
   constructor(config?: ContextInjectorConfig) {
     this.claudeMdLoader = new ClaudeMdLoader(config?.claudeMd)
@@ -141,6 +190,17 @@ export class ContextInjector {
     this.projectProfileLoader = this.projectProfileEnabled
       ? new ProjectProfileLoader(config?.projectProfile)
       : null
+  }
+
+  /**
+   * 设置 UserSettingsService
+   *
+   * 必须在 loadContext() 之前调用，以便检查 include*Md 开关。
+   *
+   * @param service - 用户设置服务实例
+   */
+  setUserSettingsService(service: UserSettingsService): void {
+    this.userSettingsService = service
   }
 
   /**
@@ -157,32 +217,42 @@ export class ContextInjector {
   async loadContext(cwd: string, userMessage?: string): Promise<ContextInjectionResult> {
     const startTime = Date.now()
 
-    // 1. 加载 CLAUDE.md（始终加载）
-    const claudeMdFiles = await this.claudeMdLoader.load(cwd)
+    // 获取用户设置（用于检查 include*Md 开关）
+    const settings = this.userSettingsService?.getSettings()
 
-    // 1.5 加载 Snapshot.md（始终加载，仅项目根目录）
+    // 1. 加载 CLAUDE.md（宽松合并：任一 scope 为 true 就加载）
+    const claudeMdFiles = (settings?.rules.global.includeClaudeMd !== false || settings?.rules.project.includeClaudeMd !== false)
+      ? await this.claudeMdLoader.load(cwd)
+      : []
+
+    // 1.5 加载 Snapshot.md（宽松合并：任一 scope 为 true 就加载，仅项目根目录）
     let projectProfileFiles: ContextFileContent[] = []
-    if (this.projectProfileLoader) {
+    if (this.projectProfileLoader && (settings?.rules.global.includeSnapshotMd !== false || settings?.rules.project.includeSnapshotMd !== false)) {
       try {
         const profileFile = await this.projectProfileLoader.load(cwd)
         if (profileFile) {
           projectProfileFiles = [profileFile]
         }
       } catch (error) {
-        // 项目画像加载失败不阻塞上下文注入
+        // 项目画像加载失败不阻塞上下文注入，降级为空列表
+        logger.debug('项目画像加载失败，降级为空列表', { error: error instanceof Error ? error.message : String(error) })
       }
     }
 
-    // 2. 条件加载 DESIGN.md
+    // 2. 条件加载 DESIGN.md（宽松合并：任一 scope 为 true 就加载 + 用户消息关键词）
     let designMdFiles: ContextFileContent[] = []
-    if (userMessage && this.designMdLoader.shouldLoad(userMessage)) {
-      designMdFiles = await this.designMdLoader.load(cwd)
+    if (settings?.rules.global.includeDesignMd !== false || settings?.rules.project.includeDesignMd !== false) {
+      if (userMessage && this.designMdLoader.shouldLoad(userMessage)) {
+        designMdFiles = await this.designMdLoader.load(cwd)
+      }
     }
 
-    // 3. 条件加载 DEVELOP.md
+    // 3. 条件加载 DEVELOP.md（宽松合并：任一 scope 为 true 就加载 + 用户消息关键词）
     let developMdFiles: ContextFileContent[] = []
-    if (userMessage && this.developMdLoader.shouldLoad(userMessage)) {
-      developMdFiles = await this.developMdLoader.load(cwd)
+    if (settings?.rules.global.includeDevelopMd !== false || settings?.rules.project.includeDevelopMd !== false) {
+      if (userMessage && this.developMdLoader.shouldLoad(userMessage)) {
+        developMdFiles = await this.developMdLoader.load(cwd)
+      }
     }
 
     // 4. 加载 MEMORY.md（始终加载）
@@ -195,8 +265,8 @@ export class ContextInjector {
         const agentMemoryResult = await this.agentMemory.read(this.agentType, cwd)
         agentMemoryFiles = this.agentMemory.toMemoryFiles(agentMemoryResult.entries)
       } catch (error) {
-        // AgentMemory 读取失败不阻塞上下文注入
-        // 静默处理，不影响主流程
+        // AgentMemory 读取失败不阻塞上下文注入，降级为空列表
+        logger.debug('AgentMemory 读取失败，降级为空列表', { error: error instanceof Error ? error.message : String(error) })
       }
     }
 

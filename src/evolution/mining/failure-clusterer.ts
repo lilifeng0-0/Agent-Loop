@@ -14,9 +14,9 @@
  * @module evolution/mining/failure-clusterer
  */
 
-import type { FeedbackSignal, FeedbackType } from '../../types/feedback'
-import type { ExecutionEvent } from '../../types/context'
-import { createLogger } from '../../utils/logger'
+import type { FeedbackSignal, FeedbackType } from '../../types/feedback.js'
+import type { ExecutionEvent } from '../../types/context.js'
+import { createLogger } from '../../utils/logger.js'
 
 const logger = createLogger('FailureClusterer')
 
@@ -271,21 +271,23 @@ export class FailureClusterer {
     const used = new Set<string>()
 
     for (let i = 0; i < clusters.length; i++) {
-      if (used.has(clusters[i].id)) continue
+      const clusterI = clusters[i]
+      if (!clusterI || used.has(clusterI.id)) continue
 
-      let base = clusters[i]
+      let base = clusterI
       used.add(base.id)
 
       for (let j = i + 1; j < clusters.length; j++) {
-        if (used.has(clusters[j].id)) continue
+        const clusterJ = clusters[j]
+        if (!clusterJ || used.has(clusterJ.id)) continue
 
-        const overlap = this.computeOverlap(base.signature, clusters[j].signature)
+        const overlap = this.computeOverlap(base.signature, clusterJ.signature)
         if (overlap >= this.similarityThreshold) {
           // 合并：取所有信号，更新签名
-          const mergedSignals = [...base.signals, ...clusters[j].signals]
-          const mergedSignature = this.mergeSignatures(base.signature, clusters[j].signature)
+          const mergedSignals = [...base.signals, ...clusterJ.signals]
+          const mergedSignature = this.mergeSignatures(base.signature, clusterJ.signature)
           base = this.buildCluster(mergedSignature, mergedSignals)
-          used.add(clusters[j].id)
+          used.add(clusterJ.id)
         }
       }
 
@@ -371,6 +373,7 @@ export class FailureClusterer {
       ? evidenceTexts.join('；')
       : ''
 
+    if (!dominant) return '未知失败模式'
     const typeLabel = this.getTypeLabel(dominant[0] as FeedbackType)
 
     return `[${typeLabel}] ${evidenceSummary}（共 ${signals.length} 次同类失败）`
@@ -428,7 +431,10 @@ export class FailureClusterer {
     for (const t of types) {
       counts.set(t, (counts.get(t) ?? 0) + 1)
     }
-    return [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0]
+    const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1])
+    const top = sorted[0]
+    if (!top) return types[0] ?? 'task-completed'
+    return top[0]
   }
 
   /**

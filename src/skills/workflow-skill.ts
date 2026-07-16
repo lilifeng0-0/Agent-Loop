@@ -20,9 +20,11 @@
  * @module skills/workflow-skill
  */
 
-import type { SkillId, StrategySkill } from '../types/skill'
-import type { SkillContext, SkillResult, SkillError } from '../types/context'
-import type { ComposeStep } from '../engine/skill-compose'
+import type { SkillId, StrategySkill } from '../types/skill.js'
+import type { SkillContext, SkillResult, SkillError } from '../types/context.js'
+import type { ComposeStep } from '../engine/skill-compose.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('WorkflowSkill')
 
 // ─── 工作流步骤类型 ──────────────────────────────────────────
 
@@ -627,6 +629,7 @@ export class WorkflowSkillInstance implements StrategySkill {
           await new Promise(resolve => setTimeout(resolve, retryDelay))
         }
       } catch (error) {
+        logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
         lastResult = {
           skillId: step.skillId,
           success: false,
@@ -865,6 +868,7 @@ export class WorkflowSkillInstance implements StrategySkill {
         retries: 0,
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       return {
         stepIndex,
         stepType: 'transform',
@@ -1209,17 +1213,17 @@ export const WorkflowTemplates = {
         parallelSteps: [
           {
             type: 'skill',
-            skillId: '' as unknown as import('../types/skill').SkillId,
+            skillId: '' as unknown as import('../types/skill.js').SkillId,
             name: '子任务 A',
           },
           {
             type: 'skill',
-            skillId: '' as unknown as import('../types/skill').SkillId,
+            skillId: '' as unknown as import('../types/skill.js').SkillId,
             name: '子任务 B',
           },
           {
             type: 'skill',
-            skillId: '' as unknown as import('../types/skill').SkillId,
+            skillId: '' as unknown as import('../types/skill.js').SkillId,
             name: '子任务 C',
           },
         ],
@@ -1247,19 +1251,19 @@ export const WorkflowTemplates = {
     steps: [
       {
         type: 'skill',
-        skillId: '' as unknown as import('../types/skill').SkillId,
+        skillId: '' as unknown as import('../types/skill.js').SkillId,
         name: '步骤 1',
         outputMapping: { 'output': 'step1Result' },
       },
       {
         type: 'skill',
-        skillId: '' as unknown as import('../types/skill').SkillId,
+        skillId: '' as unknown as import('../types/skill.js').SkillId,
         name: '步骤 2',
         outputMapping: { 'output': 'step2Result' },
       },
       {
         type: 'skill',
-        skillId: '' as unknown as import('../types/skill').SkillId,
+        skillId: '' as unknown as import('../types/skill.js').SkillId,
         name: '步骤 3',
         outputMapping: { 'output': 'step3Result' },
       },

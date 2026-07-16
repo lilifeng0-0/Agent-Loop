@@ -1,4 +1,4 @@
-# Skill Canvas — CLAUDE.md
+# EvoForge — CLAUDE.md
 
 ## AI 代码修改防 Bug 规范
 

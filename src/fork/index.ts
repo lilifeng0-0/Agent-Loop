@@ -24,11 +24,11 @@ export type {
   ForkStatusEvent,
   AgentLoopState,
   BackgroundTaskInfo,
-} from './types'
+} from './types.js'
 
 // ─── 核心组件 ───────────────────────────────────────────────
 
-export { ForkContextBuilder } from './context-builder'
-export { SubSessionIsolator } from './sub-session-isolator'
-export { CheckpointWriterAgent } from './checkpoint-writer'
-export { ForkAgentManager } from './agent-manager'
+export { ForkContextBuilder } from './context-builder.js'
+export { SubSessionIsolator } from './sub-session-isolator.js'
+export { CheckpointWriterAgent } from './checkpoint-writer.js'
+export { ForkAgentManager } from './agent-manager.js'

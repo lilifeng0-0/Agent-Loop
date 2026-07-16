@@ -1,0 +1,122 @@
+# permission-guard 规则配置
+# 多层权限评估引擎的可配置规则文件
+
+# ─── Hardline 模式：危险命令正则列表 ─────────────────────────────
+# 匹配到这些模式的 bash 命令将被无条件阻止（即使 YOLO 模式）
+# 这些命令具有全局破坏性且不可逆
+hardline_patterns:
+  # 递归强制删除根目录（仅匹配 / 和 /*，不匹配 /tmp 等子目录）
+  - 'rm\s+-rf\s+/\s*$'
+  - 'rm\s+-rf\s+/\*'
+  # 系统关机/重启
+  - '\bshutdown\b'
+  - '\breboot\b'
+  - '\bhalt\b'
+  - '\bpoweroff\b'
+  # 磁盘级破坏
+  - '\bdd\s+if='
+  - '\bmkfs\b'
+  - '\bformat\b'
+  # fork 炸弹
+  - ':\(\)\{\s*:\|:&\s*\}'
+  # 覆盖块设备
+  - '>\s*/dev/sd[a-z]'
+  # 管道执行远程脚本
+  - '(wget|curl)\s+.*\|\s*(ba)?sh'
+  # Windows 危险命令
+  - '\bdel\s+/[sfq]\b'
+  - '\brd\s+/[sfq]\b'
+  - '\bformat\s+[A-Za-z]:'
+  # 清空关键文件
+  - '>\s*/etc/passwd'
+  - '>\s*/etc/shadow'
+  - '>\s*/etc/sudoers'
+
+# ─── 危险路径正则列表 ─────────────────────────────────────────
+# 对 write/edit/bash 工具检测目标路径，匹配到需确认
+# 这些路径包含敏感配置或安全凭据
+dangerous_paths:
+  # 系统配置目录
+  - '^/etc/'
+  # SSH 密钥目录
+  - '^~/\.ssh/'
+  - '^/home/[^/]+/\.ssh/'
+  # 应用安全配置
+  - '^~/\.hermes/\.env'
+  - '^/home/[^/]+/\.hermes/\.env'
+  # 凭据文件
+  - '\.netrc$'
+  - '\.pgpass$'
+  - '\.env$'
+  - '\.credentials\.json$'
+  - '\.htpasswd$'
+  # 关键配置文件
+  - 'config\.yaml$'
+  - 'config\.yml$'
+  - 'docker-compose\.ya?ml$'
+  # Shell RC 文件（可注入恶意代码）
+  - '\.bashrc$'
+  - '\.zshrc$'
+  - '\.profile$'
+  - '\.bash_profile$'
+  - '\.bash_login$'
+  # CI/CD 配置
+  - '\.github/workflows/.*\.ya?ml$'
+  - '\.gitlab-ci\.yml$'
+  - 'Jenkinsfile$'
+  # 权限提升相关
+  - '^/etc/sudoers'
+  - '^/etc/sudoers\.d/'
+
+# ─── 幂等工具列表 ─────────────────────────────────────────────
+# 这些工具重复执行不会产生副作用，在 auto 模式下可自动放行
+idempotent_tools:
+  - read
+  - Read
+  - read_file
+  - glob
+  - Glob
+  - grep
+  - Grep
+  - search_files
+  - list_directory
+  - head
+  - cat
+  - get_tool_info
+  - list_tools
+  - which
+  - where
+  - type
+  - pwd
+  - echo
+  - env
+  - printenv
+  - whoami
+  - date
+  - uname
+
+# ─── 关键文件扩展名列表 ─────────────────────────────────────────
+# 写入这些扩展名的文件被视为高爆炸半径操作
+critical_extensions:
+  # 密钥和证书
+  - .pem
+  - .key
+  - .p12
+  - .pfx
+  - .jks
+  - .keystore
+  - .pub
+  # 安全凭据
+  - .env
+  - .credentials
+  - .netrc
+  - .pgpass
+  - .htpasswd
+  # SSH 相关
+  - .ssh
+  # 系统配置
+  - .sudoers
+  # 加密相关
+  - .gpg
+  - .asc
+  - .sig

@@ -7,6 +7,9 @@
  * 安全机制：
  * - 危险命令黑名单：拒绝执行 rm -rf、curl|bash 等高危命令
  * - 命令白名单：白名单内的命令可直接执行，无需确认
+ * - 命令注入检测：检测 &&、||、;、换行符等命令链接操作符（P0-4）
+ * - Windows 平台特殊处理：额外检测 &、^ 等 cmd.exe 注入操作符（P0-4）
+ * - 环境变量泄露防护：env/printenv 从白名单移除，输出过滤敏感值（P1-7）
  * - 用户确认：白名单外的命令标记 requiresConfirmation，需用户确认
  * - 审计日志：每次执行前记录命令、工作目录和时间戳
  *
@@ -17,10 +20,13 @@ import { exec, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
-import { createLogger } from '../utils/logger'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
+import { createLogger } from '../utils/logger.js'
 import { truncateOutput } from '../utils/truncate.js'
-import { getConfig } from '../config/loader'
+import { getConfig } from '../config/loader.js'
+import { PATHS } from '../config/index.js'
+import type { ExecutionRouter } from '../sandbox/execution-router.js'
+import type { ExecutionContext, ExecutionResult } from '../sandbox/types.js'
 
 const logger = createLogger('BashTool')
 
@@ -63,6 +69,22 @@ const DANGEROUS_COMMAND_PATTERNS: RegExp[] = [
   /crontab\s+-r/i,                                              // 删除所有 cron 任务
   /python3?\s+-c/i,                                             // Python 内联代码执行
   /node\s+-e/i,                                                 // Node.js 内联代码执行
+  // ─── 编码绕过检测 ─────────────────────────────────
+  // 攻击者可通过编码命令绕过黑名单检查
+  /\bbase64\b.*\|\s*(ba)?sh/i,                                 // base64 解码后管道到 shell
+  /\bxxd\s+-r/i,                                                // xxd 反向解码（hex→二进制）
+  /\bprintf\s+.*\\x/i,                                          // printf 十六进制转义
+  /\becho\s+.*\\x[0-9a-f]{2}/i,                                // echo 十六进制转义
+  // ─── 解释器内联执行黑名单扩展 ─────────────────────
+  /\bperl\s+(-e|--eval)\b/i,                                    // Perl 内联代码执行
+  /\bruby\s+(-e|--eval)\b/i,                                    // Ruby 内联代码执行
+  /\bphp\s+(-r|--run)\b/i,                                      // PHP 内联代码执行
+  /\bbash\s+-c\b/i,                                             // bash -c 内联执行
+  /\bsh\s+-c\b/i,                                               // sh -c 内联执行
+  // ─── Windows 危险前缀 ─────────────────────────────
+  /\bcmd\s+\/c\b/i,                                             // cmd /c 执行命令
+  /\bpowershell\b/i,                                            // PowerShell 执行
+  /\bpwsh\b/i,                                                  // PowerShell Core 执行
 ]
 
 /**
@@ -95,8 +117,8 @@ const ALLOWED_COMMAND_PREFIXES: string[] = [
   'diff',
   'which',
   'whoami',
-  'env',
-  'printenv',
+  // P1-7 修复：env/printenv 已从白名单移除，因为可泄露敏感环境变量
+  // 如需执行 env/printenv，需用户确认，且输出会经过敏感信息过滤
   'date',
   'df',
   'du',
@@ -116,6 +138,39 @@ const ALLOWED_COMMAND_PREFIXES: string[] = [
   'make',
   'cmake',
   'dotnet',
+]
+
+/**
+ * P1-7 修复：环境变量输出命令集合
+ *
+ * 这些命令可输出环境变量内容，需要对其输出进行敏感信息过滤。
+ * 即使从白名单移除后需要用户确认，仍需在输出层面过滤敏感值，
+ * 防止用户确认后泄露 API Key、Token 等敏感信息。
+ */
+const ENV_COMMANDS: ReadonlySet<string> = new Set([
+  'env',
+  'printenv',
+  'set',
+  'export',
+])
+
+/**
+ * P1-7 修复：敏感环境变量名模式
+ *
+ * 匹配包含以下关键词的环境变量名，其值将被遮蔽显示。
+ * 使用不区分大小写的匹配，覆盖常见的敏感变量命名模式。
+ */
+const SENSITIVE_ENV_VAR_PATTERNS: RegExp[] = [
+  /key/i,           // API_KEY, ACCESS_KEY, SECRET_KEY
+  /secret/i,        // CLIENT_SECRET, APP_SECRET
+  /password/i,      // PASSWORD, DB_PASSWORD
+  /passwd/i,        // PASSWD, DB_PASSWD
+  /token/i,         // TOKEN, ACCESS_TOKEN, AUTH_TOKEN
+  /auth/i,          // AUTH, AUTHORIZATION
+  /credential/i,    // CREDENTIALS, AWS_CREDENTIAL
+  /private/i,       // PRIVATE_KEY, PRIVATE_TOKEN
+  /session/i,       // SESSION_KEY, SESSION_SECRET
+  /cookie/i,        // COOKIE_SECRET, COOKIE_KEY
 ]
 
 /**
@@ -203,6 +258,77 @@ const SHELL_EXPANSION_PATTERNS: RegExp[] = [
 ]
 
 /**
+ * 命令链接/注入检测模式
+ *
+ * P0-4 修复：检测命令链接操作符（&&、||、;）和换行符，
+ * 这些操作符允许在白名单命令后追加任意命令，
+ * 是命令注入的主要途径。
+ *
+ * 例如：`git status && rm -rf /` 会通过白名单检查（第一个词是 git），
+ * 但 && 后的 rm -rf / 是危险的注入命令。
+ */
+const COMMAND_INJECTION_PATTERNS: RegExp[] = [
+  /&&/,              // 命令链接（AND）：cmd1 && cmd2
+  /\|\|/,            // 命令链接（OR）：cmd1 || cmd2
+  /;/,               // 命令分隔符：cmd1 ; cmd2
+  /\n/,              // 换行符（可开始新命令）
+  /\r/,              // 回车符
+]
+
+/**
+ * Windows 平台额外危险注入模式
+ *
+ * P0-4 修复：Windows 上 cmd.exe 有额外的命令链接语法，
+ * 且 needsShell() 始终返回 true，所有命令都经过 shell 解释器，
+ * 因此需要更严格的注入检测。
+ */
+const WINDOWS_EXTRA_INJECTION_PATTERNS: RegExp[] = [
+  /&/,               // & 在 cmd.exe 中是命令分隔符（类似 ;）
+  /\^/,              // ^ 是 cmd.exe 的转义字符，可用于绕过检测
+]
+
+/**
+ * 命令复杂度限制常量
+ *
+ * 限制管道、重定向、子 shell 嵌套深度，
+ * 防止攻击者通过深度嵌套绕过安全检查。
+ */
+const MAX_PIPE_DEPTH = 3          // 最大管道嵌套深度
+const MAX_REDIRECT_DEPTH = 3      // 最大重定向嵌套深度
+const MAX_SUBSHELL_DEPTH = 2      // 最大子 shell 嵌套深度
+
+/**
+ * 检查命令复杂度是否超过限制
+ *
+ * 统计管道（|）、重定向（> >> <）和子 shell（$() ``）的嵌套深度，
+ * 超过限制时返回错误描述。
+ *
+ * @param command 待检查的命令
+ * @returns 超限描述，未超限返回 null
+ */
+function checkCommandComplexity(command: string): string | null {
+  // 统计管道深度
+  const pipeCount = (command.match(/\|/g) ?? []).length
+  if (pipeCount > MAX_PIPE_DEPTH) {
+    return `管道嵌套深度 ${pipeCount} 超过限制 ${MAX_PIPE_DEPTH}`
+  }
+
+  // 统计重定向深度
+  const redirectCount = (command.match(/>>?>/g) ?? []).length + (command.match(/</g) ?? []).length
+  if (redirectCount > MAX_REDIRECT_DEPTH) {
+    return `重定向嵌套深度 ${redirectCount} 超过限制 ${MAX_REDIRECT_DEPTH}`
+  }
+
+  // 统计子 shell 嵌套深度
+  const subshellCount = (command.match(/\$\(/g) ?? []).length + (command.match(/`/g) ?? []).length / 2
+  if (subshellCount > MAX_SUBSHELL_DEPTH) {
+    return `子 shell 嵌套深度 ${subshellCount} 超过限制 ${MAX_SUBSHELL_DEPTH}`
+  }
+
+  return null
+}
+
+/**
  * 检查白名单命令的参数是否访问敏感路径
  *
  * @param command 待检查的命令
@@ -230,6 +356,83 @@ function checkShellExpansion(command: string): RegExp | null {
     }
   }
   return null
+}
+
+/**
+ * 检查命令是否包含命令链接/注入操作符
+ *
+ * P0-4 修复：检测命令链接操作符（&&、||、;）和换行符，
+ * 这些操作符允许在白名单命令后追加任意命令。
+ *
+ * 在 Windows 平台上，额外检测 & 和 ^ 字符，
+ * 因为 cmd.exe 使用 & 作为命令分隔符，^ 作为转义字符。
+ *
+ * @param command 待检查的命令
+ * @returns 匹配到的注入模式及描述，未匹配返回 null
+ */
+function checkCommandInjection(command: string): { pattern: RegExp; description: string } | null {
+  // 检查通用命令注入模式
+  for (const pattern of COMMAND_INJECTION_PATTERNS) {
+    if (pattern.test(command)) {
+      return { pattern, description: `命令链接/注入操作符（${pattern.source}）` }
+    }
+  }
+
+  // Windows 平台额外检查
+  if (process.platform === 'win32') {
+    for (const pattern of WINDOWS_EXTRA_INJECTION_PATTERNS) {
+      if (pattern.test(command)) {
+        return { pattern, description: `Windows 平台命令注入操作符（${pattern.source}）` }
+      }
+    }
+  }
+
+  return null
+}
+
+/**
+ * 过滤环境变量输出中的敏感信息
+ *
+ * P1-7 修复：对 env/printenv/set/export 等命令的输出进行过滤，
+ * 将包含敏感关键词的环境变量值完全遮蔽。
+ *
+ * 过滤逻辑：
+ * - 逐行解析输出，识别 KEY=VALUE 格式
+ * - 检查 KEY 是否匹配敏感环境变量模式
+ * - 匹配时，将 VALUE 完全替换为 ****（不保留任何原始字符）
+ * - 非敏感变量保持原样输出
+ *
+ * @param output 命令原始输出
+ * @param command 执行的命令（用于判断是否需要过滤）
+ * @returns 过滤后的输出
+ */
+function filterSensitiveEnvOutput(output: string, command: string): string {
+  // 判断是否为环境变量输出命令
+  const firstWord = command.trimStart().split(/\s+/)[0]?.toLowerCase() ?? ''
+  if (!ENV_COMMANDS.has(firstWord)) {
+    return output
+  }
+
+  // 记录审计日志：env/printenv 命令的输出正在被过滤
+  logger.info(`P1-7: 环境变量命令 ${firstWord} 的输出正在过滤敏感信息`)
+
+  return output
+    .split('\n')
+    .map(line => {
+      // 匹配 KEY=VALUE 格式（环境变量标准输出格式）
+      const eqIndex = line.indexOf('=')
+      if (eqIndex === -1) return line
+
+      const key = line.substring(0, eqIndex)
+
+      // 检查变量名是否匹配敏感模式
+      const isSensitive = SENSITIVE_ENV_VAR_PATTERNS.some(pattern => pattern.test(key))
+      if (!isSensitive) return line
+
+      // 完全遮蔽敏感值：不保留任何原始字符，防止部分泄露
+      return `${key}=****`
+    })
+    .join('\n')
 }
 
 /**
@@ -335,12 +538,7 @@ let auditLogPath: string | undefined
  * 确保 bash 工具的审计日志默认持久化到 JSONL 文件。
  */
 ;(() => {
-  try {
-    const { PATHS } = require('../config')
-    auditLogPath = path.join(PATHS.DATA_DIR, 'bash-audit.jsonl')
-  } catch {
-    // 配置模块不可用时，不设置默认路径
-  }
+  auditLogPath = path.join(PATHS.DATA_DIR, 'bash-audit.jsonl')
 })()
 
 /**
@@ -471,6 +669,12 @@ function isAllowedCommand(command: string): boolean {
  *
  * 执行 shell 命令并返回 stdout + stderr 输出。
  * 属于写操作，不并发安全。
+ *
+ * 沙箱分流集成：
+ * - 设置 executionRouter 后，安全检查通过后通过 ExecutionRouter 路由命令
+ * - hookRunMode=local 时行为与修改前完全一致（本地执行）
+ * - hookRunMode=sandbox 时根据命令可沙箱化判断结果路由到沙箱或本地
+ * - 未设置 executionRouter 时保持原有直接执行行为
  */
 export class BashTool implements ToolExecutor {
   name = 'bash'
@@ -483,6 +687,27 @@ export class BashTool implements ToolExecutor {
       timeout: { type: 'number', description: '超时时间（毫秒），默认 120000' },
     },
     required: ['command'],
+  }
+
+  /** 执行路由器（可选，设置后启用沙箱分流） */
+  private executionRouter: ExecutionRouter | null = null
+
+  /**
+   * 设置执行路由器
+   *
+   * 设置后，安全检查通过的命令将通过 ExecutionRouter 路由执行，
+   * 根据 hookRunMode 和命令可沙箱化判断结果决定在沙箱还是本地执行。
+   * 未设置时保持原有直接执行行为。
+   *
+   * @param router - 执行路由器实例，传入 null 关闭沙箱分流
+   */
+  setExecutionRouter(router: ExecutionRouter | null): void {
+    this.executionRouter = router
+    if (router) {
+      logger.info('BashTool: 执行路由器已设置，启用沙箱分流')
+    } else {
+      logger.info('BashTool: 执行路由器已移除，恢复直接执行')
+    }
   }
 
   async execute(input: Record<string, unknown>, context: ToolExecutionContext): Promise<ToolExecutionResult> {
@@ -536,7 +761,21 @@ export class BashTool implements ToolExecutor {
       }
     }
 
-    // 3. Shell 变量展开/命令替换检测：可能绕过黑名单检查
+    // 3. P0-4 修复：命令注入检测（&&、||、;、换行符等命令链接操作符）
+    // 这些操作符允许在白名单命令后追加任意命令，是命令注入的主要途径
+    const injectionResult = checkCommandInjection(command)
+    if (injectionResult) {
+      logAudit({ command, cwd: context.workingDirectory, result: 'needs_confirmation' })
+      return {
+        success: false,
+        output: `安全提示：命令包含${injectionResult.description}，可能用于命令注入，需要用户确认 — ${command}`,
+        isError: true,
+        requiresConfirmation: true,
+        duration: Date.now() - startTime,
+      }
+    }
+
+    // 4. Shell 变量展开/命令替换检测：可能绕过黑名单检查
     const expansionPattern = checkShellExpansion(command)
     if (expansionPattern) {
       logAudit({ command, cwd: context.workingDirectory, result: 'needs_confirmation' })
@@ -549,9 +788,29 @@ export class BashTool implements ToolExecutor {
       }
     }
 
-    // 4. 审计日志：记录允许执行的命令
+    // 5. 命令复杂度检查：管道/重定向/子shell 嵌套深度限制
+    const complexityError = checkCommandComplexity(command)
+    if (complexityError) {
+      logAudit({ command, cwd: context.workingDirectory, result: 'denied' })
+      return {
+        success: false,
+        output: `安全错误：命令复杂度超限（${complexityError}），拒绝执行 — ${command}`,
+        isError: true,
+        duration: Date.now() - startTime,
+      }
+    }
+
+    // 6. 审计日志：记录允许执行的命令
     logAudit({ command, cwd: context.workingDirectory, result: 'allowed' })
 
+    // ─── 沙箱分流执行 ──────────────────────────────────────
+    // 设置 executionRouter 后，通过路由器执行命令
+    // hookRunMode=local 时路由器内部走本地执行，行为与修改前完全一致
+    if (this.executionRouter) {
+      return this.executeViaRouter(command, context, timeout, startTime)
+    }
+
+    // ─── 直接执行（无路由器时保持原有行为） ──────────────────
     try {
       let stdout: string
       let stderr: string
@@ -560,17 +819,31 @@ export class BashTool implements ToolExecutor {
       // 对于包含管道、重定向等 shell 特性的命令，保留 exec() 但已有安全检查保护
       if (needsShell(command)) {
         // 需要 shell 特性的命令使用 exec()，已有黑名单/白名单/shell展开检查保护
-        const result = await execAsync(command, {
+        // P2 修复（D5）：Windows 上指定 shell 和编码，避免 cmd.exe 输出乱码或空结果
+        let effectiveCommand = command
+        const execOptions: import('node:child_process').ExecOptions = {
           cwd: context.workingDirectory,
           timeout,
           maxBuffer: 10 * 1024 * 1024, // 10MB 缓冲区
-        })
+        }
+        if (process.platform === 'win32') {
+          // Windows 上使用 cmd.exe /c 执行，并指定 UTF-8 编码
+          // Node.js exec() 的 encoding 选项指定输出编码，默认为 'utf8'
+          // 但 Windows cmd.exe 的代码页可能不是 UTF-8，需要通过 chcp 命令切换
+          execOptions.shell = 'cmd.exe'
+          // 设置 chcp 65001 确保输出为 UTF-8（Windows 默认代码页可能为 GBK/CP936）
+          effectiveCommand = `chcp 65001 >nul && ${effectiveCommand}`
+        }
+        const result = await execAsync(effectiveCommand, execOptions)
         stdout = result.stdout
         stderr = result.stderr
       } else {
         // 简单命令使用 execFile()，避免 shell 解析，从根本上消除命令注入风险
         const parts = command.trimStart().split(/\s+/)
         const cmd = parts[0]
+        if (!cmd) {
+          throw new Error('Invalid command: empty command after parsing')
+        }
         const args = parts.slice(1)
         const result = await execFileAsync(cmd, args, {
           cwd: context.workingDirectory,
@@ -596,6 +869,9 @@ export class BashTool implements ToolExecutor {
         output = '（命令执行成功，无输出）'
       }
 
+      // P1-7 修复：对环境变量命令的输出进行敏感信息过滤
+      output = filterSensitiveEnvOutput(output, command)
+
       // 截断超长输出
       output = truncateOutput(output, context.maxOutputLength)
 
@@ -604,8 +880,10 @@ export class BashTool implements ToolExecutor {
         output,
         isError: false,
         duration: Date.now() - startTime,
+        executionPath: 'local',
       }
     } catch (error: unknown) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const execError = error as NodeJS.ErrnoException & {
         stdout?: string
         stderr?: string
@@ -632,7 +910,13 @@ export class BashTool implements ToolExecutor {
       } else {
         // 其他执行错误
         if (errorOutput) errorOutput += '\n'
-        errorOutput += `错误：命令执行失败（退出码 ${execError.code ?? 'unknown'}）`
+        // 退出码提取优先级：error.status > error.code(数字) > 默认 'unknown'
+        const numericExitCode = typeof (execError as any).status === 'number'
+          ? (execError as any).status
+          : typeof execError.code === 'number'
+            ? execError.code
+            : undefined
+        errorOutput += `错误：命令执行失败（退出码 ${numericExitCode ?? 'unknown'}）`
         if (execError.message && !execError.stderr) {
           errorOutput += `\n${execError.message}`
         }
@@ -646,6 +930,115 @@ export class BashTool implements ToolExecutor {
         output: errorOutput,
         isError: true,
         duration: Date.now() - startTime,
+        executionPath: 'local',
+      }
+    }
+  }
+
+  /**
+   * 通过 ExecutionRouter 路由执行命令
+   *
+   * 安全检查通过后，将命令交给 ExecutionRouter 决定执行路径：
+   * - hookRunMode=local → 本地执行（行为与直接执行一致）
+   * - hookRunMode=sandbox + 可沙箱化 → 沙箱执行
+   * - hookRunMode=sandbox + 不可沙箱化 → 回退本地执行
+   *
+   * 保留 truncateOutput() 和 filterSensitiveEnvOutput() 后处理逻辑。
+   *
+   * @param command - 要执行的命令
+   * @param context - 工具执行上下文
+   * @param timeout - 超时时间（毫秒）
+   * @param startTime - 执行开始时间戳
+   * @returns 工具执行结果（包含 executionPath 和 fallbackReason）
+   */
+  private async executeViaRouter(
+    command: string,
+    context: ToolExecutionContext,
+    timeout: number,
+    startTime: number,
+  ): Promise<ToolExecutionResult> {
+    try {
+      const execContext: ExecutionContext = {
+        workingDirectory: context.workingDirectory,
+        timeout,
+      }
+
+      const result: ExecutionResult = await this.executionRouter!.routeCommand(command, execContext)
+
+      // 合并 stdout 和 stderr
+      let output = ''
+      if (result.stdout) {
+        output += result.stdout
+      }
+      if (result.stderr) {
+        if (output) output += '\n'
+        output += result.stderr
+      }
+
+      const success = result.exitCode === 0
+
+      if (success) {
+        // 成功执行
+        if (!output) {
+          output = '（命令执行成功，无输出）'
+        }
+
+        // P1-7 修复：对环境变量命令的输出进行敏感信息过滤
+        output = filterSensitiveEnvOutput(output, command)
+
+        // 截断超长输出
+        output = truncateOutput(output, context.maxOutputLength)
+
+        return {
+          success: true,
+          output,
+          isError: false,
+          duration: Date.now() - startTime,
+          executionPath: result.executionPath,
+          fallbackReason: result.fallbackReason,
+        }
+      }
+
+      // 执行失败（非零退出码）
+      // 判断是否为超时：路由器内部 exec 超时后 exitCode 为非零
+      const isTimeout = result.exitCode !== 0 && result.duration >= timeout
+
+      if (!output) {
+        output = ''
+      }
+
+      if (isTimeout) {
+        if (output) output += '\n'
+        output += `错误：命令执行超时（${timeout}ms），已终止`
+      } else {
+        if (output) output += '\n'
+        output += `错误：命令执行失败（退出码 ${result.exitCode}）`
+      }
+
+      // P1-7 修复：对环境变量命令的输出进行敏感信息过滤
+      output = filterSensitiveEnvOutput(output, command)
+
+      // 截断超长输出
+      output = truncateOutput(output, context.maxOutputLength)
+
+      return {
+        success: false,
+        output,
+        isError: true,
+        duration: Date.now() - startTime,
+        executionPath: result.executionPath,
+        fallbackReason: result.fallbackReason,
+      }
+    } catch (error) {
+      // 路由器异常（如沙箱管理器严重错误），返回降级结果
+      logger.warn('路由执行失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
+      return {
+        success: false,
+        output: `错误：命令路由执行失败（${error instanceof Error ? error.message : String(error)}）`,
+        isError: true,
+        duration: Date.now() - startTime,
+        executionPath: 'local-fallback',
+        fallbackReason: 'sandbox_unavailable',
       }
     }
   }

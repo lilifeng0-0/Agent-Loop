@@ -91,6 +91,12 @@
   --color-tab-inactive: #27272a;   /* Tab 未激活背景 */
   --color-text-on-accent: #ffffff;  /* 强调色上的文字 */
 
+  /* 终端色 */
+  --color-terminal-bg: #0d1117;    /* 终端输出区背景 */
+  --color-terminal-text: #c9d1d9;  /* 终端输出区文本 */
+  --color-terminal-command: #58a6ff; /* 终端命令回显 */
+  --color-terminal-error: #f85149; /* 终端错误输出 */
+
   /* ---- 排版系统 ---- */
   /* 字体族 */
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -146,6 +152,18 @@
   --transition-base: 150ms ease;
   --transition-slow: 250ms ease;
   --transition-spring: 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  --transition-edge-flow: 0.6s;
+  --transition-node-breathe: 2.5s;
+  --transition-node-hover: 200ms;
+  --transition-status-pulse: 2s;
+  --transition-edge-dissolve: 1s;
+  --particle-duration: 1.8s;
+  --particle-stagger: 0.6s;
+  --color-electron: #F0F8FF;           /* 电子粒子颜色 — Alice Blue 冰冷蓝白 */
+  --color-electron-glow: #D6EEFF;      /* 电子粒子辉光色 — 略偏蓝的柔和光晕 */
+
+  /* ---- 动效开关 ---- */
+  --animation-enabled: 1;
 
   /* ---- 加载状态 ---- */
   --loading-spinner-duration: 1s;
@@ -179,6 +197,23 @@ html, body, #root {
 
 /* ---- ReactFlow 样式覆盖（深色主题）---- */
 .react-flow__background { background-color: var(--color-canvas) !important; }
+
+/* 框选矩形样式 */
+.react-flow__selection {
+  background: rgba(97, 95, 255, 0.08) !important;
+  border: 1px solid rgba(97, 95, 255, 0.4) !important;
+  border-radius: 2px;
+}
+
+/* 选中节点高亮边框 — 使用更具体的选择器避免 !important 覆盖呼吸灯动画 */
+.react-flow__node.selected > .node-card {
+  box-shadow: 0 0 0 2px var(--color-accent), 0 0 8px var(--color-accent-muted);
+}
+/* 选中且呼吸中的节点 — 保留呼吸灯效果，叠加选中边框 */
+.react-flow__node.selected > .node-card.node-breathing {
+  box-shadow: 0 0 0 2px var(--color-accent), 0 0 8px var(--color-accent-muted), 0 0 12px var(--color-accent-muted);
+}
+
 .react-flow__minimap {
   background-color: var(--color-panel) !important;
   border: 1px solid var(--color-border) !important;
@@ -198,38 +233,128 @@ html, body, #root {
 .react-flow__controls-button:hover { background-color: var(--color-surface) !important; }
 
 /* ---- 动画关键帧 ---- */
+
+/* 连线 hover 呼吸灯效果 */
+@keyframes edgeHoverBreath {
+  0%, 100% {
+    stroke-opacity: 0.7;
+    stroke-width: 1.5;
+  }
+  50% {
+    stroke-opacity: 1;
+    stroke-width: 2.5;
+  }
+}
+
+/* 节点删除粒子特效 */
+@keyframes particleBurst {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--px), var(--py)) scale(0.3);
+  }
+}
+
+.node-delete-particle {
+  position: fixed;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 1000;
+  animation: particleBurst 500ms ease-out forwards;
+}
+
+/* 连线删除 — 电弧消散动画 */
+/* 阶段1：短路闪烁 — 连线快速明灭，模拟电弧断开 */
+@keyframes edgeArcFlicker {
+  0% { opacity: 1; filter: none; }
+  12% { opacity: 0.15; filter: brightness(2); }
+  24% { opacity: 0.9; filter: brightness(1.5); }
+  36% { opacity: 0.1; filter: brightness(2.5); }
+  48% { opacity: 0.85; filter: brightness(1.3); }
+  60% { opacity: 0.2; filter: brightness(2); }
+  72% { opacity: 0.7; filter: brightness(1.6); }
+  84% { opacity: 0.15; filter: brightness(2.2); }
+  100% { opacity: 0.3; filter: brightness(1.8); }
+}
+
+.edge-arc-dissolve {
+  animation: edgeArcFlicker calc(0.25s * var(--animation-enabled, 1)) steps(1, end) forwards !important;
+}
+
+/* 阶段2：电火花 — 从连线路径飞溅的细小火花 */
+@keyframes sparkFly {
+  0% {
+    transform: translate(0, 0) scale(1);
+    opacity: 1;
+    box-shadow: 0 0 2px rgba(255, 255, 255, 1), 0 0 4px rgba(0, 200, 240, 0.8);
+  }
+  40% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translate(var(--spark-x), var(--spark-y)) scale(0);
+    opacity: 0;
+  }
+}
+
+.edge-delete-spark {
+  border-radius: 50%;
+  background: rgba(220, 245, 255, 1);
+  box-shadow: 0 0 2px rgba(255, 255, 255, 0.9), 0 0 5px rgba(0, 200, 240, 0.6);
+  animation: sparkFly calc(0.45s * var(--animation-enabled, 1)) ease-out forwards;
+  pointer-events: none;
+}
+
 @keyframes nodePulse {
   0%, 100% { box-shadow: 0 0 0 1px var(--color-accent), 0 0 4px var(--color-accent-muted); }
-  50% { box-shadow: 0 0 0 1px var(--color-accent), 0 0 12px var(--color-accent-muted); }
+  50% { box-shadow: 0 0 0 1px var(--color-accent), 0 0 8px var(--color-accent-muted); }
 }
-.node-active { animation: nodePulse 2s ease-in-out infinite; }
+.node-active { animation: nodePulse calc(var(--transition-node-breathe) * var(--animation-enabled)) cubic-bezier(0.4, 0, 0.6, 1) infinite; }
 
 @keyframes flowDash { to { stroke-dashoffset: -20; } }
-.edge-flowing { stroke-dasharray: 5 5; animation: flowDash 0.5s linear infinite; }
+.edge-flowing { stroke-dasharray: 5 5; animation: flowDash calc(var(--transition-edge-flow) * var(--animation-enabled)) linear infinite; }
 
-/* 呼吸灯动画 — 运行中节点（增强可见度） */
+/* 连线 hover 呼吸灯 — 仅非流动状态的连线 */
+.react-flow__edge:not(.react-flow__edge-selected):hover > path.react-flow__edge-path {
+  stroke: var(--color-accent) !important;
+  animation: edgeHoverBreath calc(var(--transition-node-breathe) * var(--animation-enabled)) cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  cursor: pointer;
+}
+
+/* 已选中连线的 hover 效果（不需要呼吸灯，仅变色） */
+.react-flow__edge.react-flow__edge-selected:hover > path.react-flow__edge-path {
+  stroke: var(--color-accent) !important;
+  cursor: pointer;
+}
+
+/* 呼吸灯动画 — 运行中节点（优化：移除 filter:brightness，改用 opacity+box-shadow GPU 加速） */
 @keyframes nodeBreathing {
   0%, 100% {
-    filter: brightness(0.88);
+    opacity: 0.88;
     box-shadow: 0 0 6px rgba(97, 95, 255, 0.3), 0 0 0 1px rgba(97, 95, 255, 0.2);
     border-color: rgba(97, 95, 255, 0.3);
     background: var(--color-surface);
   }
   50% {
-    filter: brightness(1.2);
+    opacity: 1;
     box-shadow: 0 0 16px rgba(97, 95, 255, 0.5), 0 0 32px rgba(97, 95, 255, 0.2), 0 0 0 1px rgba(97, 95, 255, 0.6);
     border-color: rgba(97, 95, 255, 0.6);
     background: color-mix(in srgb, var(--color-surface) 92%, var(--color-accent));
   }
 }
-.node-breathing { animation: nodeBreathing 2.5s ease-in-out infinite; }
+.node-breathing { animation: nodeBreathing calc(var(--transition-node-breathe) * var(--animation-enabled)) cubic-bezier(0.4, 0, 0.6, 1) infinite; }
 /* 当 node-breathing 和 node-active 同时存在时，breathing 优先 */
-.node-breathing.node-active { animation: nodeBreathing 2.5s ease-in-out infinite; }
+.node-breathing.node-active { animation: nodeBreathing calc(var(--transition-node-breathe) * var(--animation-enabled)) cubic-bezier(0.4, 0, 0.6, 1) infinite; }
 
-/* 电子流辉光脉冲 */
+/* 电子流辉光脉冲 — Alice Blue 冰冷蓝白色 */
 @keyframes electronGlow {
-  0%, 100% { opacity: 0.7; }
-  50% { opacity: 1; }
+  0%, 100% { opacity: 0.7; filter: drop-shadow(0 0 2px var(--color-electron-glow)); }
+  50% { opacity: 1; filter: drop-shadow(0 0 6px var(--color-electron-glow)); }
 }
 
 @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
@@ -245,7 +370,7 @@ html, body, #root {
 
 /* 状态指示灯脉冲动画（替代 Tailwind animate-pulse） */
 @keyframes statusPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
-.status-pulse { animation: statusPulse 2s ease-in-out infinite; }
+.status-pulse { animation: statusPulse calc(var(--transition-status-pulse) * var(--animation-enabled)) cubic-bezier(0.4, 0, 0.6, 1) infinite; }
 
 /* 旋转动画（Sparkle 图标旋转） */
 @keyframes spin {
@@ -272,11 +397,56 @@ html, body, #root {
   50% { box-shadow: 0 0 12px var(--color-accent-muted), 0 0 20px var(--color-accent-subtle); }
 }
 
+/* 话题分离遮罩动画 */
+@keyframes splitOverlayFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes splitOverlayFadeOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/* 撤销图标淡入 */
+@keyframes undoIconFadeIn {
+  from { opacity: 0; transform: translateX(-4px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+/* ---- 迁移自 JS 注入的动画样式 ---- */
+
+/* 来源：InterceptionPointNode.tsx — 拦截点脉冲光圈 */
+@keyframes ip-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.4); }
+  70% { box-shadow: 0 0 0 8px rgba(59, 130, 246, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
+}
+
+/* 来源：InterceptionPointNode.tsx — 拦截点指示点脉冲 */
+@keyframes ip-dot-pulse {
+  0% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.6); opacity: 0.6; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* 来源：InterceptionPointNode.tsx — 拦截点闪烁 */
+@keyframes ip-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+/* 来源：DataFlowEdge.tsx — 数据流标签淡入 */
+@keyframes dataflow-fadein {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.9); }
+  100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
 /* 加载状态工具类 */
-.loading-spin { animation: spin var(--loading-spinner-duration) linear infinite; }
-.loading-shimmer { animation: shimmer var(--loading-shimmer-duration) ease-in-out infinite; }
-.loading-bar { animation: loadingBar 1.8s ease-in-out infinite; }
-.loading-pulse-glow { animation: pulseGlow 1.5s ease-in-out infinite; }
+.loading-spin { animation: spin calc(var(--loading-spinner-duration) * var(--animation-enabled)) linear infinite; }
+.loading-shimmer { animation: shimmer calc(var(--loading-shimmer-duration) * var(--animation-enabled)) ease-in-out infinite; }
+.loading-bar { animation: loadingBar calc(1.8s * var(--animation-enabled)) ease-in-out infinite; }
+.loading-pulse-glow { animation: pulseGlow calc(1.5s * var(--animation-enabled)) ease-in-out infinite; }
 
 /* ---- 工具类（深色主题适配）---- */
 
@@ -429,17 +599,17 @@ html, body, #root {
 
 /* 节点 hover 呼吸灯效果 */
 .node-card:hover:not(.node-active):not(.node-breathing) {
-  animation: nodeHoverBreathing 2s ease-in-out infinite;
+  animation: nodeHoverBreathing calc(var(--transition-node-breathe) * var(--animation-enabled)) cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
 @keyframes nodeHoverBreathing {
   0%, 100% {
+    opacity: 0.95;
     box-shadow: 0 0 4px rgba(var(--node-accent-rgb, var(--color-accent-rgb, 97, 95, 255)), 0.3), 0 0 0 1px rgba(var(--node-accent-rgb, var(--color-accent-rgb, 97, 95, 255)), 0.15);
-    filter: brightness(1.05);
   }
   50% {
+    opacity: 1;
     box-shadow: 0 0 12px rgba(var(--node-accent-rgb, var(--color-accent-rgb, 97, 95, 255)), 0.5), 0 0 0 1px rgba(var(--node-accent-rgb, var(--color-accent-rgb, 97, 95, 255)), 0.25);
-    filter: brightness(1.1);
   }
 }
 
@@ -601,4 +771,38 @@ html, body, #root {
   animation: blink 0.8s step-end infinite;
   color: var(--color-accent, #615fff);
   margin-left: 2px;
+}
+
+/* ---- 可访问性：减少动画 ---- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  
+  .node-active,
+  .node-breathing,
+  .node-breathing.node-active,
+  .edge-flowing,
+  .status-pulse,
+  .loading-spin,
+  .loading-shimmer,
+  .loading-bar,
+  .loading-pulse-glow,
+  .node-delete-particle,
+  .react-flow__edge:not(.react-flow__edge-selected):hover > path.react-flow__edge-path {
+    animation: none !important;
+  }
+  .react-flow__edge:not(.react-flow__edge-selected):hover > path.react-flow__edge-path {
+    stroke: var(--color-accent) !important;
+  }
+  .node-delete-particle,
+  .edge-delete-spark,
+  .edge-arc-dissolve {
+    display: none !important;
+  }
 }

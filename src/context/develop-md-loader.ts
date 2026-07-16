@@ -1,8 +1,8 @@
 import * as path from 'node:path'
-import { parseFrontmatter } from './frontmatter-parser'
-import type { ContextFileContent } from './types'
-import { MAX_CONTEXT_FILE_SIZE, DEVELOP_KEYWORDS } from './types'
-import { PATHS } from '../config/paths'
+import { parseFrontmatter } from './frontmatter-parser.js'
+import type { ContextFileContent } from './types.js'
+import { MAX_CONTEXT_FILE_SIZE, DEVELOP_KEYWORDS } from './types.js'
+import { PATHS } from '../config/paths.js'
 import { traverseUp, loadFileWithLimit } from '../utils/file-utils.js'
 
 

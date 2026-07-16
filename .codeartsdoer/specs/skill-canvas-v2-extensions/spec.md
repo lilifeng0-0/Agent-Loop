@@ -2,12 +2,12 @@
 
 ## **1.1 核心职责**
 
-本组件负责为 skill-canvas 系统扩展 MCP 协议支持、Rules/Hooks 系统、CLAUDE.md/DESIGN.md 上下文注入以及 Fork Agent / Checkpoint Writer 机制，实现与 Claude Code 生态兼容的 Agent 增强能力。
+本组件负责为 EvoForge 系统扩展 MCP 协议支持、Rules/Hooks 系统、CLAUDE.md/DESIGN.md 上下文注入以及 Fork Agent / Checkpoint Writer 机制，实现与 Claude Code 生态兼容的 Agent 增强能力。
 
 ## **1.2 核心输入**
 
 1. **MCP 服务器配置**：用户提供的 MCP 服务器连接信息（传输方式、端点地址、认证凭据）
-2. **Rules 规则文件**：项目目录下 `.skill-canvas/rules/*.md` 中的规则定义
+2. **Rules 规则文件**：项目目录下 `.EvoForge/rules/*.md` 中的规则定义
 3. **Hooks 配置**：项目 `hooks.json` 中定义的生命周期钩子
 4. **CLAUDE.md 文件**：项目根目录或子目录中的上下文注入文件
 5. **DESIGN.md 文件**：项目中的设计上下文文件（仅设计 UI 时加载）
@@ -105,7 +105,7 @@ actor "Agent 用户" as User
 actor "项目开发者" as Dev
 actor "MCP 服务提供者" as MCPOwner
 
-rectangle "skill-canvas V2 Extensions" as System {
+rectangle "EvoForge V2 Extensions" as System {
   usecase "MCP Client" as MCP
   usecase "Rules Engine" as Rules
   usecase "Hooks Engine" as Hooks
@@ -266,9 +266,9 @@ MCP --> UI : 连接状态 + 工具数量
 
    a. 验收条件：[MCP 服务器连接成功] → [工具列表包含该服务器所有已发布工具]
 
-2. **REQ-MCP-011**：The system shall 将 MCP 工具的 ToolDefinition 转换为 skill-canvas 内部的 ToolDefinition 格式
+2. **REQ-MCP-011**：The system shall 将 MCP 工具的 ToolDefinition 转换为 EvoForge 内部的 ToolDefinition 格式
 
-   a. 验收条件：[MCP 服务器提供 JSON Schema 格式的工具定义] → [转换为 skill-canvas 的 ToolDefinition 结构]
+   a. 验收条件：[MCP 服务器提供 JSON Schema 格式的工具定义] → [转换为 EvoForge 的 ToolDefinition 结构]
 
 3. **REQ-MCP-012**：When MCP 工具注册到 ToolRegistry，the system shall 将其纳入 Permission Skill 的权限检查范围
 
@@ -404,9 +404,9 @@ MCP --> UI : 注入到对话
 
 ### **5.5.1 业务规则**
 
-1. **REQ-RULES-001**：The system shall 支持从 `.skill-canvas/rules/` 目录加载 Markdown 格式的规则文件
+1. **REQ-RULES-001**：The system shall 支持从 `.EvoForge/rules/` 目录加载 Markdown 格式的规则文件
 
-   a. 验收条件：[在 .skill-canvas/rules/ 目录放置规则文件] → [Agent 启动时自动加载]
+   a. 验收条件：[在 .EvoForge/rules/ 目录放置规则文件] → [Agent 启动时自动加载]
 
 2. **REQ-RULES-002**：The system shall 按照以下优先级顺序加载规则：Managed → User → Project → Local，越靠近 CWD 优先级越高
 
@@ -436,7 +436,7 @@ MCP --> UI : 注入到对话
 
 8. **REQ-RULES-008**：If 规则文件不存在或目录为空，the system shall 正常运行，不注入任何规则内容
 
-   a. 验收条件：[.skill-canvas/rules/ 目录不存在] → [Agent Loop 正常运行]
+   a. 验收条件：[.EvoForge/rules/ 目录不存在] → [Agent Loop 正常运行]
 
 ### **5.5.2 交互流程**
 
@@ -447,7 +447,7 @@ participant "Rules Engine" as RE
 participant "文件系统" as FS
 
 AL -> RE : 请求加载规则
-RE -> FS : 扫描 .skill-canvas/rules/
+RE -> FS : 扫描 .EvoForge/rules/
 FS --> RE : 规则文件列表
 RE -> RE : 解析 YAML frontmatter
 RE -> RE : 过滤 paths 匹配

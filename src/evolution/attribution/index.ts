@@ -4,7 +4,7 @@
  * @module evolution/attribution
  */
 
-export { AttributionClassifier } from './classifier'
-export type { AttributionCategory, AttributionConfig } from './classifier'
-export { LLMAttributionClassifier, sanitizeLogContent } from './llm-classifier'
-export type { LLMClassifierConfig } from './llm-classifier'
+export { AttributionClassifier } from './classifier.js'
+export type { AttributionCategory, AttributionConfig } from './classifier.js'
+export { LLMAttributionClassifier, sanitizeLogContent } from './llm-classifier.js'
+export type { LLMClassifierConfig } from './llm-classifier.js'

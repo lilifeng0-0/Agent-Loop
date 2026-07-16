@@ -15,9 +15,9 @@
 
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import type { Message } from '../types/message'
-import { createLogger } from '../utils/logger'
-import { SESSION_MEMORY_THRESHOLDS } from '../config/thresholds'
+import type { Message } from '../types/message.js'
+import { createLogger } from '../utils/logger.js'
+import { SESSION_MEMORY_THRESHOLDS } from '../config/thresholds.js'
 
 const logger = createLogger('SessionMemory')
 
@@ -352,6 +352,7 @@ export class SessionMemory {
         resolve!(result)
         return result
       } catch (error) {
+        logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
         const result: SessionMemoryUpdateResult = {
           updated: false,
           skipReason: `更新失败: ${error instanceof Error ? error.message : String(error)}`,
@@ -417,6 +418,7 @@ export class SessionMemory {
         duration: Date.now() - startTime,
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       return {
         updated: false,
         skipReason: `写入失败: ${error instanceof Error ? error.message : String(error)}`,
@@ -598,7 +600,7 @@ export class SessionMemory {
    */
   private resolveFilePath(cwd: string): string {
     if (this.filePathCache) return this.filePathCache
-    this.filePathCache = path.join(cwd, '.skill-canvas', this.config.sessionFileName)
+    this.filePathCache = path.join(cwd, '.evo-forge', this.config.sessionFileName)
     return this.filePathCache
   }
 

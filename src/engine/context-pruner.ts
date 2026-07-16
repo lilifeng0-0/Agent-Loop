@@ -13,9 +13,9 @@
  * @module engine/context-pruner
  */
 
-import type { Message, MessageContent, ToolResultContent } from '../types/message'
-import type { PressureLevel } from './token-counter'
-import { PRUNING_THRESHOLDS } from '../config/thresholds'
+import type { Message, MessageContent, ToolResultContent } from '../types/message.js'
+import type { PressureLevel } from './token-counter.js'
+import { PRUNING_THRESHOLDS } from '../config/thresholds.js'
 
 // ═══════════════════════════════════════════════════════════════
 // 类型
@@ -89,13 +89,19 @@ export class ContextPruner {
       const trimmedContent = message.content.map((content): MessageContent => {
         if (content.type !== 'tool_result') return content
 
-        if (content.content.length <= maxToolOutputChars) return content
+        // P1-C 同类修复：content.content 可能是 string 或 Array<ContentBlock>
+        // 当为数组时，序列化为 JSON 后再裁剪
+        const contentStr = typeof content.content === 'string'
+          ? content.content
+          : JSON.stringify(content.content)
+
+        if (contentStr.length <= maxToolOutputChars) return content
 
         // 截断大型工具输出
         prunedCount++
-        const total = content.content.length
-        const head = content.content.slice(0, SOFT_TRIM_KEEP_HEAD)
-        const tail = content.content.slice(-SOFT_TRIM_KEEP_TAIL)
+        const total = contentStr.length
+        const head = contentStr.slice(0, SOFT_TRIM_KEEP_HEAD)
+        const tail = contentStr.slice(-SOFT_TRIM_KEEP_TAIL)
         const marker = TRUNCATION_MARKER.replace('{total}', String(total))
 
         return {
@@ -144,7 +150,9 @@ export class ContextPruner {
     // 收集最近轮中的 toolUseId，这些工具的结果需要保留
     const recentToolUseIds = new Set<string>()
     for (let i = recentBoundary; i < messages.length; i++) {
-      for (const content of messages[i].content) {
+      const message = messages[i]
+      if (!message) continue
+      for (const content of message.content) {
         if (content.type === 'tool_use') {
           recentToolUseIds.add(content.id)
         }
@@ -279,7 +287,9 @@ export class ContextPruner {
     let userCount = 0
 
     for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'user') {
+      const message = messages[i]
+      if (!message) continue
+      if (message.role === 'user') {
         userCount++
         if (userCount >= turns) {
           return i

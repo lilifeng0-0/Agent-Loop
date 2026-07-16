@@ -12,10 +12,12 @@
  * @module hooks/executors/prompt-hook
  */
 
-import type { LLMClient, LLMCallConfig } from '../../engine/llm/types'
-import type { HookConfig, HookExecutionContext, HookResult } from '../types'
-import { DEFAULT_MODEL, LLM_DEFAULTS } from '../../config'
-import { getConfig } from '../../config/loader'
+import type { LLMClient, LLMCallConfig } from '../../engine/llm/types.js'
+import type { HookConfig, HookExecutionContext, HookResult } from '../types.js'
+import { DEFAULT_MODEL, LLM_DEFAULTS } from '../../config/index.js'
+import { getConfig } from '../../config/loader.js'
+import { createLogger } from '../../utils/logger.js'
+const logger = createLogger('PromptHook')
 
 const DEFAULT_PROMPT_TIMEOUT = getConfig().hooks.promptTimeout
 
@@ -79,6 +81,7 @@ export class PromptHookExecutor {
 
       return this.parseLLMDecision(result, Date.now() - startTime)
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const duration = Date.now() - startTime
 
       // 超时错误

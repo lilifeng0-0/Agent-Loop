@@ -1,7 +1,7 @@
 /**
  * History 查询工具 — 从 JSONL 执行日志中搜索历史记录
  *
- * 从 ~/.skill-canvas/history/ 目录下的 JSONL 文件读取历史执行日志，
+ * 从 ~/.evo-forge/history/ 目录下的 JSONL 文件读取历史执行日志，
  * 支持搜索、列出会话和查看详情三种操作。
  * 如果 JSONL 文件不存在，返回空结果（不阻塞系统）。
  *
@@ -11,17 +11,19 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { existsSync } from 'node:fs'
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
-import { PATHS } from '../config'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
+import { PATHS } from '../config/index.js'
 import { truncateOutput } from '../utils/truncate.js'
-import { getConfig } from '../config/loader'
+import { getConfig } from '../config/loader.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('HistoryQuery')
 
 const VALID_ACTIONS = ['search', 'sessions', 'detail'] as const
 type HistoryAction = typeof VALID_ACTIONS[number]
 
 const DEFAULT_HISTORY_DIR = () => PATHS.HISTORY_DIR
 
-const MAX_SCAN_LINES = 1000
+const MAX_SCAN_LINES = 5000
 
 const DEFAULT_LIMIT = getConfig().tools.historyQueryLimit
 
@@ -101,7 +103,7 @@ export class HistoryQueryTool implements ToolExecutor {
   private readonly historyDir: string
 
   /**
-   * @param historyDir 历史日志目录路径（默认 ~/.skill-canvas/history/）
+   * @param historyDir 历史日志目录路径（默认 ~/.evo-forge/history/）
    */
   constructor(historyDir?: string) {
     this.historyDir = historyDir ?? DEFAULT_HISTORY_DIR()
@@ -141,6 +143,7 @@ export class HistoryQueryTool implements ToolExecutor {
           return await this.handleDetail(input, context, startTime)
       }
     } catch (error: unknown) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const message = error instanceof Error ? error.message : String(error)
       return {
         success: false,
@@ -356,7 +359,7 @@ export class HistoryQueryTool implements ToolExecutor {
 
     try {
       const entries = await readdir(this.historyDir)
-      const jsonlFiles = entries.filter(e => e.endsWith('.jsonl')).sort()
+      const jsonlFiles = entries.filter(e => e.endsWith('.jsonl')).sort().reverse()
 
       let totalLines = 0
 

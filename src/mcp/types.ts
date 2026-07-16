@@ -358,7 +358,7 @@ export interface MCPToolDiscoveryResult {
 // ─── 默认值常量 ─────────────────────────────────────────────
 
 /** 默认连接超时（毫秒） */
-import { getConfig } from '../config/loader'
+import { getConfig } from '../config/loader.js'
 
 /**
  * P2-15 修复：将模块顶层调用 getConfig() 改为惰性初始化

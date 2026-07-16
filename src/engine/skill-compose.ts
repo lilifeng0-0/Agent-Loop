@@ -18,9 +18,9 @@
  * @module engine/skill-compose
  */
 
-import type { SkillId, StrategySkill } from '../types/skill'
-import type { SkillContext, SkillResult, SkillError } from '../types/context'
-import { createLogger } from '../utils/logger'
+import type { SkillId, StrategySkill } from '../types/skill.js'
+import type { SkillContext, SkillResult, SkillError } from '../types/context.js'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('SkillCompose')
 
@@ -150,9 +150,9 @@ export interface OutputMapping {
  * 通过 inputMappings 从父画布获取输入，
  * 通过 outputMappings 将结果映射回父画布。
  *
- * 这是 skill-canvas 独特价值：
- * Claude Code 无法可视化编排组合，skill-canvas 可以。
- * compose 节点可以嵌套子画布 → 工作流可组合、可复用、可递归。
+ * 这是 EvoForge 独特价值：
+  Claude Code 无法可视化编排组合，EvoForge 可以。
+  compose 节点可以嵌套子画布 → 工作流可组合、可复用、可递归。
  */
 export interface SubCanvasDefinition {
   /** 子画布唯一标识 */
@@ -372,7 +372,11 @@ export class SkillComposer {
 
         return {
           skillId: config.id as SkillId,
-          success: stepResults.every(r => r.success),
+          // P1-D 修复：fail-safe 模式下，只要有至少一个步骤成功就视为整体成功
+          // fail-fast 模式下，失败步骤已在循环中提前返回，能到达这里说明全部成功
+          success: (config.errorStrategy ?? 'fail-fast') === 'fail-safe'
+            ? stepResults.some(r => r.success)
+            : stepResults.every(r => r.success),
           output: mergedOutput,
           duration: Date.now() - startTime,
         }
@@ -592,9 +596,9 @@ export class SkillComposer {
    * 创建独立的执行上下文，执行子画布中的所有步骤。
    * 子画布的输出通过 outputMappings 映射回父画布。
    *
-   * 这是 skill-canvas 独特价值：
+   * 这是 EvoForge 独特价值：
    * - compose 节点可以嵌套子画布 → 工作流可组合、可复用、可递归
-   * - Claude Code 无法可视化编排组合，skill-canvas 可以
+   * - Claude Code 无法可视化编排组合，EvoForge 可以
    */
   private async executeSubCanvas(
     step: SubCanvasStep,
@@ -639,6 +643,7 @@ export class SkillComposer {
         )
       }
     } catch (error) {
+      logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
       stepSuccess = false
       stepError = {
         code: 'SUBCANVAS_EXECUTION_ERROR',
@@ -870,6 +875,17 @@ export class SkillComposeExecutor {
     config: SkillComposeConfig,
     context: SkillContext,
   ): Promise<SkillResult> {
+    // EN-4/5: 校验空 skillIds，防止占位模板执行时无实际 Skill 调用
+    for (let i = 0; i < config.steps.length; i++) {
+      const step = config.steps[i]!
+      if ('skillIds' in step && Array.isArray(step.skillIds) && step.skillIds.length === 0) {
+        logger.warn(
+          `ComposeTemplates: step ${i} (type: ${step.type}) has empty skillIds - ` +
+          'this is a placeholder template, please fill in actual Skill IDs before execution'
+        )
+      }
+    }
+
     const composedSkill = this.composer.compose(config)
     return composedSkill.execute(context)
   }
@@ -972,6 +988,7 @@ export const ComposeTemplates = {
    *
    * 并行执行多个子任务，结果合并。
    * 适用于子任务之间无依赖关系的场景。
+   * 默认并行执行 compression 和 permission（互不依赖）。
    */
   teamParallel: (): SkillComposeConfig => ({
     id: 'team-parallel',
@@ -979,7 +996,7 @@ export const ComposeTemplates = {
     steps: [
       {
         type: 'parallel',
-        skillIds: [],
+        skillIds: ['compression', 'permission'],
         errorStrategy: 'fail-safe',
       },
     ],
@@ -991,6 +1008,7 @@ export const ComposeTemplates = {
    *
    * 按顺序执行多个步骤，前一步的结果传递给后一步。
    * 适用于步骤之间有依赖关系的场景。
+   * 默认管道式执行 system-prompt → compression → tool-execution。
    */
   teamPipeline: (): SkillComposeConfig => ({
     id: 'team-pipeline',
@@ -998,7 +1016,7 @@ export const ComposeTemplates = {
     steps: [
       {
         type: 'pipeline',
-        skillIds: [],
+        skillIds: ['system-prompt', 'compression', 'tool-execution'],
       },
     ],
     errorStrategy: 'fail-fast',

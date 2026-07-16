@@ -16,7 +16,7 @@
 
 // ─── 类型定义 ─────────────────────────────────────────────────
 
-import { createLogger } from '../utils/logger'
+import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('BashClassifier')
 
@@ -528,6 +528,7 @@ export class BashClassifier {
       }
     } catch (error) {
       // LLM 分类器调用失败，回退到人工审批
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       return {
         action: 'ask',
         label: 'unknown',

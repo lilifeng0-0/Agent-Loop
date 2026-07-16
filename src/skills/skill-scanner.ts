@@ -14,13 +14,14 @@
  */
 
 import { readFile, readdir, stat } from 'node:fs/promises'
+import { realpathSync } from 'node:fs'
 import * as path from 'node:path'
 import { homedir } from 'node:os'
-import type { SkillManifest, AgentLoopPhase } from './skill-manifest'
-import { isValidSkillId, SKILL_ID_PATTERN } from './skill-id-utils'
-import { BUILTIN_PHASE_MAP, DEFAULT_USER_PHASE } from './builtin-phase-map'
-import { createLogger } from '../utils/logger'
-import { getConfig } from '../config/loader'
+import type { SkillManifest, AgentLoopPhase } from './skill-manifest.js'
+import { isValidSkillId, SKILL_ID_PATTERN } from './skill-id-utils.js'
+import { BUILTIN_PHASE_MAP, DEFAULT_USER_PHASE } from './builtin-phase-map.js'
+import { createLogger } from '../utils/logger.js'
+import { getConfig } from '../config/loader.js'
 
 const logger = createLogger('SkillScanner')
 const appConfig = getConfig()
@@ -105,7 +106,7 @@ export class SkillScannerImpl {
    * 遍历 baseDir/skills/ 下的所有子目录，
    * 对每个含 SKILL.md 的子目录解析元数据。
    *
-   * @param baseDir - skill-canvas 根目录路径
+   * @param baseDir - EvoForge 根目录路径
    * @returns 扫描结果列表
    */
   async scanBuiltinSkills(baseDir: string): Promise<ScannedSkill[]> {
@@ -120,7 +121,7 @@ export class SkillScannerImpl {
    * 对每个含 SKILL.md 的子目录解析元数据。
    * 目录不存在时返回空数组，不抛异常。
    *
-   * @param baseDir - skill-canvas 根目录路径
+   * @param baseDir - EvoForge 根目录路径
    * @returns 扫描结果列表（目录不存在时返回空数组）
    */
   async scanUserSkills(baseDir: string): Promise<ScannedSkill[]> {
@@ -210,7 +211,7 @@ export class SkillScannerImpl {
    * P1-4 修复：添加扫描锁，防止并发调用导致重复扫描。
    * 并发调用会等待前一个扫描完成后复用其结果。
    *
-   * @param baseDir - skill-canvas 根目录路径
+   * @param baseDir - EvoForge 根目录路径
    * @returns 所有扫描结果列表
    */
   async scanAll(baseDir: string): Promise<ScannedSkill[]> {
@@ -270,7 +271,7 @@ export class SkillScannerImpl {
    *
    * @param dirPath - 要扫描的目录路径
    * @param source - 技能来源标记
-   * @param baseDir - skill-canvas 根目录路径（向后兼容参数）
+   * @param baseDir - EvoForge 根目录路径（向后兼容参数）
    * @param validationBase - 路径安全校验的基础目录（默认使用 baseDir）
    */
   private async scanDirectory(
@@ -288,8 +289,13 @@ export class SkillScannerImpl {
     try {
       entries = await readdir(normalizedDir)
     } catch (error) {
-      // 目录读取失败时返回空数组
-      logger.error('directory read failed:', error)
+      // P0 修复：目录读取失败时区分 ENOENT 和其他错误
+      const errorCode = (error as NodeJS.ErrnoException).code
+      if (errorCode === 'ENOENT') {
+        logger.debug(`扫描目录不存在，跳过：${normalizedDir}`)
+      } else {
+        logger.error('directory read failed:', error)
+      }
       return []
     }
 
@@ -352,6 +358,7 @@ export class SkillScannerImpl {
                warnings.push(`脚本 Skill "${dirName}" 的脚本文件不是有效文件: ${manifest.script}`)
              }
            } catch (_error) {
+             logger.warn('操作失败', { error: _error instanceof Error ? _error.message : String(_error) })
              warnings.push(`脚本 Skill "${dirName}" 的脚本文件不存在: ${manifest.script}`)
            }
          } else if (manifest.type === 'script' && !manifest.script) {
@@ -368,7 +375,8 @@ export class SkillScannerImpl {
             strategiesDirPath = strategiesPath
           }
         } catch (_error) {
-          // strategies 目录不存在是正常情况，无需警告
+          // strategies 目录不存在是正常情况，降级为 null
+          logger.debug('strategies 目录不存在，跳过', { path: strategiesPath })
         }
 
         results.push({
@@ -381,8 +389,9 @@ export class SkillScannerImpl {
         })
       } catch (err) {
         // 读取 SKILL.md 失败，跳过该 Skill
-        const error = err as Error
-        logger.warn(`读取 SKILL.md 失败: ${skillFilePath}: ${error.message}`)
+        // P1-B 同类修复：安全处理非 Error 类型异常
+        const errorMessage = err instanceof Error ? err.message : String(err)
+        logger.warn(`读取 SKILL.md 失败: ${skillFilePath}: ${errorMessage}`)
       }
     }
 
@@ -415,8 +424,10 @@ export class SkillScannerImpl {
         const parsed = this.parseYamlFrontMatter(frontMatterResult.yaml, dirName, warnings, source)
         return parsed
       } catch (err) {
-        const error = err as Error
-        warnings.push(`YAML front matter 解析失败: ${error.message}`)
+        logger.warn('操作失败', { error: err instanceof Error ? err.message : String(err) })
+        // P1-B 同类修复：安全处理非 Error 类型异常
+        const errorMessage = err instanceof Error ? err.message : String(err)
+        warnings.push(`YAML front matter 解析失败: ${errorMessage}`)
         // 解析失败时回退到从内容推断
       }
     }
@@ -437,7 +448,7 @@ export class SkillScannerImpl {
     if (!match) return null
 
     return {
-      yaml: match[1],
+      yaml: match[1] ?? '',
       content: content.slice(match[0].length),
     }
   }
@@ -476,8 +487,12 @@ export class SkillScannerImpl {
         continue
       }
 
-      const key = match[1]!
-      let value: unknown = match[2]!.trim()
+      const key = match[1] ?? ''
+      let value: unknown = (match[2] ?? '').trim()
+      if (!key) {
+        i++
+        continue
+      }
 
       // 处理行内数组格式：key: [a, b, c]
       if (typeof value === 'string' && value.startsWith('[') && value.endsWith(']')) {
@@ -601,7 +616,7 @@ export class SkillScannerImpl {
     let label = dirName
     const h1Match = content.match(/^#\s+(.+)$/m)
     if (h1Match) {
-      label = h1Match[1].trim()
+      label = (h1Match[1] ?? '').trim()
     }
 
     // 从内容推断 description（取第一个非空段落）
@@ -639,7 +654,7 @@ export class SkillScannerImpl {
    * 不遍历整个 user-skills/ 目录。
    *
    * @param skillDirPath - Skill 目录绝对路径（需包含 SKILL.md）
-   * @param baseDir - skill-canvas 根目录路径（路径安全约束）
+   * @param baseDir - EvoForge 根目录路径（路径安全约束）
    * @returns 扫描结果，目录不存在或无 SKILL.md 时返回 null
    */
   async scanSingleUserSkill(skillDirPath: string, baseDir: string): Promise<ScannedSkill | null> {
@@ -685,6 +700,7 @@ export class SkillScannerImpl {
             warnings.push(`脚本 Skill 的脚本文件不是有效文件: ${manifest.script}`)
           }
         } catch (_error) {
+          logger.warn('操作失败', { error: _error instanceof Error ? _error.message : String(_error) })
           warnings.push(`脚本 Skill 的脚本文件不存在: ${manifest.script}`)
         }
       } else if (manifest.type === 'script' && !manifest.script) {
@@ -700,7 +716,8 @@ export class SkillScannerImpl {
             strategiesDirPath = strategiesPath
           }
         } catch (_error) {
-          // strategies 目录不存在是正常情况，无需警告
+          // strategies 目录不存在是正常情况，降级为 null
+          logger.debug('strategies 目录不存在，跳过', { path: strategiesPath })
         }
 
       return {
@@ -721,7 +738,13 @@ export class SkillScannerImpl {
    * 路径安全约束：规范化路径并校验前缀
    *
    * 使用 path.normalize 消除 .. 路径遍历，
-   * 校验最终路径以 baseDir 为前缀。
+   * 使用 realpathSync 解析符号链接（防符号链接逃逸），
+   * 使用 path.relative 校验路径在 baseDir 范围内（比 startsWith 更严格）。
+   *
+   * P2-9 修复：
+   * - 添加 realpathSync 解析符号链接，防止通过符号链接逃逸目录约束
+   * - 使用 path.relative 替代 startsWith，防止 /app/base 逃逸 /app/base-evil
+   * - 错误消息中不暴露服务器绝对路径
    *
    * @param targetPath - 目标路径
    * @param baseDir - 基础目录（路径前缀约束）
@@ -729,15 +752,32 @@ export class SkillScannerImpl {
    * @throws 路径不合法时抛出错误
    */
   private normalizeAndValidate(targetPath: string, baseDir: string): string {
+    // Step 1: 规范化路径（消除 .. 和多余分隔符）
     const normalized = path.normalize(path.resolve(targetPath))
     const normalizedBase = path.normalize(path.resolve(baseDir))
 
-    if (!normalized.startsWith(normalizedBase)) {
+    // Step 2: P2-9 修复：解析符号链接，防止通过符号链接逃逸目录约束
+    let resolvedNormalized: string
+    let resolvedBase: string
+    try {
+      resolvedNormalized = realpathSync(normalized)
+      resolvedBase = realpathSync(normalizedBase)
+    } catch {
+      // 路径不存在时（如扫描前的目录检查），使用未解析的路径
+      resolvedNormalized = normalized
+      resolvedBase = normalizedBase
+    }
+
+    // Step 3: P2-9 修复：使用 path.relative 替代 startsWith
+    // startsWith 有缺陷：/app/base-evil 会通过 /app/base 的 startsWith 检查
+    // path.relative 返回的路径如果不以 .. 开头，说明是子目录
+    const relativePath = path.relative(resolvedBase, resolvedNormalized)
+    if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
       throw new Error(
-        `路径安全约束违反: "${normalized}" 不在 "${normalizedBase}" 范围内`
+        `路径安全约束违反: 目标路径不在允许的目录范围内`
       )
     }
 
-    return normalized
+    return resolvedNormalized
   }
 }

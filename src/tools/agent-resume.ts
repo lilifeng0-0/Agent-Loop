@@ -14,13 +14,15 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 
-import type { Message, MessageContent } from '../types/message'
+import type { Message, MessageContent } from '../types/message.js'
 import {
   AgentTranscript,
   type TranscriptEntry,
   type AgentStateSnapshot,
-} from '../engine/session-resume'
-import { PATHS } from '../config'
+} from '../engine/session-resume.js'
+import { PATHS } from '../config/index.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('AgentResume')
 
 // ═══════════════════════════════════════════════════════════════
 // 类型
@@ -48,7 +50,7 @@ export interface AgentResumeResult {
 
 /** Agent 恢复配置 */
 export interface AgentResumeConfig {
-  /** transcript 目录（默认 ~/.skill-canvas/data/transcripts/） */
+  /** transcript 目录（默认 ~/.evo-forge/data/transcripts/） */
   transcriptDir?: string
   /** 是否过滤不完整消息（默认 true） */
   filterIncomplete?: boolean
@@ -155,6 +157,7 @@ export class AgentResume {
         reregisteredTaskIds,
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       return {
         success: false,
         messages: [],

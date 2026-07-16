@@ -14,8 +14,8 @@
  * @module skills/error-recovery
  */
 
-import type { StrategySkill, SkillId } from '../types/skill'
-import type { SkillContext, SkillResult, SkillError } from '../types/context'
+import type { StrategySkill, SkillId } from '../types/skill.js'
+import type { SkillContext, SkillResult, SkillError } from '../types/context.js'
 
 /** 恢复策略类型 */
 export type RecoveryStrategy =
@@ -32,6 +32,19 @@ export type RecoveryStrategy =
 /** P1-7 修复：错误类型分类 */
 type ErrorCategory = 'transient' | 'resource' | 'permission' | 'data' | 'system' | 'unknown'
 
+/** P1-13 修复：错误严重度分级 */
+type ErrorSeverity = 'low' | 'medium' | 'high'
+
+/** P1-13 修复：严重度分级规则 — 错误类别 → 默认严重度 */
+const CATEGORY_SEVERITY: Record<ErrorCategory, ErrorSeverity> = {
+  transient: 'low',     // 瞬态错误（网络超时等）可跳过
+  resource: 'medium',   // 资源错误（内存不足等）需记录
+  permission: 'high',   // 权限错误必须通知用户
+  data: 'medium',       // 数据错误需记录
+  system: 'high',       // 系统错误必须通知用户
+  unknown: 'high',      // 未知错误必须通知用户
+}
+
 /** 恢复计划 */
 interface RecoveryPlan {
   /** 恢复策略 */
@@ -46,6 +59,8 @@ interface RecoveryPlan {
   maxRetries?: number
   /** 描述 */
   description: string
+  /** P1-13 修复：错误严重度 */
+  severity: ErrorSeverity
 }
 
 /** 错误恢复输出 */
@@ -60,6 +75,12 @@ interface ErrorRecoveryOutput {
   recoveryMessages?: unknown[]
   /** 是否需要手动恢复（无回调时为 true） */
   needsManualRecovery?: boolean
+  /** P1-13 修复：错误严重度 */
+  severity: ErrorSeverity
+  /** P1-13 修复：是否需要通知用户（高严重度错误） */
+  needsUserNotification?: boolean
+  /** P1-13 修复：用户通知消息 */
+  userNotification?: string
 }
 
 /** 恢复回调集合 — 允许调用方注入实际的恢复操作 */
@@ -131,12 +152,22 @@ export class ErrorRecoverySkill implements StrategySkill {
     // 尝试自动恢复
     const recoveryResult = await this.attemptRecovery(error, recoveryPlan, context)
 
+    // P1-13 修复：根据严重度决定是否需要通知用户
+    const needsUserNotification = recoveryPlan.severity === 'high' && !recoveryResult.recovered
+    let userNotification: string | undefined
+    if (needsUserNotification) {
+      userNotification = `[错误恢复] 严重错误（${error.code}）：${error.message}。恢复策略：${recoveryPlan.description}。此错误需要用户关注。`
+    }
+
     const output: ErrorRecoveryOutput = {
       error,
       recoveryPlan,
       recovered: recoveryResult.recovered,
       recoveryMessages: recoveryResult.messages,
       needsManualRecovery: recoveryResult.needsManualRecovery,
+      severity: recoveryPlan.severity,
+      needsUserNotification,
+      userNotification,
     }
 
     return {
@@ -173,10 +204,15 @@ export class ErrorRecoverySkill implements StrategySkill {
    * - 数据错误（工具失败）→ 跳过或串行重试
    * - 系统错误（不可恢复）→ 中止
    * - 未知错误 → 根据可恢复性选择跳过或上报
+   *
+   * P1-13 修复：每个恢复计划包含严重度分级，决定是否需要通知用户。
    */
   private classifyAndPlan(error: SkillError): RecoveryPlan {
     // P1-7 修复：先对错误进行分类
     const category = this.classifyError(error)
+
+    // P1-13 修复：根据错误分类确定严重度
+    const severity = this.determineSeverity(error, category)
 
     const errorCode = error.code.toLowerCase()
     const errorMessage = error.message.toLowerCase()
@@ -194,6 +230,7 @@ export class ErrorRecoverySkill implements StrategySkill {
         automatic: true,
         maxRetries: this.maxRetries,
         description: '上下文超出限制，压缩后重试',
+        severity,
       }
     }
 
@@ -209,6 +246,7 @@ export class ErrorRecoverySkill implements StrategySkill {
         params: { increaseBy: 4096 },
         automatic: true,
         description: '输出达到最大 token 数，继续生成剩余内容',
+        severity,
       }
     }
 
@@ -230,6 +268,7 @@ export class ErrorRecoverySkill implements StrategySkill {
         retryDelay: this.retryDelay,
         maxRetries: this.maxRetries,
         description: '触发速率限制，使用指数退避重试',
+        severity,
       }
     }
 
@@ -246,6 +285,7 @@ export class ErrorRecoverySkill implements StrategySkill {
         automatic: true,
         maxRetries: 1,
         description: '工具执行失败，串行重试（禁用并发）',
+        severity,
       }
     }
 
@@ -261,6 +301,7 @@ export class ErrorRecoverySkill implements StrategySkill {
         params: { streaming: false },
         automatic: true,
         description: '流式传输超时，降级为非流式请求',
+        severity,
       }
     }
 
@@ -275,6 +316,7 @@ export class ErrorRecoverySkill implements StrategySkill {
         params: { reason: error.message },
         automatic: false,
         description: '权限被拒绝，需要用户确认',
+        severity,
       }
     }
 
@@ -292,6 +334,7 @@ export class ErrorRecoverySkill implements StrategySkill {
           retryDelay: this.retryDelay,
           maxRetries: this.maxRetries,
           description: `瞬态错误（${error.code}），使用指数退避重试`,
+          severity,
         }
 
       case 'resource':
@@ -301,6 +344,7 @@ export class ErrorRecoverySkill implements StrategySkill {
           params: { originalError: error.code },
           automatic: true,
           description: `资源错误（${error.code}），降级处理`,
+          severity,
         }
 
       case 'data':
@@ -310,6 +354,7 @@ export class ErrorRecoverySkill implements StrategySkill {
           params: { reason: error.message },
           automatic: true,
           description: `数据错误（${error.code}），跳过当前操作继续执行`,
+          severity,
         }
 
       case 'system':
@@ -319,6 +364,7 @@ export class ErrorRecoverySkill implements StrategySkill {
           params: { reason: error.message },
           automatic: false,
           description: `系统错误（${error.code}），中止执行`,
+          severity,
         }
 
       case 'permission':
@@ -328,6 +374,7 @@ export class ErrorRecoverySkill implements StrategySkill {
           params: { reason: error.message },
           automatic: false,
           description: `权限错误（${error.code}），需要用户确认`,
+          severity,
         }
 
       case 'unknown':
@@ -339,6 +386,7 @@ export class ErrorRecoverySkill implements StrategySkill {
             params: { reason: error.message },
             automatic: false,
             description: '不可恢复的错误，中止执行',
+            severity,
           }
         }
 
@@ -348,8 +396,35 @@ export class ErrorRecoverySkill implements StrategySkill {
           params: { reason: error.message },
           automatic: false,
           description: '未知错误类型，上报用户处理',
+          severity,
         }
     }
+  }
+
+  /**
+   * P1-13 修复：确定错误严重度
+   *
+   * 根据错误分类和错误特征确定严重度：
+   * - low：可安全跳过的瞬态错误
+   * - medium：需要记录但不阻塞的资源和数据错误
+   * - high：必须通知用户的权限和系统错误
+   */
+  private determineSeverity(error: SkillError, category: ErrorCategory): ErrorSeverity {
+    // 默认按分类确定严重度
+    let severity = CATEGORY_SEVERITY[category]
+
+    // 特殊情况：不可恢复的错误始终为高严重度
+    if (!error.recoverable) {
+      severity = 'high'
+    }
+
+    // 特殊情况：致命错误码提升严重度
+    const code = error.code.toLowerCase()
+    if (code.includes('fatal') || code.includes('critical') || code.includes('panic')) {
+      severity = 'high'
+    }
+
+    return severity
   }
 
   /**
@@ -593,7 +668,11 @@ export class ErrorRecoverySkill implements StrategySkill {
 
       // P1-7 修复：新增 degrade-and-continue 策略 — 降级处理并继续
       case 'degrade-and-continue': {
-        // 降级处理：如果有缩小范围的回调，执行降级
+        // P1-13 修复：降级处理始终记录日志
+        console.warn(
+          `[ErrorRecovery] 降级处理：${plan.description}（严重度: ${plan.severity}）`
+        )
+        // 如果有缩小范围的回调，执行降级
         if (this.recoveryCallbacks.onReduceScope) {
           await this.recoveryCallbacks.onReduceScope()
           return {
@@ -617,6 +696,15 @@ export class ErrorRecoverySkill implements StrategySkill {
 
       // P1-7 修复：新增 skip-and-continue 策略 — 跳过当前操作继续执行
       case 'skip-and-continue': {
+        // P1-13 修复：跳过操作时根据严重度决定是否记录日志和通知用户
+        // 低严重度：静默跳过（瞬态错误，如网络抖动）
+        // 中严重度：记录日志后跳过（数据错误，如格式错误）
+        // 高严重度：记录日志并通知用户（不应出现，因为高严重度会走其他策略）
+        if (plan.severity === 'medium' || plan.severity === 'high') {
+          console.warn(
+            `[ErrorRecovery] 跳过操作：${plan.description}（严重度: ${plan.severity}）`
+          )
+        }
         // 跳过当前操作，标记为已恢复（跳过本身不需要回调）
         return {
           recovered: true,

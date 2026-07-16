@@ -2,19 +2,21 @@ import { Router } from 'express'
 import { writeFile, mkdir } from 'node:fs/promises'
 import * as path from 'node:path'
 
-
-import { DesignMdLoader } from '../../context/design-md-loader'
-import { DevelopMdLoader } from '../../context/develop-md-loader'
-import { ClaudeMdLoader } from '../../context/claude-md-loader'
-import { ProjectProfileLoader } from '../../context/project-profile-loader'
-import type { ContextFileContent } from '../../context/types'
-import { createLogger } from '../../utils/logger'
-import { PATHS } from '../../config'
+import { DesignMdLoader } from '../../context/design-md-loader.js'
+import { DevelopMdLoader } from '../../context/develop-md-loader.js'
+import { ClaudeMdLoader } from '../../context/claude-md-loader.js'
+import { ProjectProfileLoader } from '../../context/project-profile-loader.js'
+import type { ContextFileContent } from '../../context/types.js'
+import { createLogger } from '../../utils/logger.js'
+import { PATHS } from '../../config/index.js'
+import type { UserSettingsService } from '../services/user-settings.js'
+import { validatePathInput, isBlockedExtension } from '../middleware/input-validator.js'
 
 const logger = createLogger('ContextRoute')
 
 export interface ContextRouterDeps {
   workingDirectory?: string
+  userSettingsService?: UserSettingsService
 }
 
 interface ContextFileStatus {
@@ -40,7 +42,7 @@ interface ContextStatusResponse {
 
 export function createContextRouter(deps: ContextRouterDeps): Router {
   const router = Router()
-  const { workingDirectory } = deps
+  const { workingDirectory, userSettingsService } = deps
   const claudeMdLoader = new ClaudeMdLoader()
   const designMdLoader = new DesignMdLoader()
   const developMdLoader = new DevelopMdLoader()
@@ -111,11 +113,21 @@ export function createContextRouter(deps: ContextRouterDeps): Router {
         return
       }
 
-      let fullPath: string
-      if (path.isAbsolute(filePath)) {
-        fullPath = filePath
-      } else {
-        fullPath = path.resolve(workingDirectory, filePath)
+      // P0 修复：使用统一的路径校验函数，拒绝绝对路径和路径遍历
+      // 不再允许 path.isAbsolute() 直接使用绝对路径
+      const validation = validatePathInput(filePath, workingDirectory)
+      if (!validation.valid) {
+        res.status(400).json({ error: validation.error })
+        return
+      }
+
+      const fullPath = validation.resolvedPath!
+
+      // 文件类型限制：阻止写入敏感文件
+      if (isBlockedExtension(fullPath)) {
+        logger.warn(`阻止写入敏感文件: ${fullPath}`)
+        res.status(403).json({ error: '不允许写入此类型的文件' })
+        return
       }
 
       const dir = path.dirname(fullPath)
@@ -135,11 +147,42 @@ export function createContextRouter(deps: ContextRouterDeps): Router {
 
   router.post('/toggle', async (req, res) => {
     try {
-      const { type, enabled } = req.body as { type?: string; enabled?: boolean }
+      const { type, enabled, scope } = req.body as { type?: string; enabled?: boolean; scope?: 'global' | 'project' }
 
       if (!type) {
         res.status(400).json({ error: 'type 为必填字段' })
         return
+      }
+
+      if (enabled === undefined) {
+        res.status(400).json({ error: 'enabled 为必填字段' })
+        return
+      }
+
+      // 将 type 映射到 RulesScopeSettings 的对应字段
+      const typeToSettingKey: Record<string, string> = {
+        'CLAUDE.md': 'includeClaudeMd',
+        'DESIGN.md': 'includeDesignMd',
+        'DEVELOP.md': 'includeDevelopMd',
+        'Snapshot.md': 'includeSnapshotMd',
+      }
+
+      const settingKey = typeToSettingKey[type]
+      if (!settingKey) {
+        res.status(400).json({ error: `不支持的上下文类型: ${type}` })
+        return
+      }
+
+      // 调用 UserSettingsService 更新设置（支持 scope 分离）
+      if (userSettingsService) {
+        if (scope === 'global' || scope === 'project') {
+          // 更新指定 scope
+          userSettingsService.updateSection(`rules.${scope}`, { [settingKey]: enabled })
+        } else {
+          // 未指定 scope 时，同时更新两个 scope（向后兼容）
+          userSettingsService.updateSection('rules.global', { [settingKey]: enabled })
+          userSettingsService.updateSection('rules.project', { [settingKey]: enabled })
+        }
       }
 
       res.json({ success: true, message: `${type} 已${enabled ? '启用' : '禁用'}` })

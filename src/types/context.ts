@@ -3,8 +3,8 @@
  * 包含 Skill 做决策所需的所有信息
  */
 
-import type { SkillId } from './skill'
-import type { Message, ToolDefinition } from './message'
+import type { SkillId } from './skill.js'
+import type { Message, ToolDefinition } from './message.js'
 
 /**
  * 安全敏感参数键名列表
@@ -21,6 +21,7 @@ export const SECURITY_PARAM_KEYS: readonly string[] = [
   'autoApproveAll',
   'permissionRules',
   'permissionConfig',
+  'hookRunMode',
 ] as const
 
 /**
@@ -43,9 +44,11 @@ export interface SecurityParams {
   /** 是否自动批准所有操作（系统框架注入，不受用户参数控制） */
   autoApproveAll?: boolean
   /** 细粒度权限规则数组（系统框架注入，支持 permission + pattern 二维匹配） */
-  permissionRules?: import('../skills/fine-grained-permission').PermissionRule[]
+  permissionRules?: import('../skills/fine-grained-permission.js').PermissionRule[]
   /** 细粒度权限配置对象（系统框架注入，支持简单/细粒度/数组格式） */
   permissionConfig?: Record<string, unknown>
+  /** Hook 运行模式（系统框架注入，不受用户参数控制；sandbox/local） */
+  hookRunMode?: 'sandbox' | 'local'
 }
 
 /**
@@ -117,6 +120,21 @@ export interface SkillResult {
 
   /** P0-25: 降级标记，表示 Skill 是在降级模式下使用的 */
   degraded?: boolean
+
+  /**
+   * 输出是否有意义
+   *
+   * 可选标记，默认 undefined（视为 true）。
+   * 当 Skill 执行成功但输出无实质内容时（如上下文未超阈值时
+   * 压缩 Skill 不执行实际压缩），设为 false。
+   *
+   * Agent Loop 在 meaningful === false 时跳过事件记录，
+   * 减少无操作事件的产生。
+   *
+   * 注意：仅当 success === true 时此标记才有意义。
+   * 失败的 Skill 执行总是会被记录。
+   */
+  meaningful?: boolean
 }
 
 /**
@@ -136,6 +154,12 @@ export interface TokenUsage {
   cacheReadTokens?: number
   /** 缓存写入 token 数 */
   cacheWriteTokens?: number
+  /** 缓存命中的 Token 数（DeepSeek/OpenAI 前缀缓存） */
+  cacheHitTokens?: number
+  /** 缓存未命中的 Token 数 */
+  cacheMissTokens?: number
+  /** 推理 Token 数（DeepSeek 思考模式） */
+  reasoningTokens?: number
 }
 
 /**

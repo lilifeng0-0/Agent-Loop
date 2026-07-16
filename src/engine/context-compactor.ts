@@ -15,14 +15,14 @@
  * @module engine/context-compactor
  */
 
-import type { Message } from '../types/message'
-import type { LLMClient, LLMCallConfig } from './llm/types'
-import type { LLMCaller } from './llm-caller'
-import { TokenCounter } from './token-counter'
-import { groupByTurns } from './utils/message-utils'
-import { createLogger } from '../utils/logger'
-import { COMPACTION_MODEL, LLM_DEFAULTS } from '../config/llm'
-import { getConfig } from '../config/loader'
+import type { Message } from '../types/message.js'
+import type { LLMClient, LLMCallConfig } from './llm/types.js'
+import type { LLMCaller } from './llm-caller.js'
+import { TokenCounter } from './token-counter.js'
+import { groupByTurns } from './utils/message-utils.js'
+import { createLogger } from '../utils/logger.js'
+import { COMPACTION_MODEL, LLM_DEFAULTS } from '../config/llm.js'
+import { getConfig } from '../config/loader.js'
 
 const logger = createLogger('ContextCompactor')
 
@@ -42,6 +42,12 @@ export interface CompactionConfig {
   compactionPrompt: string
   /** P2-16: 压缩使用的模型名（默认 claude-sonnet-4-20250514） */
   compactionModel?: string
+  /** 缓存模式，默认 'balanced' */
+  cacheMode?: import('./prompt-composer.js').CacheMode
+  /** 软压缩比率（0.5 = 上下文达到窗口50%时通知但不压缩），默认 0.5，仅 aggressive 模式生效 */
+  softCompactRatio?: number
+  /** 工具结果裁剪比率（0.6 = 上下文达到窗口60%时裁剪工具结果），默认 0.6，仅 aggressive 模式生效 */
+  toolResultSnipRatio?: number
 }
 
 /**
@@ -58,6 +64,8 @@ export interface CompactionResult {
   tokensBefore: number
   /** 压缩后 token 数 */
   tokensAfter: number
+  /** 压缩是否导致缓存重置（aggressive 模式下用于前端提示） */
+  cacheReset?: boolean
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -88,6 +96,15 @@ const SUMMARY_ROLE = 'system' as const
 /** 摘要消息的前缀 */
 const SUMMARY_PREFIX = '[对话摘要] '
 
+/** hard-prune 裁剪摘要的前缀 */
+const PRUNED_SUMMARY_PREFIX = '[上下文裁剪摘要] '
+
+/** hard-prune 时每条消息保留的最大字符数 */
+const PRUNED_MESSAGE_PREVIEW_LENGTH = 100
+
+/** 连续压缩失败警告阈值 */
+const CONSECUTIVE_FAILURE_WARNING_THRESHOLD = 3
+
 // ═══════════════════════════════════════════════════════════════
 // 辅助函数
 // ═══════════════════════════════════════════════════════════════
@@ -116,7 +133,11 @@ function serializeMessages(messages: Message[]): string {
           contentParts.push(`[工具调用: ${content.name}(${JSON.stringify(content.input)})]`)
           break
         case 'tool_result':
-          contentParts.push(`[工具结果: ${content.content}]`)
+          // P1-C 修复：content.content 可能是 string 或 Array<ContentBlock>
+          // 当为数组时需要序列化为 JSON，避免输出 [object Object]
+          contentParts.push(
+            `[工具结果: ${typeof content.content === 'string' ? content.content : JSON.stringify(content.content)}]`
+          )
           break
         case 'thinking':
           // 思考内容通常很长且对摘要不重要，跳过
@@ -144,7 +165,44 @@ function createSummaryMessage(summary: string): Message {
       text: SUMMARY_PREFIX + summary,
     }],
     timestamp: Date.now(),
+    // P1-9 修复：压缩摘要标记为不可压缩
+    // 摘要是对历史消息的浓缩，丢失后 Agent 将完全丢失历史上下文
+    nonCompressible: true,
   }
+}
+
+/**
+ * 为 hard-prune 的消息生成裁剪摘要
+ *
+ * 在 LLM 摘要失败时，记录被裁剪消息的摘要（每条消息前100字符），
+ * 注入系统提示告知 LLM 部分上下文被裁剪，避免 LLM 完全丢失上下文。
+ *
+ * @param prunedMessages - 被裁剪的消息列表
+ * @returns 裁剪摘要文本
+ */
+function generatePrunedSummary(prunedMessages: Message[]): string {
+  if (prunedMessages.length === 0) return ''
+
+  const previews: string[] = []
+  for (const msg of prunedMessages) {
+    const roleLabel = msg.role === 'user' ? '用户' : msg.role === 'assistant' ? '助手' : '系统'
+    // 提取文本内容的前100字符作为摘要
+    const textParts: string[] = []
+    for (const content of msg.content) {
+      if (content.type === 'text') {
+        textParts.push(content.text.slice(0, PRUNED_MESSAGE_PREVIEW_LENGTH))
+      } else if (content.type === 'tool_use') {
+        textParts.push(`[工具调用: ${content.name}]`)
+      } else if (content.type === 'tool_result') {
+        const resultText = typeof content.content === 'string' ? content.content : ''
+        textParts.push(`[工具结果: ${resultText.slice(0, 50)}]`)
+      }
+    }
+    const preview = textParts.join(' ').slice(0, PRUNED_MESSAGE_PREVIEW_LENGTH)
+    previews.push(`[${roleLabel}]: ${preview}`)
+  }
+
+  return `以下 ${prunedMessages.length} 条历史消息因压缩失败被裁剪，仅保留摘要：\n${previews.join('\n')}`
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -170,6 +228,8 @@ export class ContextCompactor {
   private llmCaller: LLMCaller
   /** LLM 客户端（降级回退：当 LLMCaller 不可用时直接调用） */
   private llmClient: LLMClient | null
+  /** P1 修复：连续压缩失败计数器，连续失败时发出警告 */
+  private compactionFailureCount = 0
 
   /**
    * @param config - 压缩配置
@@ -186,12 +246,27 @@ export class ContextCompactor {
    * 检查是否需要压缩
    *
    * 当消息列表的 token 估算值超过 triggerThreshold 时返回 true。
+   * aggressive 模式下使用延迟压缩策略：在软阈值到硬阈值之间只通知不压缩，
+   * 保持缓存前缀不变直到真正需要压缩。
    *
    * @param messages - 消息列表
    * @returns 是否需要压缩
    */
   shouldCompact(messages: Message[]): boolean {
     const estimated = TokenCounter.estimateMessages(messages)
+
+    // aggressive 模式：延迟压缩
+    if (this.config.cacheMode === 'aggressive') {
+      const softRatio = this.config.softCompactRatio ?? 0.5
+      const softThreshold = this.config.triggerThreshold * softRatio
+
+      // 在软阈值到硬阈值之间，只通知不压缩
+      if (estimated >= softThreshold && estimated < this.config.triggerThreshold) {
+        logger.info(`[Cache-First] 上下文达到 ${(estimated / this.config.triggerThreshold * 100).toFixed(0)}%，保持缓存前缀不变直到压缩阈值`)
+        return false
+      }
+    }
+
     return estimated >= this.config.triggerThreshold
   }
 
@@ -222,6 +297,7 @@ export class ContextCompactor {
         summary: '',
         tokensBefore,
         tokensAfter: tokensBefore,
+        cacheReset: false,
       }
     }
 
@@ -229,21 +305,50 @@ export class ContextCompactor {
     let summary: string
     try {
       summary = await this.generateSummary(head)
+      // 成功时重置失败计数器
+      this.compactionFailureCount = 0
     } catch (error) {
       // LLM 摘要失败，回退到 hard-prune
+      this.compactionFailureCount++
       logger.warn(
-        'LLM 摘要生成失败，回退到 hard-prune:',
+        `LLM 摘要生成失败，回退到 hard-prune (连续失败次数: ${this.compactionFailureCount}):`,
         error instanceof Error ? error.message : String(error),
       )
-      // hard-prune：直接丢弃历史消息，仅保留尾部
-      const fallbackMessages = tail.length > 0 ? tail : messages.slice(-2)
+
+      // P1 修复：连续压缩失败时发出警告
+      if (this.compactionFailureCount >= CONSECUTIVE_FAILURE_WARNING_THRESHOLD) {
+        logger.error(
+          `上下文压缩连续失败 ${this.compactionFailureCount} 次，请检查 LLM 服务是否正常！`,
+        )
+      }
+
+      // P1 修复：hard-prune 前记录被裁剪的消息摘要
+      // 将摘要信息注入系统提示，告知 LLM 部分上下文被裁剪
+      const prunedSummary = generatePrunedSummary(head)
+      const prunedSummaryMessage: Message = {
+        role: 'system',
+        content: [{
+          type: 'text',
+          text: PRUNED_SUMMARY_PREFIX + prunedSummary,
+        }],
+        timestamp: Date.now(),
+        // P1-9 修复：hard-prune 摘要标记为不可压缩
+        // 这是被裁剪消息的唯一记录，丢失后 Agent 将完全丢失历史上下文
+        nonCompressible: true,
+      }
+
+      // hard-prune：保留裁剪摘要 + 尾部消息
+      const fallbackMessages = tail.length > 0
+        ? [prunedSummaryMessage, ...tail]
+        : [prunedSummaryMessage, ...messages.slice(-2)]
       const tokensAfter = TokenCounter.estimateMessages(fallbackMessages)
       return {
         messages: fallbackMessages,
         compactedCount: head.length,
-        summary: '[压缩失败，历史消息已丢弃]',
+        summary: `[压缩失败，历史消息已裁剪] ${prunedSummary.slice(0, 200)}`,
         tokensBefore,
         tokensAfter,
+        cacheReset: true,
       }
     }
 
@@ -252,12 +357,90 @@ export class ContextCompactor {
     const compactedMessages = [summaryMessage, ...tail]
     const tokensAfter = TokenCounter.estimateMessages(compactedMessages)
 
+    // P1-9 修复：压缩后校验 — 检查关键上下文是否仍在
+    const integrityResult = this.verifyCriticalContextIntegrity(messages, compactedMessages)
+    if (!integrityResult.passed) {
+      logger.warn(
+        `P1-9 安全告警：压缩后关键上下文丢失 — ${integrityResult.issues.join('; ')}。回滚压缩。`
+      )
+      // 回滚压缩，返回原始消息
+      return {
+        messages,
+        compactedCount: 0,
+        summary: `[压缩回滚] ${integrityResult.issues.join('; ')}`,
+        tokensBefore,
+        tokensAfter: tokensBefore,
+        cacheReset: false,
+      }
+    }
+
     return {
       messages: compactedMessages,
       compactedCount: head.length,
       summary,
       tokensBefore,
       tokensAfter,
+      cacheReset: true,
+    }
+  }
+
+  /**
+   * P1-9 修复：压缩后关键上下文完整性校验
+   *
+   * 检查压缩后的消息列表是否保留了所有不可压缩消息。
+   * 如果关键上下文（系统提示、权限策略、安全规则）丢失，则回滚压缩。
+   *
+   * @param originalMessages - 压缩前的消息列表
+   * @param compressedMessages - 压缩后的消息列表
+   * @returns 完整性校验结果
+   */
+  private verifyCriticalContextIntegrity(
+    originalMessages: Message[],
+    compressedMessages: Message[],
+  ): { passed: boolean; issues: string[] } {
+    const issues: string[] = []
+
+    // 收集原始消息中不可压缩消息的标识
+    const originalNonCompressible = originalMessages.filter(m => m.nonCompressible === true)
+
+    if (originalNonCompressible.length === 0) {
+      return { passed: true, issues: [] }
+    }
+
+    // 为每条不可压缩消息生成唯一标识（基于内容哈希）
+    const getMessageFingerprint = (msg: Message): string => {
+      const textParts: string[] = []
+      for (const block of msg.content) {
+        if (block.type === 'text') {
+          textParts.push(block.text)
+        } else if (block.type === 'tool_use') {
+          textParts.push(`tool_use:${block.id}:${block.name}`)
+        } else if (block.type === 'tool_result') {
+          textParts.push(`tool_result:${(block as { type: 'tool_result'; toolUseId: string }).toolUseId}`)
+        }
+      }
+      return `${msg.role}:${textParts.join('|')}`
+    }
+
+    const compressedFingerprints = new Set(compressedMessages.map(getMessageFingerprint))
+
+    for (const msg of originalNonCompressible) {
+      const fingerprint = getMessageFingerprint(msg)
+      if (!compressedFingerprints.has(fingerprint)) {
+        // 提取消息摘要用于日志
+        const textPreview = msg.content
+          .filter(b => b.type === 'text')
+          .map(b => (b as { type: 'text'; text: string }).text.slice(0, 80))
+          .join(' ')
+        issues.push(
+          `不可压缩消息丢失 [role=${msg.role}]: "${textPreview}"`
+        )
+      }
+    }
+
+    return {
+      passed: issues.length === 0,
+      issues,
     }
   }
 
@@ -267,19 +450,35 @@ export class ContextCompactor {
    * P1 修复：ContextCompactor 截断策略过于激进 — 改进截断策略：
    * 优先保留 system prompt 和最近的消息，按消息重要性权重截断。
    *
+   * P1-9 修复：不可压缩消息始终保留，不参与压缩。
+   * 标记为 nonCompressible 的消息（系统提示、权限策略、安全规则）
+   * 始终放入 tail，不会被压缩或裁剪。
+   *
    * 改进点：
-   * 1. system 角色消息始终保留（包含系统指令和摘要）
-   * 2. 最近 tailTurns 轮对话保留
-   * 3. 历史消息按重要性排序（user > assistant 含工具调用 > assistant 纯文本）
+   * 1. nonCompressible 消息始终保留（最高优先级）
+   * 2. system 角色消息始终保留（包含系统指令和摘要）
+   * 3. 最近 tailTurns 轮对话保留
+   * 4. 历史消息按重要性排序（user > assistant 含工具调用 > assistant 纯文本）
    *
    * @param messages - 消息列表
    * @returns 分割结果
    */
   private splitMessages(messages: Message[]): { head: Message[]; tail: Message[] } {
+    // P1-9 修复：先提取不可压缩消息，它们始终保留
+    const nonCompressibleMessages: Message[] = []
+    const compressibleMessages: Message[] = []
+    for (const msg of messages) {
+      if (msg.nonCompressible === true) {
+        nonCompressibleMessages.push(msg)
+      } else {
+        compressibleMessages.push(msg)
+      }
+    }
+
     // P1 修复：先提取所有 system 消息，它们始终保留
     const systemMessages: Message[] = []
     const nonSystemMessages: Message[] = []
-    for (const msg of messages) {
+    for (const msg of compressibleMessages) {
       if (msg.role === 'system') {
         systemMessages.push(msg)
       } else {
@@ -289,14 +488,19 @@ export class ContextCompactor {
 
     const turns = groupByTurns(nonSystemMessages)
 
+    // aggressive 模式下增大尾部保留
+    const tailTurns = this.config.cacheMode === 'aggressive'
+      ? Math.max(this.config.tailTurns, 4)  // 至少保留4轮
+      : this.config.tailTurns
+
     // 如果轮数不足，全部作为尾部
-    if (turns.length <= this.config.tailTurns) {
-      return { head: [], tail: [...systemMessages, ...nonSystemMessages] }
+    if (turns.length <= tailTurns) {
+      return { head: [], tail: [...nonCompressibleMessages, ...systemMessages, ...nonSystemMessages] }
     }
 
     // 保留最近 tailTurns 轮
-    const tailTurns = turns.slice(-this.config.tailTurns)
-    const headTurns = turns.slice(0, -this.config.tailTurns)
+    const tailTurnsSlice = turns.slice(-tailTurns)
+    const headTurns = turns.slice(0, -tailTurns)
 
     // P1 修复：从历史消息中提取高重要性消息（含工具调用的 assistant 消息）
     // 这些消息包含关键的操作上下文，不应被简单丢弃
@@ -319,7 +523,7 @@ export class ContextCompactor {
 
     return {
       head: regularHeadMessages,
-      tail: [...systemMessages, ...keptImportant, ...tailTurns.flat()],
+      tail: [...nonCompressibleMessages, ...systemMessages, ...keptImportant, ...tailTurnsSlice.flat()],
     }
   }
 

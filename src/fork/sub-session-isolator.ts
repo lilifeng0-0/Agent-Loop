@@ -14,8 +14,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import type { SubSessionInfo } from './types'
-import { getConfig } from '../config/loader'
+import type { SubSessionInfo } from './types.js'
+import { getConfig } from '../config/loader.js'
 
 const DEFAULT_SUB_SESSION_TIMEOUT_MS = getConfig().fork.subSessionTimeoutMs
 
@@ -149,5 +149,22 @@ export class SubSessionIsolator {
    */
   get activeCount(): number {
     return this.sessions.size
+  }
+
+  /**
+   * P2-27 修复：清理所有子 Session
+   *
+   * 在 ForkAgentManager 销毁时调用，确保不会泄漏子 Session。
+   * 强制清理所有运行中的子 session。
+   *
+   * @returns 清理的 session 数量
+   */
+  cleanupAllSessions(): number {
+    let count = 0
+    for (const [id] of this.sessions) {
+      this.forceCleanup(id, 'timeout')
+      count++
+    }
+    return count
   }
 }

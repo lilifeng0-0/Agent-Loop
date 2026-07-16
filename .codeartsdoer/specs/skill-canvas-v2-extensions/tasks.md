@@ -1,6 +1,6 @@
 # Implementation Tasks
 
-> 基于 spec.md 需求规格和 design.md 技术设计，将 skill-canvas V2 Extensions 拆解为可执行的实现任务。
+> 基于 spec.md 需求规格和 design.md 技术设计，将 EvoForge V2 Extensions 拆解为可执行的实现任务。
 > 依赖关系：组 1 无依赖可并行 → 组 2-5 依赖组 1 → 组 6 依赖组 1+4 → 组 7 依赖组 2-6 → 组 8 依赖组 7 → 组 9 依赖组 8 → 组 10 依赖组 9
 
 ---
@@ -154,10 +154,10 @@
 - **Priority**: high
 - **Blocked By**: TASK-011
 - **Target Files**: `src/mcp/tool-discovery.ts`
-- **Description**: 实现 MCP 工具发现和注册逻辑。连接成功后自动发现工具列表，将 MCP ToolDefinition 转换为 skill-canvas 内部的 ToolDefinition 格式，注册到 ToolRegistry（带 `mcp__` 前缀），并纳入 Permission Skill 的权限检查范围。支持动态工具刷新。
+- **Description**: 实现 MCP 工具发现和注册逻辑。连接成功后自动发现工具列表，将 MCP ToolDefinition 转换为 EvoForge 内部的 ToolDefinition 格式，注册到 ToolRegistry（带 `mcp__` 前缀），并纳入 Permission Skill 的权限检查范围。支持动态工具刷新。
 - **Acceptance Criteria**:
   - [ ] 连接成功后自动调用 `tools/list` 发现工具
-  - [ ] MCP ToolDefinition 转换为 skill-canvas 内部 ToolDefinition 格式
+  - [ ] MCP ToolDefinition 转换为 EvoForge 内部 ToolDefinition 格式
   - [ ] 注册到 ToolRegistry 时使用 `mcp__{serverName}__{toolName}` 格式命名
   - [ ] 创建 MCP 工具执行器适配器（ToolExecutor），execute 方法转发到 MCPClientManager.callTool
   - [ ] MCP 工具注册后纳入 Permission Skill 的权限检查范围
@@ -264,7 +264,7 @@
 - **Description**: 实现 `RulesLoader` 和 `RuleMerger`。RulesLoader 负责扫描 4 级优先级目录（Managed → User → Project → Local），加载规则文件，调用解析器、匹配器、include 解析器。RuleMerger 负责按优先级合并规则文本。
 - **Acceptance Criteria**:
   - [ ] `RulesLoader.loadRules()` 方法加载并合并规则，返回 `RulesLoadResult`
-  - [ ] 扫描 4 级规则目录：Managed（~/.skill-canvas/rules）、User（同 Managed）、Project（项目根/.skill-canvas/rules）、Local（CWD/.skill-canvas/rules）
+  - [ ] 扫描 4 级规则目录：Managed（~/.EvoForge/rules）、User（同 Managed）、Project（项目根/.EvoForge/rules）、Local（CWD/.EvoForge/rules）
   - [ ] 按优先级排序：低优先级在前，高优先级在后（高优先级覆盖低优先级）
   - [ ] 规则文件不存在或目录为空时正常运行，不注入任何规则内容
   - [ ] 加载过程记录加载顺序和合并结果
@@ -303,7 +303,7 @@
 - **Target Files**: `src/hooks/executors/command-hook.ts`
 - **Description**: 实现 Command 类型 Hook 执行器，在触发时执行 shell 命令，带超时控制（默认 30 秒）。通过环境变量注入上下文信息，解析命令输出为 Hook 决策。
 - **Acceptance Criteria**:
-  - [ ] 执行 shell 命令，注入环境变量（SKILL_CANVAS_EVENT、SKILL_CANVAS_TOOL_NAME、SKILL_CANVAS_SESSION_ID）
+  - [ ] 执行 shell 命令，注入环境变量（EVO_FORGE_EVENT、EVO_FORGE_TOOL_NAME、EVO_FORGE_SESSION_ID）
   - [ ] 超时控制：默认 30 秒，超时后自动跳过
   - [ ] 解析命令输出为 Hook 决策（allow/deny/modify/none）
   - [ ] 命令返回非零退出码时记录错误日志，返回 none 决策

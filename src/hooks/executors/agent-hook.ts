@@ -11,10 +11,12 @@
  * @module hooks/executors/agent-hook
  */
 
-import type { LLMClient, LLMCallConfig } from '../../engine/llm/types'
-import type { HookConfig, HookExecutionContext, HookResult } from '../types'
-import { DEFAULT_MODEL, LLM_DEFAULTS } from '../../config'
-import { getConfig } from '../../config/loader'
+import type { LLMClient, LLMCallConfig } from '../../engine/llm/types.js'
+import type { HookConfig, HookExecutionContext, HookResult } from '../types.js'
+import { DEFAULT_MODEL, LLM_DEFAULTS } from '../../config/index.js'
+import { getConfig } from '../../config/loader.js'
+import { createLogger } from '../../utils/logger.js'
+const logger = createLogger('AgentHook')
 
 
 const DEFAULT_AGENT_TIMEOUT = getConfig().hooks.agentTimeout
@@ -79,6 +81,7 @@ export class AgentHookExecutor {
 
       return this.parseAgentDecision(result, Date.now() - startTime)
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const duration = Date.now() - startTime
 
       // 超时错误
@@ -180,7 +183,7 @@ After the decision line, you may provide additional explanation or modified cont
   /**
    * 构建验证型子 Agent 的用户消息
    */
-  private buildVerificationUserMessage(context: HookExecutionContext): import('../../types/message').Message {
+  private buildVerificationUserMessage(context: HookExecutionContext): import('../../types/message.js').Message {
     return {
       role: 'user',
       content: [

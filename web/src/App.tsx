@@ -1,5 +1,5 @@
 import { ReactFlowProvider } from '@xyflow/react'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import {
   ChatCircle,
   Circle,
@@ -14,6 +14,7 @@ import { wsClient } from './services/ws-client'
 import { errorReporter } from './services/error-reporter'
 import { initSkillConfigsSubscription } from './config/skill-configs'
 import { useSkillRegistryStore } from './store/useSkillRegistryStore'
+import { useV2Store } from './store/useV2Store'
 import { useFlowStore, initWsListeners, cleanupWsListeners } from './store/useFlowStore'
 import { WORKFLOW_TEMPLATES, templateColors } from './components/settings/TemplateSection'
 
@@ -23,6 +24,44 @@ export default function App() {
   const [rightPanelVisible, setRightPanelVisible] = useState(true)
   const activeTemplateId = useFlowStore((s) => s.activeTemplateId)
   const userTemplates = useFlowStore((s) => s.userTemplates)
+
+  // ---- 角色选择 ----
+  const [roles, setRoles] = useState<Array<{ id: string; name: string; color: string }>>([])
+  const [showRoleDropdown, setShowRoleDropdown] = useState(false)
+  const [selectedRoleId, setSelectedRoleIdLocal] = useState(useFlowStore.getState().selectedRoleId)
+
+  const fetchRoles = useCallback(async () => {
+    try {
+      const res = await fetch('/api/agent-roles')
+      if (res.ok) {
+        const data = await res.json()
+        const list = Array.isArray(data) ? data : data.roles ?? []
+        setRoles(list.map((r: any) => ({ id: r.id, name: r.name, color: r.color })))
+      }
+    } catch {
+      // 角色加载失败不阻塞
+    }
+  }, [])
+
+  useEffect(() => {
+    fetchRoles()
+  }, [fetchRoles])
+
+  // 监听 store 中 selectedRoleId 变化
+  useEffect(() => {
+    const unsub = useFlowStore.subscribe((state) => {
+      setSelectedRoleIdLocal(state.selectedRoleId)
+    })
+    return unsub
+  }, [])
+
+  // 点击外部关闭角色下拉框
+  useEffect(() => {
+    if (!showRoleDropdown) return
+    const handleClickOutside = () => setShowRoleDropdown(false)
+    document.addEventListener('click', handleClickOutside)
+    return () => document.removeEventListener('click', handleClickOutside)
+  }, [showRoleDropdown])
 
   // 三栏宽度状态
   const [leftWidth, setLeftWidth] = useState(220)
@@ -38,6 +77,9 @@ export default function App() {
 
     // 初始化 Skill 注册表（从后端 API 加载）
     useSkillRegistryStore.getState().initialize()
+
+    // 初始化用户设置（从后端加载持久化的开关状态）
+    useV2Store.getState().fetchUserSettings()
 
     // P2-11 修复：按需初始化 WebSocket 事件监听器（而非 import 时自动注册）
     initWsListeners()
@@ -112,9 +154,53 @@ export default function App() {
             className="h-full bg-panel border-l border-border flex-shrink-0 flex flex-col overflow-hidden"
           >
             {/* 右栏头部 */}
-            <div className="panel-header">
-              <ChatCircle size={15} weight="fill" className="text-accent" />
-              <span className="text-sm font-medium text-text">Chat</span>
+            <div className="panel-header" style={{ position: 'relative' }}>
+              <div
+                style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
+                onClick={(e) => { e.stopPropagation(); setShowRoleDropdown(!showRoleDropdown) }}
+              >
+                <ChatCircle size={15} weight="fill" className="text-accent" />
+                <span className="text-sm font-medium text-text">
+                  {selectedRoleId ? (roles.find(r => r.id === selectedRoleId)?.name ?? 'Chat') : 'Chat'}
+                </span>
+                {showRoleDropdown && (
+                  <div
+                    style={{
+                      position: 'absolute', top: '100%', left: 0, marginTop: 4,
+                      minWidth: 200, maxHeight: 280, overflowY: 'auto',
+                      background: 'var(--color-panel)', border: '1px solid var(--color-border)',
+                      borderRadius: 6, boxShadow: '0 4px 16px rgba(0,0,0,0.3)', zIndex: 200,
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div
+                      onClick={() => { useFlowStore.getState().setSelectedRoleId(''); setShowRoleDropdown(false) }}
+                      style={{
+                        padding: '8px 12px', cursor: 'pointer', fontSize: 13,
+                        background: !selectedRoleId ? 'var(--color-hover)' : 'transparent',
+                        color: 'var(--color-text)',
+                      }}
+                    >
+                      默认（无角色）
+                    </div>
+                    {roles.map(role => (
+                      <div
+                        key={role.id}
+                        onClick={() => { useFlowStore.getState().setSelectedRoleId(role.id); setShowRoleDropdown(false) }}
+                        style={{
+                          padding: '8px 12px', cursor: 'pointer', fontSize: 13,
+                          display: 'flex', alignItems: 'center', gap: 8,
+                          background: selectedRoleId === role.id ? 'var(--color-hover)' : 'transparent',
+                          color: 'var(--color-text)',
+                        }}
+                      >
+                        <span style={{ width: 8, height: 8, borderRadius: '50%', background: role.color, flexShrink: 0 }} />
+                        {role.name}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
               <div className="ml-auto flex items-center gap-2">
                 {(() => {
                   if (!activeTemplateId) return null
@@ -141,14 +227,15 @@ export default function App() {
                 <div title={wsConnected ? 'Connected' : 'Disconnected'}>
                   <Circle size={6} weight="fill" className={wsConnected ? 'text-success' : 'text-danger'} />
                 </div>
-                <button
-                  onClick={() => setRightPanelVisible(false)}
-                  className="flex items-center justify-center w-6 h-6 rounded hover:bg-hover text-text-secondary hover:text-text"
-                  title="隐藏右侧栏"
-                >
-                  <CaretRight size={14} weight="bold" />
-                </button>
               </div>
+              <button
+                onClick={() => setRightPanelVisible(false)}
+                className="flex items-center justify-center w-6 h-6 rounded hover:bg-hover text-text-secondary hover:text-text"
+                title="隐藏右侧栏"
+                style={{ position: 'absolute', right: 4, top: '50%', transform: 'translateY(-50%)' }}
+              >
+                <CaretRight size={14} weight="bold" />
+              </button>
             </div>
             <section className="flex-1 overflow-hidden">
               <ChatPanel />

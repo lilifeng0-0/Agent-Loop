@@ -17,14 +17,14 @@
  */
 
 import * as path from 'node:path'
-import type { Message, MessageContent } from '../types/message'
-import type { SqliteStore } from '../storage/sqlite-store'
-import type { MessageRow, PartRow } from '../storage/schema'
-import type { ContextCompactor } from './context-compactor'
-import { TokenCounter } from './token-counter'
-import { groupByTurns } from './utils/message-utils'
-import { createLogger } from '../utils/logger'
-import { SESSION_RESUME_THRESHOLDS } from '../config/thresholds'
+import type { Message, MessageContent } from '../types/message.js'
+import type { SqliteStore } from '../storage/sqlite-store.js'
+import type { MessageRow, PartRow } from '../storage/schema.js'
+import type { ContextCompactor } from './context-compactor.js'
+import { TokenCounter } from './token-counter.js'
+import { groupByTurns } from './utils/message-utils.js'
+import { createLogger } from '../utils/logger.js'
+import { SESSION_RESUME_THRESHOLDS } from '../config/thresholds.js'
 
 const logger = createLogger('SessionResume')
 
@@ -440,6 +440,7 @@ export class SessionResume {
         resumeState: createDefaultResumeState(),
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       return {
         messages: [],
         summary: '',
@@ -480,6 +481,7 @@ export class SessionResume {
         resumeState: createDefaultResumeState(),
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       return {
         messages: [],
         summary: '',
@@ -558,7 +560,9 @@ export class SessionResume {
     let keepTurnIndex = turns.length // 默认全部保留
 
     for (let i = turns.length - 1; i >= 0; i--) {
-      const turnTokens = TokenCounter.estimateMessages(turns[i])
+      const turn = turns[i]
+      if (!turn) continue
+      const turnTokens = TokenCounter.estimateMessages(turn)
       if (tokenBudget + turnTokens > maxTokens) {
         // 超出预算，此轮不保留
         keepTurnIndex = i + 1
@@ -576,7 +580,9 @@ export class SessionResume {
     // 计算消息级别的索引
     let headEnd = 0
     for (let i = 0; i < keepTurnIndex; i++) {
-      headEnd += turns[i].length
+      const turn = turns[i]
+      if (!turn) continue
+      headEnd += turn.length
     }
 
     const tailStart = headEnd

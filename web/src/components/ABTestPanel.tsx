@@ -21,6 +21,12 @@ const ABTestEvents = {
   RESULT: 'abtest:result',
 } as const
 
+/** 安全的 toFixed 调用，防止 null/undefined 导致崩溃 */
+function safeToFixed(value: number | null | undefined, digits: number = 1): string {
+  if (value == null || typeof value !== 'number' || isNaN(value)) return '--'
+  return value.toFixed(digits)
+}
+
 // ===== 子组件 =====
 
 /** 建议徽章 */
@@ -60,20 +66,22 @@ function MetricBar({
   format,
 }: {
   label: string
-  valueA: number
-  valueB: number
+  valueA: number | null | undefined
+  valueB: number | null | undefined
   format?: 'percent' | 'number' | 'time'
 }) {
-  const maxVal = Math.max(valueA, valueB, 0.001)
-  const formatVal = (v: number) => {
+  const safeA = valueA ?? 0
+  const safeB = valueB ?? 0
+  const maxVal = Math.max(safeA, safeB, 0.001)
+  const formatVal = (v: number | null | undefined) => {
     switch (format) {
-      case 'percent': return `${(v * 100).toFixed(1)}%`
-      case 'time': return `${v.toFixed(0)}ms`
-      default: return v.toFixed(1)
+      case 'percent': return `${safeToFixed(v != null ? v * 100 : null, 1)}%`
+      case 'time': return `${safeToFixed(v, 0)}ms`
+      default: return safeToFixed(v)
     }
   }
 
-  const isBHigher = valueB > valueA
+  const isBHigher = safeB > safeA
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -81,7 +89,7 @@ function MetricBar({
         <span style={{ color: 'var(--color-text-secondary)' }}>{label}</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <span style={{ color: 'var(--color-text-secondary)' }}>v1: {formatVal(valueA)}</span>
-          <span style={{ color: isBHigher ? 'var(--color-success)' : 'var(--color-danger)' }}>
+          <span style={{ color: valueA != null && valueB != null && isBHigher ? 'var(--color-success)' : valueA != null && valueB != null && !isBHigher ? 'var(--color-danger)' : 'var(--color-text-secondary)' }}>
             v2: {formatVal(valueB)}
           </span>
         </div>
@@ -94,7 +102,7 @@ function MetricBar({
               background: 'var(--color-accent)',
               borderRadius: 6,
               transition: 'all 0.2s',
-              width: `${(valueA / maxVal) * 100}%`,
+              width: `${(safeA / maxVal) * 100}%`,
             }}
           />
         </div>
@@ -105,7 +113,7 @@ function MetricBar({
               borderRadius: 6,
               transition: 'all 0.2s',
               background: isBHigher ? 'var(--color-success)' : 'var(--color-danger)',
-              width: `${(valueB / maxVal) * 100}%`,
+              width: `${(safeB / maxVal) * 100}%`,
             }}
           />
         </div>
@@ -116,10 +124,11 @@ function MetricBar({
 
 /** 统计显著性展示 */
 function StatisticalResult({ data }: { data: ABTestResultData }) {
-  const isSignificant = data.pValue < 0.05
-  const effectLabel = Math.abs(data.effectSize) < 0.2 ? '极小' :
-    Math.abs(data.effectSize) < 0.5 ? '小' :
-    Math.abs(data.effectSize) < 0.8 ? '中等' : '大'
+  const isSignificant = (data.pValue ?? 1) < 0.05
+  const absEffect = Math.abs(data.effectSize ?? 0)
+  const effectLabel = absEffect < 0.2 ? '极小' :
+    absEffect < 0.5 ? '小' :
+    absEffect < 0.8 ? '中等' : '大'
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -131,7 +140,7 @@ function StatisticalResult({ data }: { data: ABTestResultData }) {
           fontFamily: 'var(--font-mono)',
           color: isSignificant ? 'var(--color-success)' : 'var(--color-text-secondary)',
         }}>
-          {data.pValue.toFixed(4)} {isSignificant ? '✓' : ''}
+          {safeToFixed(data.pValue, 4)} {isSignificant ? '✓' : ''}
         </span>
       </div>
 
@@ -139,7 +148,7 @@ function StatisticalResult({ data }: { data: ABTestResultData }) {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <span style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>效应量 (Cohen's d)</span>
         <span style={{ fontSize: 13, fontFamily: 'var(--font-mono)', color: 'var(--color-text)' }}>
-          {data.effectSize.toFixed(3)} ({effectLabel})
+          {safeToFixed(data.effectSize, 3)} ({effectLabel})
         </span>
       </div>
 
@@ -147,7 +156,7 @@ function StatisticalResult({ data }: { data: ABTestResultData }) {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <span style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>置信度</span>
         <span style={{ fontSize: 13, fontFamily: 'var(--font-mono)', color: 'var(--color-text)' }}>
-          {(data.confidence * 100).toFixed(1)}%
+          {safeToFixed(data.confidence != null ? data.confidence * 100 : null, 1)}%
         </span>
       </div>
 
@@ -380,11 +389,11 @@ function VariantCompareCard({ result, onViewFullDiff }: { result: ABTestResultDa
                 {vA.label}
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 4, fontSize: 12 }}>
-                <VariantMetric label="成功率" value={`${(vA.successRate * 100).toFixed(1)}%`} />
-                <VariantMetric label="Token" value={vA.avgTokenUsage.toFixed(0)} />
-                <VariantMetric label="耗时" value={`${vA.avgExecutionTime.toFixed(0)}ms`} />
-                <VariantMetric label="错误率" value={`${(vA.errorRate * 100).toFixed(1)}%`} />
-                <VariantMetric label="工具准确率" value={`${(vA.toolCallAccuracy * 100).toFixed(1)}%`} />
+                <VariantMetric label="成功率" value={`${safeToFixed(vA.successRate != null ? vA.successRate * 100 : null, 1)}%`} />
+                <VariantMetric label="Token" value={safeToFixed(vA.avgTokenUsage, 0)} />
+                <VariantMetric label="耗时" value={`${safeToFixed(vA.avgExecutionTime, 0)}ms`} />
+                <VariantMetric label="错误率" value={`${safeToFixed(vA.errorRate != null ? vA.errorRate * 100 : null, 1)}%`} />
+                <VariantMetric label="工具准确率" value={`${safeToFixed(vA.toolCallAccuracy != null ? vA.toolCallAccuracy * 100 : null, 1)}%`} />
               </div>
             </div>
             {/* 实验组 B */}
@@ -400,11 +409,11 @@ function VariantCompareCard({ result, onViewFullDiff }: { result: ABTestResultDa
                 {vB.label}
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 4, fontSize: 12 }}>
-                <VariantMetric label="成功率" value={`${(vB.successRate * 100).toFixed(1)}%`} highlight={vB.successRate > vA.successRate ? 'good' : 'bad'} />
-                <VariantMetric label="Token" value={vB.avgTokenUsage.toFixed(0)} highlight={vB.avgTokenUsage < vA.avgTokenUsage ? 'good' : 'bad'} />
-                <VariantMetric label="耗时" value={`${vB.avgExecutionTime.toFixed(0)}ms`} highlight={vB.avgExecutionTime < vA.avgExecutionTime ? 'good' : 'bad'} />
-                <VariantMetric label="错误率" value={`${(vB.errorRate * 100).toFixed(1)}%`} highlight={vB.errorRate < vA.errorRate ? 'good' : 'bad'} />
-                <VariantMetric label="工具准确率" value={`${(vB.toolCallAccuracy * 100).toFixed(1)}%`} highlight={vB.toolCallAccuracy > vA.toolCallAccuracy ? 'good' : 'bad'} />
+                <VariantMetric label="成功率" value={`${safeToFixed(vB.successRate != null ? vB.successRate * 100 : null, 1)}%`} highlight={(vB.successRate ?? 0) > (vA.successRate ?? 0) ? 'good' : 'bad'} />
+                <VariantMetric label="Token" value={safeToFixed(vB.avgTokenUsage, 0)} highlight={(vB.avgTokenUsage ?? 0) < (vA.avgTokenUsage ?? 0) ? 'good' : 'bad'} />
+                <VariantMetric label="耗时" value={`${safeToFixed(vB.avgExecutionTime, 0)}ms`} highlight={(vB.avgExecutionTime ?? 0) < (vA.avgExecutionTime ?? 0) ? 'good' : 'bad'} />
+                <VariantMetric label="错误率" value={`${safeToFixed(vB.errorRate != null ? vB.errorRate * 100 : null, 1)}%`} highlight={(vB.errorRate ?? 0) < (vA.errorRate ?? 0) ? 'good' : 'bad'} />
+                <VariantMetric label="工具准确率" value={`${safeToFixed(vB.toolCallAccuracy != null ? vB.toolCallAccuracy * 100 : null, 1)}%`} highlight={(vB.toolCallAccuracy ?? 0) > (vA.toolCallAccuracy ?? 0) ? 'good' : 'bad'} />
               </div>
             </div>
           </div>
@@ -906,16 +915,16 @@ export function ABTestPanel() {
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span style={{ color: 'var(--color-text-secondary)' }}>对照组成功率</span>
-                      <span style={{ color: 'var(--color-text-secondary)' }}>{(result.variantASuccessRate * 100).toFixed(1)}%</span>
+                      <span style={{ color: 'var(--color-text-secondary)' }}>{safeToFixed(result.variantASuccessRate != null ? result.variantASuccessRate * 100 : null, 1)}%</span>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span style={{ color: 'var(--color-text-secondary)' }}>实验组成功率</span>
-                      <span style={{ color: 'var(--color-success)' }}>{(result.variantBSuccessRate * 100).toFixed(1)}%</span>
+                      <span style={{ color: 'var(--color-success)' }}>{safeToFixed(result.variantBSuccessRate != null ? result.variantBSuccessRate * 100 : null, 1)}%</span>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span style={{ color: 'var(--color-text-secondary)' }}>提升幅度</span>
                       <span style={{ color: 'var(--color-success)' }}>
-                        +{((result.variantBSuccessRate - result.variantASuccessRate) * 100).toFixed(1)}%
+                        +{safeToFixed(result.variantASuccessRate != null && result.variantBSuccessRate != null ? (result.variantBSuccessRate - result.variantASuccessRate) * 100 : null, 1)}%
                       </span>
                     </div>
                   </div>

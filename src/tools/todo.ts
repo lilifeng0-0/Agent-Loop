@@ -7,9 +7,9 @@
  * @module tools/todo
  */
 
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
-import { TodoStore } from './todo-store'
-import type { TodoItem, TodoPriority, TodoStatus } from './todo-store'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
+import { TodoStore } from './todo-store.js'
+import type { TodoItem, TodoPriority, TodoStatus } from './todo-store.js'
 
 /** 合法的 action 值 */
 const VALID_ACTIONS = ['create', 'update', 'list', 'delete'] as const

@@ -13,15 +13,18 @@
  * @module engine/llm-caller
  */
 
-import type { Message, ToolUseContent, ToolDefinition } from '../types/message'
-import type { TokenUsage, ModelConfig } from '../types/context'
-import type { LLMClient, LLMCallConfig } from './llm/types'
-import { LLMTimeoutError } from './llm/types'
-import { isRetryableError } from './llm/anthropic-client'
-import { sanitizeUserMessage } from './prompt-sanitizer'
-import type { ExecutionLogger } from './execution-logger'
-import { createLogger } from '../utils/logger'
-import { DEFAULT_PROVIDER, LLM_DEFAULTS } from '../config/llm'
+import type { Message, ToolUseContent, ToolDefinition } from '../types/message.js'
+import type { TokenUsage, ModelConfig } from '../types/context.js'
+import type { LLMClient, LLMCallConfig } from './llm/types.js'
+import type { LLMProvider } from './llm/types.js'
+import { LLMTimeoutError } from './llm/types.js'
+import { isRetryableError } from './llm/anthropic-client.js'
+import { CircuitBreaker } from './llm/circuit-breaker.js'
+import type { CircuitBreakerConfig, CircuitStateChangeCallback } from './llm/circuit-breaker.js'
+import { sanitizeUserMessage } from './prompt-sanitizer.js'
+import type { ExecutionLogger } from './execution-logger.js'
+import { createLogger } from '../utils/logger.js'
+import { DEFAULT_PROVIDER, LLM_DEFAULTS } from '../config/llm.js'
 
 const logger = createLogger('LLMCaller')
 
@@ -134,6 +137,32 @@ export class CostLimitExceededError extends Error {
 }
 
 /**
+ * 熔断器打开错误
+ *
+ * 当 LLM 调用被熔断器拒绝时抛出。
+ * 表示对应 Provider 连续失败次数过多，需要等待冷却期后重试。
+ */
+export class CircuitBreakerOpenError extends Error {
+  /** Provider 类型 */
+  readonly provider: LLMProvider
+  /** 当前熔断器状态 */
+  readonly circuitState: string
+  /** 连续失败次数 */
+  readonly consecutiveFailures: number
+
+  constructor(provider: LLMProvider, circuitState: string, consecutiveFailures: number) {
+    super(
+      `LLM 熔断器已打开（provider=${provider}，状态=${circuitState}，连续失败=${consecutiveFailures}次），` +
+      `请稍后重试或切换 Provider`
+    )
+    this.name = 'CircuitBreakerOpenError'
+    this.provider = provider
+    this.circuitState = circuitState
+    this.consecutiveFailures = consecutiveFailures
+  }
+}
+
+/**
  * LLMCaller 配置
  */
 export interface LLMCallerConfig {
@@ -153,6 +182,10 @@ export interface LLMCallerConfig {
   maxCostPerCall?: number
   /** P2-26: 会话累计费用上限（美元，默认无限制 = undefined） */
   maxTotalCost?: number
+  /** 熔断器配置（可选，不传则使用默认值） */
+  circuitBreaker?: CircuitBreakerConfig
+  /** 熔断器状态变更回调（可选） */
+  onCircuitStateChange?: CircuitStateChangeCallback
 }
 
 /**
@@ -176,10 +209,40 @@ export class LLMCaller {
     totalTokens: 0,
   }
 
+  /** 按 Provider 区分的熔断器实例 */
+  private circuitBreakers: Map<LLMProvider, CircuitBreaker> = new Map()
+
   constructor(llmClient: LLMClient, config: LLMCallerConfig, logger: ExecutionLogger) {
     this.llmClient = llmClient
     this.config = config
     this.logger = logger
+
+    // 初始化各 Provider 的熔断器
+    const cbConfig = config.circuitBreaker
+    const onStateChange = config.onCircuitStateChange
+    for (const provider of ['anthropic', 'openai'] as const) {
+      const breaker = new CircuitBreaker(cbConfig, provider, (event) => {
+        // 通过 logger 记录状态变更
+        logger.log({
+          timestamp: event.timestamp,
+          skillId: 'circuit-breaker',
+          eventType: 'circuit-state-change',
+          input: {
+            provider: event.provider,
+            previousState: event.previousState,
+            newState: event.newState,
+          },
+          output: {
+            consecutiveFailures: event.consecutiveFailures,
+          },
+        })
+        // 触发外部回调
+        if (onStateChange) {
+          onStateChange(event)
+        }
+      })
+      this.circuitBreakers.set(provider, breaker)
+    }
   }
 
   /** P2-26: 获取会话累计费用 */
@@ -190,6 +253,30 @@ export class LLMCaller {
   /** P2-26: 获取会话累计 token 使用 */
   get totalUsage(): TokenUsage {
     return { ...this._totalUsage }
+  }
+
+  /**
+   * 获取指定 Provider 的熔断器
+   *
+   * @param provider - LLM Provider
+   * @returns 对应的熔断器实例
+   */
+  getCircuitBreaker(provider: LLMProvider): CircuitBreaker {
+    return this.circuitBreakers.get(provider)!
+  }
+
+  /**
+   * 重置所有 Provider 的熔断器
+   *
+   * 当 LLM 客户端配置动态更新时调用，确保新配置下的请求
+   * 不受旧配置失败导致的熔断器状态影响。
+   * 重置后所有熔断器回到 CLOSED 状态，失败计数清零。
+   */
+  resetCircuitBreakers(): void {
+    for (const [provider, breaker] of this.circuitBreakers) {
+      breaker.reset()
+      logger.info(`熔断器已重置 (provider=${provider})`)
+    }
   }
 
   /**
@@ -234,8 +321,8 @@ export class LLMCaller {
     const modelKey = Object.keys(MODEL_PRICING).find(k => this.config.modelConfig.model.includes(k))
     const pricing = modelKey ? MODEL_PRICING[modelKey] : DEFAULT_PRICING
 
-    const inputCost = (estimatedInputTokens / 1_000_000) * pricing.inputPerMillion
-    const outputCost = (estimatedOutputTokens / 1_000_000) * pricing.outputPerMillion
+    const inputCost = (estimatedInputTokens / 1_000_000) * pricing!.inputPerMillion
+    const outputCost = (estimatedOutputTokens / 1_000_000) * pricing!.outputPerMillion
     const estimatedCostUSD = inputCost + outputCost
 
     return {
@@ -279,8 +366,8 @@ export class LLMCaller {
     const modelKey = Object.keys(MODEL_PRICING).find(k => this.config.modelConfig.model.includes(k))
     const pricing = modelKey ? MODEL_PRICING[modelKey] : DEFAULT_PRICING
 
-    const inputCost = (usage.promptTokens / 1_000_000) * pricing.inputPerMillion
-    const outputCost = (usage.completionTokens / 1_000_000) * pricing.outputPerMillion
+    const inputCost = (usage.promptTokens / 1_000_000) * pricing!.inputPerMillion
+    const outputCost = (usage.completionTokens / 1_000_000) * pricing!.outputPerMillion
     const callCost = inputCost + outputCost
 
     this._totalCost += callCost
@@ -294,14 +381,24 @@ export class LLMCaller {
    *
    * 使用 LLMClient 进行调用，支持流式和非流式模式。
    * P2-26: 调用前进行费用检查，调用后记录实际费用。
+   * 熔断器：调用前检查熔断器状态，调用后记录成功/失败。
    *
    * @param systemPrompt - 系统提示词
    * @param messages - 消息列表（将被 Prompt 净化处理）
    * @param tools - 可用工具定义
    * @returns LLM 调用结果
    * @throws CostLimitExceededError 当费用超过上限时
+   * @throws CircuitBreakerOpenError 当熔断器打开时
    */
   async call(systemPrompt: string, messages: Message[], tools?: ToolDefinition[]): Promise<LLMCallOutput> {
+    // 熔断器：检查是否允许调用
+    const provider = this.config.provider ?? DEFAULT_PROVIDER
+    const breaker = this.circuitBreakers.get(provider)
+    if (breaker && !breaker.canExecute()) {
+      logger.warn(`熔断器拒绝调用 (provider=${provider}, state=${breaker.getState()}, failures=${breaker.getConsecutiveFailures()})`)
+      throw new CircuitBreakerOpenError(provider, breaker.getState(), breaker.getConsecutiveFailures())
+    }
+
     // P2-26: 检查累计费用上限
     this.checkTotalCostLimit()
 
@@ -328,6 +425,9 @@ export class LLMCaller {
       ?.filter(b => b.type === 'text').map(b => (b as { text: string }).text).join('')?.slice(0, 100) ?? '(无)'
     logger.info(`LLM 调用: systemPrompt=${systemPrompt.length}字符, messages=${alternatedMessages.length}条(user=${userMsgCount},assistant=${assistantMsgCount}), tools=${tools?.length ?? 0}个, 最后用户消息="${lastUserText}"`)
 
+    // 归一化：空数组 [] 语义等同于"无工具"，转为 undefined 统一表示
+    const effectiveTools = (tools && tools.length > 0) ? tools : undefined
+
     // 构建调用配置
     const callConfig: LLMCallConfig = {
       provider: this.config.provider ?? DEFAULT_PROVIDER,
@@ -339,18 +439,39 @@ export class LLMCaller {
       topP: this.config.modelConfig.topP,
       systemPrompt,
       messages: alternatedMessages,
-      tools,
+      tools: effectiveTools,
       stream: this.config.stream ?? true,
     }
+
+    // 诊断日志：记录 callConfig.tools 的实际值，排查工具传递链问题
+    logger.debug(`callConfig.tools: type=${effectiveTools === undefined ? 'undefined' : `array[${effectiveTools.length}]`}, 原始tools=${tools === undefined ? 'undefined' : `array[${tools.length}]`}`)
 
     // 是否使用流式
     const useStream = callConfig.stream ?? true
 
     let result: LLMCallOutput
-    if (useStream) {
-      result = await this.callStream(callConfig)
-    } else {
-      result = await this.callSync(callConfig)
+    try {
+      if (useStream) {
+        result = await this.callStream(callConfig)
+      } else {
+        result = await this.callSync(callConfig)
+      }
+    } catch (error) {
+      // 熔断器：记录调用失败
+      if (breaker) {
+        breaker.recordFailure()
+      }
+      throw error
+    }
+
+    // 熔断器：根据调用结果记录成功或失败
+    // 流式调用出错时 stopReason='error'，但不会抛出异常，需要通过 stopReason 判断
+    if (breaker) {
+      if (result.stopReason === 'error') {
+        breaker.recordFailure()
+      } else {
+        breaker.recordSuccess()
+      }
     }
 
     // 诊断日志：记录 LLM 响应详情，帮助排查"空响应"问题
@@ -484,6 +605,16 @@ export class LLMCaller {
             if (event.stopReason) {
               stopReason = event.stopReason
             }
+            break
+
+          case 'error':
+            // P0-D 修复：处理流式调用中的错误事件（如超时）
+            // 流式客户端（OpenAI/Anthropic）在超时等异常场景下 yield error 事件后正常结束生成器
+            // 此处记录错误并标记 stopReason，不再抛出异常，确保已收集的内容不丢失
+            if (event.error) {
+              logger.warn(`流式调用收到错误事件: ${event.error instanceof Error ? event.error.message : String(event.error)}`)
+            }
+            stopReason = 'error'
             break
         }
       }
@@ -653,7 +784,7 @@ export class LLMCaller {
 
       // P2 修复：LLMCaller 未区分可重试和不可重试错误 — 区分 400 和 500/429 错误
       if (error instanceof LLMTimeoutError) {
-        logger.warn(`LLM 调用超时: ${(error as Error).message}`)
+        logger.warn(`LLM 调用超时: ${error.message}`)
         throw error
       }
 

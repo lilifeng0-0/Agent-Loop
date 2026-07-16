@@ -383,7 +383,7 @@ export function SkillParamEditor({ skillId, skillName, onClose }: SkillParamEdit
       setLoading(true)
       setError(null)
       try {
-        // 获取参数定义
+        // D-005 修复：优先获取 schema 端点，404 时降级使用 params 端点
         const schemaResponse = await fetch(`/api/skills/${encodeURIComponent(skillId)}/params/schema`)
         if (schemaResponse.ok) {
           const schema = await schemaResponse.json() as SkillParamDef[]
@@ -391,6 +391,39 @@ export function SkillParamEditor({ skillId, skillName, onClose }: SkillParamEdit
             setParamDefs(schema)
           } else {
             // API 返回空定义，使用本地 skill-configs 降级
+            setParamDefs(getParamDefsFromLocalConfig(skillId))
+          }
+        } else if (schemaResponse.status === 404) {
+          // D-005 修复：schema 端点不存在，降级使用 /params 端点
+          // 从 /params 返回的 SkillParamDef[] 中提取参数定义
+          const paramsResponse = await fetch(`/api/skills/${encodeURIComponent(skillId)}/params`)
+          if (paramsResponse.ok) {
+            const paramsData = await paramsResponse.json() as { params: Array<{
+              name: string
+              type: 'string' | 'number' | 'boolean' | 'select' | 'json'
+              label: string
+              description: string
+              defaultValue: unknown
+              currentValue: unknown
+              required: boolean
+              options?: Array<{ label: string; value: string }>
+            }> }
+            if (paramsData.params && paramsData.params.length > 0) {
+              // 将后端 SkillParamDef 格式映射为前端 SkillParamDef 格式
+              const mappedDefs: SkillParamDef[] = paramsData.params.map(p => ({
+                key: p.name,
+                label: p.label,
+                type: p.type,
+                defaultValue: p.defaultValue,
+                description: p.description || undefined,
+                options: p.options?.map(o => ({ label: o.label, value: o.value })),
+              }))
+              setParamDefs(mappedDefs)
+            } else {
+              setParamDefs(getParamDefsFromLocalConfig(skillId))
+            }
+          } else {
+            // /params 端点也不可用，使用本地 skill-configs 降级
             setParamDefs(getParamDefsFromLocalConfig(skillId))
           }
         } else {

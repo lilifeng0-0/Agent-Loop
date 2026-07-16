@@ -33,6 +33,270 @@ interface InterceptionPointLogPanelProps {
 /** 稳定的空数组引用，避免 zustand selector 每次返回新 [] 导致无限重渲染 */
 const EMPTY_LOGS: InterceptionPointLogEntry[] = []
 
+/** 检查 details 是否有有效内容（非空对象且至少有一个非 undefined 值） */
+const hasValidDetails = (details?: Record<string, unknown>): boolean => {
+  if (!details) return false
+  return Object.values(details).some(v => v !== undefined)
+}
+
+/** 格式化日志详情（结构化展示，替代纯 JSON） */
+const renderDetails = (details: Record<string, unknown>): React.ReactNode => {
+  const entries = Object.entries(details).filter(([_, v]) => v !== undefined)
+  if (entries.length === 0) return null
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      {entries.map(([key, value]) => {
+        // 特殊处理：textPreview — 用引号包裹，突出显示
+        if (key === 'textPreview') {
+          return (
+            <div key={key}>
+              <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}>LLM 回复预览</span>
+              <div style={{
+                marginTop: 2,
+                padding: '2px 6px',
+                background: 'var(--color-surface)',
+                borderRadius: 3,
+                fontSize: 11,
+                color: 'var(--color-text-secondary)',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-all',
+              }}>
+                &ldquo;{String(value)}&rdquo;
+              </div>
+            </div>
+          )
+        }
+
+        // 特殊处理：toolCalls / toolInputs — 列表化展示
+        if ((key === 'toolCalls' || key === 'toolInputs') && Array.isArray(value)) {
+          return (
+            <div key={key}>
+              <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}>
+                {key === 'toolCalls' ? '工具调用' : '工具输入'}
+              </span>
+              {(value as Array<{ name: string; inputPreview?: string }>).map((item, i) => (
+                <div key={i} style={{
+                  marginTop: 2,
+                  padding: '2px 6px',
+                  background: 'var(--color-surface)',
+                  borderRadius: 3,
+                  fontSize: 11,
+                }}>
+                  <span style={{ color: 'var(--color-warning)', fontWeight: 500 }}>{item.name}</span>
+                  {item.inputPreview && (
+                    <span style={{ color: 'var(--color-text-tertiary)', marginLeft: 4 }}>
+                      {item.inputPreview}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )
+        }
+
+        // 特殊处理：rejectedTools — 用红色标签展示
+        if (key === 'rejectedTools' && Array.isArray(value) && value.length > 0) {
+          return (
+            <div key={key}>
+              <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}>被拒绝的工具</span>
+              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 2 }}>
+                {(value as string[]).map((name, i) => (
+                  <span key={i} style={{
+                    fontSize: 10,
+                    color: 'var(--color-danger)',
+                    background: 'color-mix(in srgb, var(--color-danger) 12%, transparent)',
+                    padding: '1px 6px',
+                    borderRadius: 3,
+                  }}>
+                    {name}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )
+        }
+
+        // 特殊处理：loadedSkillIds — 标签化展示
+        if (key === 'loadedSkillIds' && Array.isArray(value)) {
+          return (
+            <div key={key}>
+              <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}>已加载 Skill</span>
+              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 2 }}>
+                {(value as string[]).map((id, i) => (
+                  <span key={i} style={{
+                    fontSize: 10,
+                    color: 'var(--color-blue)',
+                    background: 'color-mix(in srgb, var(--color-blue) 12%, transparent)',
+                    padding: '1px 6px',
+                    borderRadius: 3,
+                  }}>
+                    {id}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )
+        }
+
+        // 特殊处理：布尔值 — 用 ✓/✗ 图标
+        if (typeof value === 'boolean') {
+          return (
+            <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}>
+                {key === 'compressionTriggered' ? '触发压缩' : key === 'denied' ? '被拒绝' : key}
+              </span>
+              <span style={{ color: value ? 'var(--color-success)' : 'var(--color-text-tertiary)', fontSize: 11 }}>
+                {value ? '✓' : '✗'}
+              </span>
+            </div>
+          )
+        }
+
+        // 特殊处理：resultPreview — 类似 textPreview
+        if (key === 'resultPreview') {
+          return (
+            <div key={key}>
+              <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}>执行结果预览</span>
+              <div style={{
+                marginTop: 2,
+                padding: '2px 6px',
+                background: 'var(--color-surface)',
+                borderRadius: 3,
+                fontSize: 11,
+                color: 'var(--color-text-secondary)',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-all',
+              }}>
+                {String(value)}
+              </div>
+            </div>
+          )
+        }
+
+        // 特殊处理：errorMessage — 用红色展示
+        if (key === 'errorMessage') {
+          return (
+            <div key={key}>
+              <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}>错误信息</span>
+              <div style={{
+                marginTop: 2,
+                padding: '2px 6px',
+                background: 'var(--color-danger)',
+                opacity: 0.08,
+                borderRadius: 3,
+                fontSize: 11,
+                color: 'var(--color-danger)',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-all',
+              }}>
+                {String(value)}
+              </div>
+            </div>
+          )
+        }
+
+        // 特殊处理：executionResult — 用颜色标签
+        if (key === 'executionResult') {
+          const isSuccess = value === 'success'
+          return (
+            <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}>执行结果</span>
+              <span style={{
+                fontSize: 10,
+                fontWeight: 500,
+                color: isSuccess ? 'var(--color-success)' : 'var(--color-danger)',
+              }}>
+                {String(value)}
+              </span>
+            </div>
+          )
+        }
+
+        // 特殊处理：responseType — 用颜色标签
+        if (key === 'responseType') {
+          const isToolUse = String(value).includes('tool_use')
+          return (
+            <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}>响应类型</span>
+              <span style={{
+                fontSize: 10,
+                fontWeight: 500,
+                color: isToolUse ? 'var(--color-warning)' : 'var(--color-success)',
+              }}>
+                {String(value)}
+              </span>
+            </div>
+          )
+        }
+
+        // 特殊处理：stopReason — 用标签展示
+        if (key === 'stopReason') {
+          return (
+            <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}>停止原因</span>
+              <span style={{
+                fontSize: 10,
+                fontWeight: 500,
+                color: 'var(--color-text-secondary)',
+                background: 'var(--color-surface)',
+                padding: '0 4px',
+                borderRadius: 3,
+              }}>
+                {String(value)}
+              </span>
+            </div>
+          )
+        }
+
+        // 通用字段：key-value 一行展示
+        // 数字类型加单位
+        let displayValue = String(value)
+        if (key === 'inputTokens' || key === 'outputTokens') {
+          displayValue = `${Number(value).toLocaleString()} tokens`
+        } else if (key === 'duration') {
+          displayValue = `${value}ms`
+        } else if (key === 'contextWindowUsage') {
+          displayValue = `${value}%`
+        } else if (key === 'toolCallCount' || key === 'skillCount' || key === 'errorCount' || key === 'iterationCount') {
+          displayValue = String(value)
+        } else if (Array.isArray(value) && value.every(v => typeof v === 'string')) {
+          displayValue = (value as string[]).join(', ')
+        }
+
+        // 中文 key 映射
+        const keyLabelMap: Record<string, string> = {
+          model: '模型',
+          inputTokens: '输入 Token',
+          outputTokens: '输出 Token',
+          duration: '耗时',
+          toolCallCount: '工具调用数',
+          toolNames: '工具名称',
+          skillCount: 'Skill 数量',
+          contextWindowUsage: '上下文使用率',
+          errorCount: '错误数',
+          recoveryStrategy: '恢复策略',
+          iterationCount: '迭代次数',
+          continueReason: '继续原因',
+          checkpointStatus: '检查点状态',
+          agentCount: 'Agent 数量',
+          verificationResult: '验证结果',
+        }
+        const label = keyLabelMap[key] ?? key
+
+        return (
+          <div key={key} style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+            <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10, flexShrink: 0 }}>{label}</span>
+            <span style={{ color: 'var(--color-text-secondary)', fontSize: 11, wordBreak: 'break-all' }}>
+              {displayValue}
+            </span>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 export function InterceptionPointLogPanel({
   interceptionPointId,
   interceptionPointLabel,
@@ -166,7 +430,7 @@ export function InterceptionPointLogPanel({
                     alignItems: 'flex-start',
                     gap: 8,
                     padding: '6px 16px',
-                    cursor: log.details ? 'pointer' : 'default',
+                    cursor: hasValidDetails(log.details) ? 'pointer' : 'default',
                     transition: 'background 150ms ease',
                   }}
                   onMouseEnter={(e) => {
@@ -248,7 +512,7 @@ export function InterceptionPointLogPanel({
                 </div>
 
                 {/* 展开的详情 */}
-                {isExpanded && log.details && (
+                {isExpanded && hasValidDetails(log.details) && (
                   <div style={{
                     margin: '0 16px 6px',
                     padding: '6px 10px',
@@ -257,13 +521,10 @@ export function InterceptionPointLogPanel({
                     border: '1px solid var(--color-border)',
                     fontSize: 11,
                     color: 'var(--color-text-tertiary)',
-                    fontFamily: 'monospace',
-                    whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-all',
-                    maxHeight: 120,
+                    maxHeight: 200,
                     overflow: 'auto',
                   }}>
-                    {JSON.stringify(log.details, null, 2)}
+                    {renderDetails(log.details!)}
                   </div>
                 )}
               </div>

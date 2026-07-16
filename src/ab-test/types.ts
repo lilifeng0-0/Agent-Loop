@@ -12,10 +12,10 @@
  * @module ab-test/types
  */
 
-import type { SkillVersion } from '../types/version'
-import type { SkillId } from '../types/skill'
-import type { Message } from '../types/message'
-import type { TokenUsage } from '../types/context'
+import type { SkillVersion } from '../types/version.js'
+import type { SkillId } from '../types/skill.js'
+import type { Message } from '../types/message.js'
+import type { TokenUsage } from '../types/context.js'
 
 // ─── 评估指标 ─────────────────────────────────────────────
 

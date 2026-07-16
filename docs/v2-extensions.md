@@ -1,6 +1,6 @@
 # V2 Extensions 总体介绍
 
-> skill-canvas V2 扩展 — MCP / Rules / Hooks / Context / Fork
+> EvoForge V2 扩展 — MCP / Rules / Hooks / Context / Fork
 
 ## 目录
 
@@ -16,7 +16,7 @@
 
 ## 概述
 
-V2 Extensions 是 skill-canvas 系统的重大升级，在保持 V1 核心 Agent Loop 架构不变的前提下，新增了五大扩展子系统：
+V2 Extensions 是 EvoForge 系统的重大升级，在保持 V1 核心 Agent Loop 架构不变的前提下，新增了五大扩展子系统：
 
 | 子系统 | 核心能力 | 来源灵感 |
 |--------|---------|---------|
@@ -46,7 +46,7 @@ V2 Extensions 是 skill-canvas 系统的重大升级，在保持 V1 核心 Agent
 
 ### Rules 系统
 
-- 从 `.skill-canvas/rules/` 目录加载 Markdown 格式规则文件
+- 从 `.EvoForge/rules/` 目录加载 Markdown 格式规则文件
 - 4 级优先级目录：Managed → User → Project → Local
 - YAML frontmatter 条件匹配（`paths` 字段）
 - `@include` 指令引用其他文件（含循环引用检测）
@@ -83,7 +83,7 @@ graph TB
         Browser["浏览器客户端"]
     end
 
-    subgraph "skill-canvas Server"
+    subgraph "EvoForge Server"
         Express["Express HTTP"]
         WS["WebSocket Server"]
     end
@@ -212,8 +212,8 @@ V2 在 Agent Loop 的关键位置插入集成调用点：
 V2 扩展通过 `AgentLoopConfig` 的 V2 字段配置：
 
 ```typescript
-import { AgentLoop } from 'skill-canvas'
-import type { AgentLoopConfig } from 'skill-canvas'
+import { AgentLoop } from 'EvoForge'
+import type { AgentLoopConfig } from 'EvoForge'
 
 const config: AgentLoopConfig = {
   // ─── V1 基础配置 ───────────────────────
@@ -292,7 +292,7 @@ const loop = new AgentLoop({
 
 ```
 my-project/
-├── .skill-canvas/rules/
+├── .EvoForge/rules/
 │   └── typescript.md          # TypeScript 规则
 ├── CLAUDE.md                  # 项目上下文
 └── src/
@@ -340,7 +340,7 @@ const loop = new AgentLoop({
       "matcher": "bash",
       "executionMode": "sync",
       "command": {
-        "script": "echo 'Tool: $SKILL_CANVAS_TOOL_NAME' >> /tmp/tool-audit.log"
+        "script": "echo 'Tool: $EVO_FORGE_TOOL_NAME' >> /tmp/tool-audit.log"
       }
     }
   ]
@@ -365,7 +365,7 @@ const loop = new AgentLoop({
 ### 5. 完整 V2 配置
 
 ```typescript
-import { AgentLoop, createLLMClient } from 'skill-canvas'
+import { AgentLoop, createLLMClient } from 'EvoForge'
 
 const llmClient = createLLMClient({
   provider: 'anthropic',

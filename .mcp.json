@@ -1,14 +1,10 @@
 {
   "mcpServers": {
     "fetch": {
-      "command": "python",
+      "command": "uvx",
       "args": [
-        "-m",
-        "mcp_server_fetch"
-      ],
-      "env": {
-        "PYTHONIOENCODING": "utf-8"
-      }
+        "mcp-server-fetch"
+      ]
     }
   }
 }

@@ -8,9 +8,9 @@
  */
 
 import { Router } from 'express'
-import type { ForkAgentManager } from '../../fork/agent-manager'
-import type { CheckpointConfig, SubSessionInfo } from '../../fork/types'
-import { createLogger } from '../../utils/logger'
+import type { ForkAgentManager } from '../../fork/agent-manager.js'
+import type { CheckpointConfig, SubSessionInfo } from '../../fork/types.js'
+import { createLogger } from '../../utils/logger.js'
 
 const logger = createLogger('CheckpointRoute')
 
@@ -36,8 +36,8 @@ interface CheckpointStatusResponse {
 
 /** 手动触发 Checkpoint 请求体 */
 interface TriggerCheckpointRequest {
-  /** 会话 ID（可选，用于标识当前会话） */
-  sessionId?: string
+  /** 会话 ID（必填，用于标识当前会话） */
+  sessionId: string
 }
 
 /** 手动触发 Checkpoint 响应格式 */
@@ -125,26 +125,51 @@ export function createCheckpointRouter(deps: CheckpointRouterDeps): Router {
         return
       }
 
-      // 解析请求体（预留扩展字段）
-      req.body as TriggerCheckpointRequest
+      const { sessionId } = req.body as TriggerCheckpointRequest
+
+      // 参数校验：sessionId 必填
+      if (!sessionId || typeof sessionId !== 'string') {
+        res.status(400).json({
+          error: 'sessionId 为必填字段且必须为字符串',
+          code: 'INVALID_PARAMETER',
+        })
+        return
+      }
 
       // 检查是否已启用
       const config = forkAgentManager.getCheckpointConfig()
       if (!config.enabled) {
         res.status(400).json({
-          error: 'Checkpoint 功能未启用，请先在配置中启用',
+          accepted: false,
+          message: 'Checkpoint 功能未启用，请先在配置中启用',
+          code: 'NOT_ENABLED',
           enabled: false,
         })
         return
       }
 
-      // 注意：forceCheckpoint 需要 AgentLoopState 和 LLMClient，
-      // REST API 无法直接提供这些参数。
-      // 此端点无法真正触发 Checkpoint，诚实告知用户。
-      // 长期目标：通过 WebSocket 或内部事件机制将触发信号传递给 Agent Loop。
+      // 检查并发限制
+      const activeForkCount = forkAgentManager.getActiveForkCount()
+      const maxConcurrentForks = forkAgentManager.getMaxConcurrentForks()
+      if (activeForkCount >= maxConcurrentForks) {
+        res.status(429).json({
+          accepted: false,
+          message: `并发限制：当前已有 ${activeForkCount} 个活跃 fork，最大允许 ${maxConcurrentForks} 个，请稍后重试`,
+          code: 'CONCURRENCY_LIMIT',
+          activeForkCount,
+          maxConcurrentForks,
+        })
+        return
+      }
+
+      // D-006 修复：通过信号机制将触发请求传递给 Agent Loop
+      // REST API 无法直接提供 AgentLoopState 和 LLMClient，
+      // 因此将触发请求排队，由 Agent Loop 在下次迭代时消费。
+      forkAgentManager.triggerManualCheckpoint(sessionId)
+
       const response: TriggerCheckpointResponse = {
-        accepted: false,
-        message: 'Checkpoint 只能通过 Agent Loop 触发，REST API 暂不支持。请通过 WebSocket 发送 chat:message 事件触发 Agent Loop，Checkpoint 将在满足条件时自动执行。',
+        accepted: true,
+        message: `Checkpoint 触发请求已排队，将在 Agent Loop 下次迭代时执行。sessionId=${sessionId}`,
       }
 
       res.json(response)

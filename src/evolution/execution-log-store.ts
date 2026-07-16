@@ -2,7 +2,7 @@
  * ExecutionLogStore — 执行日志持久化存储
  *
  * 为 Dream/Distill 提供历史执行数据查询能力。
- * 使用 JSONL 文件存储（~/.skill-canvas/data/execution-log.jsonl），
+ * 使用 JSONL 文件存储（~/.evo-forge/data/execution-log.jsonl），
  * 与 Journal 机制保持一致的存储风格。
  *
  * 核心设计：
@@ -18,9 +18,9 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { randomUUID } from 'node:crypto'
-import { createLogger } from '../utils/logger'
-import { PATHS } from '../config'
-import { getConfig } from '../config/loader'
+import { createLogger } from '../utils/logger.js'
+import { PATHS } from '../config/index.js'
+import { getConfig } from '../config/loader.js'
 
 const logger = createLogger('ExecutionLogStore')
 
@@ -98,7 +98,7 @@ export interface FrequentPattern {
 
 /** ExecutionLogStore 配置 */
 export interface ExecutionLogStoreConfig {
-  /** JSONL 文件路径（默认 ~/.skill-canvas/data/execution-log.jsonl） */
+  /** JSONL 文件路径（默认 ~/.evo-forge/data/execution-log.jsonl） */
   filePath?: string
   /** 最大缓存条目数（默认 100000） */
   maxCacheSize?: number
@@ -156,11 +156,22 @@ export class ExecutionLogStore {
   /** 目录是否已初始化 */
   private dirInitialized = false
 
+  /** P0 修复：是否已注册 beforeExit 钩子 */
+  private beforeExitRegistered = false
+
   constructor(config?: ExecutionLogStoreConfig) {
     this.filePath = config?.filePath ?? DEFAULT_FILE_PATH()
     this.maxCacheSize = config?.maxCacheSize ?? DEFAULT_MAX_CACHE_SIZE
     this.defaultMaxAge = config?.defaultMaxAge ?? DEFAULT_MAX_AGE
     this.maxRecentLoadCount = config?.maxRecentLoadCount ?? DEFAULT_MAX_RECENT_LOAD_COUNT
+
+    // P0 修复：注册 beforeExit 钩子确保 flush
+    if (!this.beforeExitRegistered) {
+      this.beforeExitRegistered = true
+      process.on('beforeExit', () => {
+        void this.flush()
+      })
+    }
   }
 
   // ─── 写入方法 ─────────────────────────────────────────────
@@ -624,6 +635,11 @@ export class ExecutionLogStore {
 
   /**
    * 重写整个文件（用于 cleanup 后同步文件内容）
+   *
+   * P0 修复：使用"写新文件+rename"原子写入模式，
+   * 防止进程崩溃导致全量日志丢失。
+   * - 写入新文件 `execution-log.jsonl.new`
+   * - 写入完成后 `fs.rename` 替换旧文件
    */
   private async rewriteFile(): Promise<void> {
     try {
@@ -631,7 +647,11 @@ export class ExecutionLogStore {
 
       const content = this.cache.map(e => JSON.stringify(e)).join('\n')
       const finalContent = content.length > 0 ? content + '\n' : ''
-      await fs.promises.writeFile(this.filePath, finalContent, 'utf-8')
+
+      // P0 修复：原子写入 — 先写 .new 文件，再 rename 替换
+      const newPath = `${this.filePath}.new`
+      await fs.promises.writeFile(newPath, finalContent, 'utf-8')
+      await fs.promises.rename(newPath, this.filePath)
     } catch (error) {
       logger.warn(
         `重写日志文件失败: ${error instanceof Error ? error.message : String(error)}`,

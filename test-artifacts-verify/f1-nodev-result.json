@@ -1,9 +1,0 @@
-{
-  "label": "f1-nodev",
-  "input": "请告诉我当前系统安装的 Node.js 版本号是多少？",
-  "session_id": null,
-  "before_count": 0,
-  "after_count": 0,
-  "new_messages": [],
-  "new_messages_count": 0
-}

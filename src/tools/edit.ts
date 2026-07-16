@@ -9,8 +9,8 @@
 
 import { readFile, writeFile } from 'node:fs/promises'
 
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
-import { validateFilePath } from './path-validator'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
+import { validateFilePath } from './path-validator.js'
 import { truncateOutput } from '../utils/truncate.js'
 
 /** 单个编辑操作 */
@@ -152,7 +152,15 @@ export class EditTool implements ToolExecutor {
       }
 
       // 写回文件
-      await writeFile(resolvedPath, result.content!, 'utf-8')
+      if (result.content === undefined) {
+        return {
+          success: false,
+          output: '错误：编辑后内容为空',
+          isError: true,
+          duration: Date.now() - startTime,
+        }
+      }
+      await writeFile(resolvedPath, result.content, 'utf-8')
 
       const output = truncateOutput(
         `成功编辑文件 ${resolvedPath}（替换了 ${result.replacements} 处匹配）`,
@@ -208,6 +216,7 @@ export class EditTool implements ToolExecutor {
 
       for (let i = 0; i < edits.length; i++) {
         const edit = edits[i]
+        if (!edit) continue
         const oldString = edit.old_string
         const newString = edit.new_string
         const replaceAll = edit.replace_all ?? false
@@ -246,7 +255,9 @@ export class EditTool implements ToolExecutor {
         })
 
         // 更新模拟内容（后续编辑基于新内容验证）
-        simulatedContent = result.content!
+        if (result.content !== undefined) {
+          simulatedContent = result.content
+        }
 
         results.push({
           success: true,

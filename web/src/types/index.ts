@@ -21,6 +21,7 @@ export type FunctionNodeType =
   | 'llm'       // LLM 调用
   | 'toolSet'   // 工具集
   | 'evolution' // 进化引擎
+  | 'cli'       // CLI 工具
 
 /** 入口出口类型 */
 export type EntryExitType = 'entry' | 'exit'
@@ -71,6 +72,8 @@ export interface FunctionNodeData {
   color: string
   isActive: boolean
   status: 'idle' | 'running' | 'success' | 'error'
+  /** 是否启用（禁用后灰显） */
+  enabled?: boolean
 }
 
 /** 入口节点数据 */
@@ -83,6 +86,8 @@ export interface EntryNodeData {
   color: string
   isActive: boolean
   status: 'idle' | 'running' | 'success' | 'error'
+  /** 是否启用（禁用后灰显） */
+  enabled?: boolean
 }
 
 /** 出口节点数据 */
@@ -95,6 +100,8 @@ export interface ExitNodeData {
   color: string
   isActive: boolean
   status: 'idle' | 'running' | 'success' | 'error'
+  /** 是否启用（禁用后灰显） */
+  enabled?: boolean
 }
 
 /** 拦截点运行时状态 */
@@ -149,8 +156,33 @@ export interface InterceptionPointNodeData {
   enabled?: boolean
 }
 
+/** CLI 工具节点数据 */
+export interface CLINodeData {
+  [key: string]: unknown
+  label: string
+  description: string
+  category: 'function'
+  funcType: 'cli'
+  icon: string
+  color: string
+  isActive: boolean
+  status: 'idle' | 'running' | 'success' | 'error'
+  /** CLI 命令（如 "claude"） */
+  command: string
+  /** 命令参数（如 ["--model", "sonnet"]） */
+  args: string[]
+  /** 工作目录 */
+  workingDir: string
+  /** 环境变量 */
+  env: Record<string, string>
+  /** 输出内容 */
+  output: string
+  /** 是否展开输出区域 */
+  isOutputExpanded: boolean
+}
+
 /** 所有节点数据联合类型 */
-export type CustomNodeData = SkillNodeData | FunctionNodeData | EntryNodeData | ExitNodeData | InterceptionPointNodeData
+export type CustomNodeData = SkillNodeData | FunctionNodeData | EntryNodeData | ExitNodeData | InterceptionPointNodeData | CLINodeData
 
 // ===== 自定义节点类型 =====
 
@@ -159,8 +191,9 @@ export type FunctionNode = Node<FunctionNodeData, 'functionNode'>
 export type EntryNode = Node<EntryNodeData, 'entryNode'>
 export type ExitNode = Node<ExitNodeData, 'exitNode'>
 export type InterceptionPointNode = Node<InterceptionPointNodeData, 'interceptionPointNode'>
+export type CLINode = Node<CLINodeData, 'cliNode'>
 
-export type CustomNode = SkillNode | FunctionNode | EntryNode | ExitNode | InterceptionPointNode
+export type CustomNode = SkillNode | FunctionNode | EntryNode | ExitNode | InterceptionPointNode | CLINode
 
 // ===== 自定义边类型 =====
 
@@ -177,6 +210,18 @@ export type MessageEdge = Edge<MessageEdgeData, 'messageEdge'>
 
 export type MessageRole = 'user' | 'assistant' | 'system'
 
+/** 压缩边界标记 — 标识该消息之前的所有内容已存档到本地，不再参与 LLM 交互 */
+export interface CompressionBoundary {
+  /** 压缩批次 ID */
+  batchId: string
+  /** 压缩时间戳 */
+  compressedAt: number
+  /** 被存档的消息数 */
+  archivedCount: number
+  /** 被存档部分的 token 估算 */
+  archivedTokens: number
+}
+
 /** 对话消息 */
 export interface ChatMessage {
   id: string
@@ -189,6 +234,16 @@ export interface ChatMessage {
   toolCalls?: ToolCallInfo[]
   /** 是否正在流式输出 */
   isStreaming?: boolean
+
+  // ===== 新增：会话智能压缩相关字段 =====
+  /** 是否为压缩摘要消息（有效上下文中最多1条，位于最前方） */
+  isCompressionSummary?: boolean
+  /** 压缩边界信息（仅 isCompressionSummary=true 时存在） */
+  compressionBoundary?: CompressionBoundary
+
+  // ===== 新增：撤销功能相关字段 =====
+  /** 轮次索引（1-based，用户消息 + 对应 assistant 回复 = 1 轮） */
+  roundIndex?: number
 }
 
 /** 工具调用信息 */
@@ -198,6 +253,62 @@ export interface ToolCallInfo {
   arguments: string
   result?: string
   isExpanded?: boolean
+}
+
+// ===== 会话智能压缩 =====
+
+/** 本地存档段（IndexedDB 存储）— 记录每次压缩被移除的原始消息 */
+export interface ArchivedSegment {
+  /** 主键，等同于压缩批次 ID */
+  id: string
+  /** 所属会话 ID */
+  sessionId: string
+  /** 压缩时间 */
+  compressedAt: number
+  /** 被存档的原始消息列表 */
+  originalMessages: ChatMessage[]
+  /** 被替代的旧摘要文本（如有，首次压缩时为 null） */
+  replacedSummary: string | null
+  /** 本次生成的摘要文本 */
+  summary: string
+  /** 压缩前 token 估算 */
+  tokensBefore: number
+  /** 压缩后 token 估算 */
+  tokensAfter: number
+}
+
+/** 会话压缩配置 */
+export interface CompressionConfig {
+  /** 是否启用自动压缩（默认 true） */
+  autoCompress: boolean
+  /** 触发压缩的轮次阈值（默认 20） */
+  roundThreshold: number
+  /** 触发压缩的字符数阈值（默认 100000） */
+  charThreshold: number
+  /** 压缩时保留的最近轮数（默认 20） */
+  tailKeepCount: number
+  /** 是否保留原始历史到 IndexedDB（默认 true） */
+  keepArchive: boolean
+  /** 是否显示压缩提示（默认 true） */
+  showCompressionNotice: boolean
+}
+
+/** 压缩操作结果 */
+export interface CompressionResult {
+  /** 压缩批次 ID */
+  batchId: string
+  /** 生成的摘要文本 */
+  summary: string
+  /** 被压缩的消息数 */
+  compactedCount: number
+  /** 压缩前 token 估算 */
+  tokensBefore: number
+  /** 压缩后 token 估算 */
+  tokensAfter: number
+  /** 是否被后端跳过（前端阈值与后端不一致时） */
+  skipped?: boolean
+  /** 跳过原因 */
+  skipReason?: string
 }
 
 // ===== Agent Loop 状态 =====
@@ -295,7 +406,7 @@ export interface NodeTemplate {
   icon: string
   color: string
   /** 对应的 ReactFlow 节点类型 */
-  nodeType: 'skillNode' | 'functionNode' | 'entryNode' | 'exitNode' | 'interceptionPointNode'
+  nodeType: 'skillNode' | 'functionNode' | 'entryNode' | 'exitNode' | 'interceptionPointNode' | 'cliNode'
   /** 策略 Skill 或功能节点的子类型（动态 string，支持用户 Skill 注册） */
   subType?: string
   /** 是否为用户自定义 Skill */
@@ -394,4 +505,56 @@ export interface ContextUsageDataPoint {
   usage: number
   /** 时间戳 */
   timestamp: number
+}
+
+// ===== 话题分离 =====
+
+/** 用户反馈动作类型 */
+export type FeedbackAction = 'positive' | 'negative' | null
+
+/** 单个话题的消息分组 */
+export interface TopicGroup {
+  /** 话题名称（由 LLM 生成） */
+  topicName: string
+  /** 归属该话题的消息 ID 列表 */
+  messageIds: string[]
+  /** 话题摘要（由 LLM 生成，用于会话命名） */
+  summary: string
+}
+
+/** 话题分离 API 响应 */
+export interface TopicSplitResult {
+  /** 是否需要分离（话题统一时为 false） */
+  needsSplit: boolean
+  /** 话题分组列表 */
+  topics: TopicGroup[]
+  /** 原因说明（如"话题统一，无需分离"） */
+  reason?: string
+}
+
+// ===== CLI 执行 =====
+
+/** CLI 执行请求 */
+export interface CLIExecuteRequest {
+
+  /** CLI 命令 */
+  command: string
+  /** 命令参数 */
+  args: string[]
+  /** 工作目录 */
+  workingDir?: string
+  /** 环境变量 */
+  env?: Record<string, string>
+}
+
+/** CLI 执行响应 */
+export interface CLIExecuteResponse {
+  /** 是否成功 */
+  success: boolean
+  /** 输出内容 */
+  output: string
+  /** 错误信息 */
+  error?: string
+  /** 退出码 */
+  exitCode?: number
 }

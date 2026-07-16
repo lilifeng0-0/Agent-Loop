@@ -12,10 +12,10 @@
  * @module evolution/evaluation/output-evaluator
  */
 
-import type { SkillResult } from '../../types/context'
-import type { LLMClient, LLMCallConfig } from '../../engine/llm/types'
-import { createLogger } from '../../utils/logger'
-import { QUALITY_THRESHOLDS } from '../../config'
+import type { SkillResult } from '../../types/context.js'
+import type { LLMClient, LLMCallConfig } from '../../engine/llm/types.js'
+import { createLogger } from '../../utils/logger.js'
+import { QUALITY_THRESHOLDS } from '../../config/index.js'
 
 const logger = createLogger('OutputEvaluator')
 
@@ -468,6 +468,7 @@ export class OutputEvaluator {
           return this.isToolCallSuccessful(parsed)
         } catch {
           // JSON 解析失败，不是工具调用结果
+          console.debug('[OutputEvaluator] String looks like JSON but parse failed, treating as non-tool-call output')
         }
       }
     }
@@ -543,7 +544,7 @@ export class OutputEvaluator {
     let escaped = false
 
     for (let i = 0; i < text.length; i++) {
-      const char = text[i]
+      const char = text[i]!
 
       // 处理转义字符
       if (escaped) {
@@ -635,7 +636,7 @@ export class OutputEvaluator {
   private parseLLMJudgeResponse(text: string): LLMJudgeResponse {
     // 尝试提取 markdown 代码块中的 JSON
     const codeBlockMatch = text.match(/```(?:json)?\s*\n?([\s\S]*?)\n?```/)
-    const jsonText = codeBlockMatch ? codeBlockMatch[1].trim() : text.trim()
+    const jsonText = codeBlockMatch ? (codeBlockMatch[1] ?? '').trim() : text.trim()
 
     try {
       const parsed = JSON.parse(jsonText)
@@ -654,8 +655,8 @@ export class OutputEvaluator {
 
       if (scoreMatch) {
         return {
-          score: Math.max(0, Math.min(10, parseInt(scoreMatch[1], 10))),
-          feedback: feedbackMatch ? feedbackMatch[1] : 'LLM 响应格式异常，已提取部分结果',
+          score: Math.max(0, Math.min(10, parseInt(scoreMatch[1] ?? '5', 10))),
+          feedback: feedbackMatch ? (feedbackMatch[1] ?? 'LLM 响应格式异常，已提取部分结果') : 'LLM 响应格式异常，已提取部分结果',
         }
       }
 

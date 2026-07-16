@@ -16,10 +16,12 @@
  * @module skills/behavior-institution
  */
 
-import { MarkdownStrategySkill } from './markdown-strategy-skill'
-import type { StrategySkill, SkillId } from '../types/skill'
-import type { SkillContext, SkillResult, SkillError } from '../types/context'
-import type { ParsedStrategy, RuleEntry } from './markdown-strategy-skill'
+import { MarkdownStrategySkill } from './markdown-strategy-skill.js'
+import type { StrategySkill, SkillId } from '../types/skill.js'
+import type { SkillContext, SkillResult, SkillError } from '../types/context.js'
+import type { ParsedStrategy, RuleEntry } from './markdown-strategy-skill.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('BehaviorInstitution')
 
 // ─── 行为规则类型 ──────────────────────────────────────────
 
@@ -196,6 +198,21 @@ export class BehaviorInstitutionSkill implements StrategySkill {
   // ─── 核心执行 ──────────────────────────────────────────
 
   /**
+   * 按需执行：只在有行为规则需要注入时才执行
+   *
+   * 首轮迭代总是执行（确保规则被注入）。
+   * 后续迭代中，每 5 轮执行一次，确保规则保持最新。
+   * 保守策略：宁可多执行一次，也不要漏掉规则注入。
+   */
+  shouldExecute(context: SkillContext): boolean {
+    // 首轮迭代总是执行（确保规则被注入）
+    if (context.turnIndex === 0) return true
+
+    // 后续迭代中，每 5 轮执行一次，确保规则保持最新
+    return context.turnIndex % 5 === 0
+  }
+
+  /**
    * 执行行为制度化策略
    *
    * 流程：
@@ -278,14 +295,19 @@ export class BehaviorInstitutionSkill implements StrategySkill {
         success: true,
         output,
         duration: Date.now() - startTime,
+        // 当没有规则需要注入时，标记为无意义
+        meaningful: allRules.length > 0,
       }
     } catch (err) {
-      const error = err as Error
+      logger.warn('操作失败，返回降级结果', { error: err instanceof Error ? err.message : String(err) })
+      // P1-B 同类修复：安全处理非 Error 类型异常
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      const errorStack = err instanceof Error ? err.stack : undefined
       const skillError: SkillError = {
         code: 'BEHAVIOR_INSTITUTION_EXECUTION_ERROR',
-        message: error.message,
+        message: errorMessage,
         recoverable: true,
-        details: { stack: error.stack },
+        details: { stack: errorStack },
       }
 
       return {
@@ -394,7 +416,7 @@ export class BehaviorInstitutionSkill implements StrategySkill {
     // 去除编号前缀（如 "1)"、"1."）
     const cleaned = logic.replace(/^\d+[).]\s*/, '').trim()
     // 取第一个句号/分号前的内容
-    const firstSentence = cleaned.split(/[。；.;]/)[0]
+    const firstSentence = cleaned.split(/[。；.;]/)[0] ?? ''
     return firstSentence.length > 120
       ? firstSentence.slice(0, 117) + '...'
       : firstSentence

@@ -12,8 +12,8 @@
  */
 
 import { Router } from 'express'
-import type { AgentLoopService } from '../services/agent-loop-service'
-import { createLogger } from '../../utils/logger'
+import type { AgentLoopService } from '../services/agent-loop-service.js'
+import { createLogger } from '../../utils/logger.js'
 
 
 const logger = createLogger('PipelineRoute')

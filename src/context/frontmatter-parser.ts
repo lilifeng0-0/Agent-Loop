@@ -15,6 +15,10 @@
  * @module context/frontmatter-parser
  */
 
+import { createLogger } from '../utils/logger.js'
+
+const logger = createLogger('FrontmatterParser')
+
 /** Frontmatter 解析结果 */
 export interface FrontmatterParseResult {
   /** 解析后的 frontmatter 键值对，解析失败时为 undefined */
@@ -82,7 +86,15 @@ export function parseFrontmatter(text: string): FrontmatterParseResult {
   }
 
   // 提取 frontmatter 文本和正文
-  const closingIndex = closingMatch.index!
+  const closingIndex = closingMatch.index
+  if (closingIndex === undefined) {
+    return {
+      frontmatter: undefined,
+      content: text,
+      hasFrontmatter: false,
+      parseError: 'frontmatter 解析错误：无法定位结束分隔符位置',
+    }
+  }
   const frontmatterText = remainingText.slice(0, closingIndex).trim()
   const afterClosing = remainingText.slice(closingIndex + closingMatch[0].length)
 
@@ -95,6 +107,7 @@ export function parseFrontmatter(text: string): FrontmatterParseResult {
       hasFrontmatter: true,
     }
   } catch (error) {
+    logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
     return {
       frontmatter: undefined,
       content: afterClosing.trimStart(),
@@ -128,6 +141,7 @@ function parseSimpleYaml(text: string): Record<string, unknown> {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
+    if (!line) continue
     const trimmedLine = line.trim()
 
     // 跳过空行和注释

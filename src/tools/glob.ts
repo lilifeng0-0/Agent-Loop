@@ -9,9 +9,11 @@
 
 import { readdir } from 'node:fs/promises'
 import { isAbsolute, resolve, join, relative } from 'node:path'
-import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types'
-import { validateFilePath } from './path-validator'
+import type { ToolExecutor, ToolExecutionResult, ToolExecutionContext } from './types.js'
+import { validateFilePath } from './path-validator.js'
 import { truncateOutput } from '../utils/truncate.js'
+import { createLogger } from '../utils/logger.js'
+const logger = createLogger('Glob')
 
 /** 最大返回结果数量 */
 const MAX_RESULTS = 1000
@@ -98,6 +100,7 @@ export class GlobTool implements ToolExecutor {
         duration: Date.now() - startTime,
       }
     } catch (error: unknown) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       const nodeError = error as NodeJS.ErrnoException
 
       // 目录不存在
@@ -241,7 +244,7 @@ export class GlobTool implements ToolExecutor {
           regexStr += '\\['
           i++
         }
-      } else if ('.+^${}()|[]\\'.includes(char)) {
+      } else if ('.+^${}()|[]\\'.includes(char!)) {
         // 转义正则特殊字符
         regexStr += '\\' + char
         i++

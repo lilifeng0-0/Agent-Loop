@@ -17,7 +17,7 @@ dynamic-agent
 
 ## Description
 Dynamic Agent Skill 从 GitHub 仓库下载预定义的 Agent 角色，
-将它们适配为 skill-canvas 的 AgentDefinition 格式，注册到 AgentDefinitionRegistry 中，
+将它们适配为 EvoForge 的 AgentDefinition 格式，注册到 AgentDefinitionRegistry 中，
 使得 LLM 在需要子 Agent 时可以自主选择最匹配的角色。
 
 ### 功能

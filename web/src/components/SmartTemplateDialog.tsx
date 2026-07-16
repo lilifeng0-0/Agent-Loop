@@ -20,6 +20,7 @@ import { X, PaperPlaneTilt, CheckCircle, ArrowClockwise, Spinner, Warning, Magic
 import type { WorkflowTemplate } from '../types'
 import { useFlowStore } from '../store/useFlowStore'
 import { useSkillRegistryStore } from '../store/useSkillRegistryStore'
+import { useAnimationState, scaleFadeIn, scaleFadeOut, fadeIn, fadeOut, slideInDown, transitions, DURATION, EASING } from './settings/animation-utils'
 
 // ===== API 类型定义 =====
 
@@ -126,6 +127,7 @@ function ChatBubble({ message }: { message: DialogMessage }) {
           lineHeight: 1.6,
           fontSize: 13,
           wordBreak: 'break-word' as const,
+          ...slideInDown,
           ...(isUser
             ? {
                 background: 'var(--color-accent)',
@@ -409,7 +411,7 @@ function TemplatePreviewCard({
             fontSize: 12,
             fontWeight: 500,
             cursor: 'pointer',
-            transition: 'all 150ms ease',
+            transition: transitions.fast,
           }}
           onMouseEnter={(e) => {
             const el = e.currentTarget as HTMLButtonElement
@@ -438,7 +440,7 @@ function TemplatePreviewCard({
             fontSize: 12,
             fontWeight: 500,
             cursor: 'pointer',
-            transition: 'all 150ms ease',
+            transition: transitions.fast,
           }}
           onMouseEnter={(e) => {
             const el = e.currentTarget as HTMLButtonElement
@@ -465,6 +467,14 @@ export function SmartTemplateDialog({ onClose }: SmartTemplateDialogProps) {
   // ---- Store ----
   const applyWorkflowTemplate = useFlowStore((s) => s.applyWorkflowTemplate)
 
+  // ---- 动画状态 ----
+  const { isVisible, shouldRender, triggerExit } = useAnimationState(true)
+
+  const handleClose = useCallback(() => {
+    triggerExit()
+    setTimeout(onClose, DURATION.fast)
+  }, [triggerExit, onClose])
+
   // ---- 组件状态 ----
   const [messages, setMessages] = useState<DialogMessage[]>([WELCOME_MESSAGE])
   const [inputValue, setInputValue] = useState('')
@@ -473,6 +483,9 @@ export function SmartTemplateDialog({ onClose }: SmartTemplateDialogProps) {
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [generatedTemplate, setGeneratedTemplate] = useState<WorkflowTemplate | null>(null)
   const [validation, setValidation] = useState<TemplateValidationResult | null>(null)
+  const [optimizeHover, setOptimizeHover] = useState(false)
+  const [sendHover, setSendHover] = useState(false)
+  const [closeHover, setCloseHover] = useState(false)
 
   // ---- Refs ----
   const messagesEndRef = useRef<HTMLDivElement>(null)
@@ -631,8 +644,8 @@ export function SmartTemplateDialog({ onClose }: SmartTemplateDialogProps) {
     }
 
     // 关闭对话框（应用结果由画布反馈）
-    onClose()
-  }, [generatedTemplate, applyWorkflowTemplate, onClose])
+    handleClose()
+  }, [generatedTemplate, applyWorkflowTemplate, handleClose])
 
   // ---- 重新生成 ----
   const handleRegenerate = useCallback(() => {
@@ -683,25 +696,7 @@ export function SmartTemplateDialog({ onClose }: SmartTemplateDialogProps) {
     [sendMessage]
   )
 
-  // ---- 关闭按钮 hover 效果 ----
-  const closeButtonHoverOn = (e: React.MouseEvent<HTMLButtonElement>) => {
-    const el = e.currentTarget as HTMLButtonElement
-    el.style.background = 'var(--color-surface)'
-  }
-  const closeButtonHoverOff = (e: React.MouseEvent<HTMLButtonElement>) => {
-    const el = e.currentTarget as HTMLButtonElement
-    el.style.background = 'transparent'
-  }
-
-  // ---- 发送按钮 hover 效果 ----
-  const sendButtonHoverOn = (e: React.MouseEvent<HTMLButtonElement>) => {
-    const el = e.currentTarget as HTMLButtonElement
-    el.style.opacity = '0.85'
-  }
-  const sendButtonHoverOff = (e: React.MouseEvent<HTMLButtonElement>) => {
-    const el = e.currentTarget as HTMLButtonElement
-    el.style.opacity = '1'
-  }
+  if (!shouldRender) return null
 
   return (
     <div
@@ -716,8 +711,9 @@ export function SmartTemplateDialog({ onClose }: SmartTemplateDialogProps) {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
+        ...(isVisible ? fadeIn : fadeOut),
       }}
-      onClick={onClose}
+      onClick={handleClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -731,6 +727,7 @@ export function SmartTemplateDialog({ onClose }: SmartTemplateDialogProps) {
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
+          ...(isVisible ? scaleFadeIn : scaleFadeOut),
         }}
       >
         {/* ===== 头部 ===== */}
@@ -755,9 +752,7 @@ export function SmartTemplateDialog({ onClose }: SmartTemplateDialogProps) {
             智能创建模板
           </span>
           <button
-            onClick={onClose}
-            onMouseEnter={closeButtonHoverOn}
-            onMouseLeave={closeButtonHoverOff}
+            onClick={handleClose}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -766,10 +761,14 @@ export function SmartTemplateDialog({ onClose }: SmartTemplateDialogProps) {
               height: 28,
               borderRadius: 6,
               border: 'none',
-              background: 'transparent',
+              background: closeHover ? 'var(--color-surface)' : 'transparent',
               color: 'var(--color-text-tertiary)',
               cursor: 'pointer',
+              transition: transitions.fast,
+              transform: closeHover ? 'rotate(90deg) scale(1.1)' : 'rotate(0deg) scale(1)',
             }}
+            onMouseEnter={() => setCloseHover(true)}
+            onMouseLeave={() => setCloseHover(false)}
           >
             <X size={18} />
           </button>
@@ -836,7 +835,7 @@ export function SmartTemplateDialog({ onClose }: SmartTemplateDialogProps) {
               color: 'var(--color-text)',
               fontSize: 13,
               outline: 'none',
-              transition: 'border-color 150ms ease',
+              transition: transitions.fast,
               ...(isLoading ? { opacity: 0.6 } : {}),
             }}
             onFocus={(e) => {
@@ -860,24 +859,23 @@ export function SmartTemplateDialog({ onClose }: SmartTemplateDialogProps) {
               height: 36,
               borderRadius: 8,
               border: 'none',
-              background: 'var(--color-surface)',
+              background: optimizeHover && !isOptimizing && !isLoading && inputValue.trim()
+                ? 'var(--color-accent)20'
+                : 'var(--color-surface)',
               color: isOptimizing
                 ? 'var(--color-accent)'
                 : isLoading || !inputValue.trim()
                   ? 'var(--color-text-tertiary)'
                   : 'var(--color-accent)',
               cursor: isOptimizing || isLoading || !inputValue.trim() ? 'not-allowed' : 'pointer',
-              transition: 'all 150ms ease',
+              transition: transitions.fast,
               flexShrink: 0,
+              transform: optimizeHover && !isOptimizing && !isLoading && inputValue.trim()
+                ? 'scale(1.08)'
+                : 'scale(1)',
             }}
-            onMouseEnter={(e) => {
-              if (!isOptimizing && !isLoading && inputValue.trim()) {
-                (e.currentTarget as HTMLButtonElement).style.background = 'var(--color-accent)20'
-              }
-            }}
-            onMouseLeave={(e) => {
-              (e.currentTarget as HTMLButtonElement).style.background = 'var(--color-surface)'
-            }}
+            onMouseEnter={() => setOptimizeHover(true)}
+            onMouseLeave={() => setOptimizeHover(false)}
           >
             {isOptimizing ? (
               <Spinner
@@ -887,14 +885,20 @@ export function SmartTemplateDialog({ onClose }: SmartTemplateDialogProps) {
                 }}
               />
             ) : (
-              <MagicWand size={16} />
+              <MagicWand
+                size={16}
+                style={{
+                  transition: `transform ${DURATION.fast}ms ${EASING.default}`,
+                  transform: optimizeHover && !isLoading && inputValue.trim()
+                    ? 'rotate(-15deg)'
+                    : 'rotate(0deg)',
+                }}
+              />
             )}
           </button>
           <button
             onClick={sendMessage}
             disabled={isLoading || !inputValue.trim()}
-            onMouseEnter={sendButtonHoverOn}
-            onMouseLeave={sendButtonHoverOff}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -906,9 +910,13 @@ export function SmartTemplateDialog({ onClose }: SmartTemplateDialogProps) {
               background: isLoading || !inputValue.trim() ? 'var(--color-surface)' : 'var(--color-accent)',
               color: isLoading || !inputValue.trim() ? 'var(--color-text-tertiary)' : 'var(--color-text-on-accent)',
               cursor: isLoading || !inputValue.trim() ? 'not-allowed' : 'pointer',
-              transition: 'all 150ms ease',
+              transition: transitions.fast,
               flexShrink: 0,
+              transform: sendHover && !isLoading && inputValue.trim() ? 'scale(1.08)' : 'scale(1)',
+              opacity: sendHover && !isLoading && inputValue.trim() ? 0.85 : 1,
             }}
+            onMouseEnter={() => setSendHover(true)}
+            onMouseLeave={() => setSendHover(false)}
           >
             <PaperPlaneTilt size={16} />
           </button>

@@ -8,7 +8,9 @@
  */
 
 import { Router } from 'express'
-import type { EvolutionOrchestrator } from '../../evolution/evolution-orchestrator'
+import type { EvolutionOrchestrator } from '../../evolution/evolution-orchestrator.js'
+import { createLogger } from '../../utils/logger.js'
+const logger = createLogger('Dream')
 
 /** Dream 路由依赖项 */
 export interface DreamRouterDeps {
@@ -34,6 +36,7 @@ export function createDreamRouter(deps: DreamRouterDeps): Router {
       const result = await evolutionOrchestrator.dream(skillRegistry)
       res.json({ success: true, data: result })
     } catch (error) {
+      logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
       res.status(500).json({
         success: false,
         error: error instanceof Error ? error.message : String(error),
@@ -53,6 +56,7 @@ export function createDreamRouter(deps: DreamRouterDeps): Router {
       const result = await evolutionOrchestrator.distill(req.body.executionLogs ?? [])
       res.json({ success: true, data: result })
     } catch (error) {
+      logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
       res.status(500).json({
         success: false,
         error: error instanceof Error ? error.message : String(error),
@@ -78,6 +82,7 @@ export function createDreamRouter(deps: DreamRouterDeps): Router {
         },
       })
     } catch (error) {
+      logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
       res.status(500).json({
         success: false,
         error: error instanceof Error ? error.message : String(error),

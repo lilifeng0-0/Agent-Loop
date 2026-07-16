@@ -232,6 +232,14 @@ export function SkillConfigPanel({ nodeId, skillType, onClose }: SkillConfigPane
     return { ...defaults, ...currentConfig }
   })
 
+  // P2-41: 乐观锁 — 保存时记录版本号，用于并发冲突检测
+  const [savedVersion, setSavedVersion] = useState<number>(() => {
+    return (node?.data as Record<string, unknown>)?.configVersion as number ?? 0
+  })
+
+  // P2-41: 冲突提示状态
+  const [conflictError, setConflictError] = useState<string | null>(null)
+
   // 模型选择状态
   const [localModelName, setLocalModelName] = useState<string | null>(currentModelName ?? null)
   const [models, setModels] = useState<ModelOption[]>([])
@@ -269,18 +277,42 @@ export function SkillConfigPanel({ nodeId, skillType, onClose }: SkillConfigPane
 
   // 保存配置
   const handleSave = useCallback(() => {
-    updateNodeConfig(nodeId, localConfig)
-    // 更新模型名称到节点数据
-    const nodes = useFlowStore.getState().nodes
-    const targetNode = nodes.find((n) => n.id === nodeId)
-    if (targetNode) {
+    // P2-41: 乐观锁 — 读取当前 store 中的版本号与保存时版本号对比
+    const latestNodes = useFlowStore.getState().nodes
+    const latestNode = latestNodes.find((n) => n.id === nodeId)
+    if (!latestNode) return
+
+    const latestData = latestNode.data as Record<string, unknown>
+    const currentVersion = (latestData.configVersion as number) ?? 0
+
+    if (currentVersion !== savedVersion) {
+      // 版本号不匹配 — 其他保存操作已先到达
+      setConflictError(`配置已被其他操作修改（当前版本 ${currentVersion}，你的版本 ${savedVersion}）。请刷新后重试。`)
+      return
+    }
+
+    // 版本号匹配，执行保存并递增版本号
+    const newVersion = currentVersion + 1
+    const configWithVersion = { ...localConfig, configVersion: newVersion }
+
+    // 先更新 config
+    updateNodeConfig(nodeId, configWithVersion)
+    // 再用最新的 store 数据更新 modelName（重新读取而非使用闭包中的旧数据）
+    const refreshedNodes = useFlowStore.getState().nodes
+    const refreshedNode = refreshedNodes.find((n) => n.id === nodeId)
+    if (refreshedNode) {
       useFlowStore.getState().setNodeData(nodeId, {
-        ...targetNode.data,
+        ...refreshedNode.data,
         modelName: localModelName,
+        configVersion: newVersion,
       })
     }
+
+    // 更新本地版本号
+    setSavedVersion(newVersion)
+    setConflictError(null)
     onClose()
-  }, [nodeId, localConfig, localModelName, updateNodeConfig, onClose])
+  }, [nodeId, localConfig, localModelName, updateNodeConfig, onClose, savedVersion])
 
   // 重置配置
   const handleReset = useCallback(() => {
@@ -449,13 +481,27 @@ export function SkillConfigPanel({ nodeId, skillType, onClose }: SkillConfigPane
       {/* 底部操作栏 */}
       <div style={{
         display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'flex-end',
+        flexDirection: 'column',
         gap: 8,
         padding: '12px 16px',
         borderTop: '1px solid var(--color-border)',
         flexShrink: 0,
       }}>
+        {/* P2-41: 冲突提示 */}
+        {conflictError && (
+          <div style={{
+            padding: '8px 10px',
+            borderRadius: 6,
+            background: 'rgba(239, 68, 68, 0.15)',
+            border: '1px solid rgba(239, 68, 68, 0.3)',
+            color: 'var(--color-danger)',
+            fontSize: 12,
+            lineHeight: 1.5,
+          }}>
+            {conflictError}
+          </div>
+        )}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
         <button
           onClick={handleReset}
           style={{
@@ -495,6 +541,7 @@ export function SkillConfigPanel({ nodeId, skillType, onClose }: SkillConfigPane
           <FloppyDisk size={16} />
           保存
         </button>
+        </div>
       </div>
     </div>
   )

@@ -28,6 +28,7 @@ import { StdioMCPConnection } from './stdio-connection.js'
 import { SSEMCPConnection } from './sse-connection.js'
 import { isCommandSuspicious } from './config-loader.js'
 import { ElicitationHandler, type ElicitationCallbacks } from './elicitation-handler.js'
+import { isUrlAllowedSync } from '../utils/ssrf-protection.js'
 import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('MCPClientManager')
@@ -121,22 +122,28 @@ export class MCPClientManager {
   /**
    * 批量初始化所有配置的 MCP 服务器连接
    *
-   * 并行连接所有 MCP 服务器，单个服务器连接失败不影响其他服务器。
-   * MCP 服务器不可用时降级为无 MCP 工具模式，Agent Loop 不阻塞。
+   * P2-19 修复：改为异步初始化，不阻塞服务器启动。
+   * 原实现 await Promise.allSettled() 会阻塞直到所有连接完成或超时，
+   * 如果某个 MCP 服务器连接超时（默认 5s），会延迟整个服务器启动。
+   *
+   * 修复后：
+   * - 立即返回，不等待连接完成
+   * - 连接在后台异步进行
+   * - 单个服务器连接失败不影响其他服务器
+   * - MCP 服务器不可用时降级为无 MCP 工具模式
    */
   async initialize(): Promise<void> {
     if (this.initialized) return
 
-    // 并行连接所有服务器，不阻塞
-    const connectPromises = this.config.servers.map(serverConfig =>
+    this.initialized = true
+
+    // 后台异步连接所有服务器，不阻塞
+    for (const serverConfig of this.config.servers) {
       this.connect(serverConfig).catch(error => {
         // 单个服务器连接失败不阻塞其他服务器
         logger.warn(`连接失败:`, error)
-      }),
-    )
-
-    await Promise.allSettled(connectPromises)
-    this.initialized = true
+      })
+    }
   }
 
   /**
@@ -187,6 +194,14 @@ export class MCPClientManager {
     // 如果已有同名连接，先断开
     if (this.connections.has(config.serverName)) {
       await this.disconnect(config.serverName)
+    }
+
+    // 将配置添加到 servers 列表（如果尚不存在）
+    const existingIdx = this.config.servers.findIndex((c) => c.serverName === config.serverName)
+    if (existingIdx >= 0) {
+      this.config.servers[existingIdx] = config
+    } else {
+      this.config.servers.push(config)
     }
 
     // 创建连接实例
@@ -303,6 +318,7 @@ export class MCPClientManager {
         duration: Date.now() - startTime,
       }
     } catch (error) {
+      logger.warn('操作失败，返回降级结果', { error: error instanceof Error ? error.message : String(error) })
       return {
         success: false,
         output: `MCP 工具调用失败: ${error instanceof Error ? error.message : String(error)}`,
@@ -346,7 +362,9 @@ export class MCPClientManager {
 
     try {
       return await connection.listPrompts()
-    } catch {
+    } catch (error) {
+      // P3-26: MCP 连接失败应记录日志
+      logger.warn(`MCP listPrompts 失败 (server=${serverName}): ${error instanceof Error ? error.message : String(error)}`)
       return []
     }
   }
@@ -386,7 +404,9 @@ export class MCPClientManager {
 
     try {
       return await connection.listTools()
-    } catch {
+    } catch (error) {
+      // P3-26: MCP 连接失败应记录日志
+      logger.warn(`MCP listTools 失败 (server=${serverName}): ${error instanceof Error ? error.message : String(error)}`)
       return []
     }
   }
@@ -405,7 +425,9 @@ export class MCPClientManager {
 
     try {
       return await connection.listResources()
-    } catch {
+    } catch (error) {
+      // P3-26: MCP 连接失败应记录日志
+      logger.warn(`MCP listResources 失败 (server=${serverName}): ${error instanceof Error ? error.message : String(error)}`)
       return []
     }
   }
@@ -733,6 +755,30 @@ export class MCPClientManager {
 
     if ((config.transportType === 'sse' || config.transportType === 'streamable-http') && !config.endpoint) {
       throw new Error(`${config.transportType} 模式的 MCP 服务器 "${config.serverName}" 必须提供 endpoint`)
+    }
+
+    // P0-9 修复：SSE/streamable-http 模式的 endpoint 必须通过 SSRF 防护检查
+    if ((config.transportType === 'sse' || config.transportType === 'streamable-http') && config.endpoint) {
+      // 本地服务白名单：localhost 地址是用户主动配置的本机服务，豁免 SSRF 检查
+      // 仅豁免 localhost/127.0.0.1/::1，其他私有地址（10.x, 192.168.x, 169.254.169.254）仍需检查
+      let isLocalhostEndpoint = false
+      try {
+        const endpointUrl = new URL(config.endpoint)
+        const hostname = endpointUrl.hostname.toLowerCase()
+        isLocalhostEndpoint = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1'
+          || hostname === '[::1]'
+      } catch {
+        // URL 解析失败，继续 SSRF 检查
+      }
+
+      if (!isLocalhostEndpoint) {
+        const ssrfResult = isUrlAllowedSync(config.endpoint)
+        if (!ssrfResult.allowed) {
+          throw new Error(
+            `MCP 服务器 "${config.serverName}" 的 endpoint 未通过 SSRF 防护检查: ${ssrfResult.reason}`,
+          )
+        }
+      }
     }
   }
 

@@ -5,6 +5,9 @@
  * 这是 SkillOpt 的关键机制之一。
  *
  * P1-5 修复：添加 JSON 文件持久化支持，确保跨会话的拒绝记录不丢失。
+ * P1 修复：异步化 — 改用 fs.promises.writeFile 异步写入，
+ * 移除 busy-wait 重试，改用指数退避异步重试，
+ * 添加写入队列避免并发写入冲突。
  *
  * @module evolution/patch/rejected-buffer
  */
@@ -14,11 +17,14 @@ import * as path from 'node:path'
 import type {
   SkillPatch,
   RejectedEditBuffer as IRejectedEditBuffer,
-} from '../../types/patch'
-import { EVOLUTION_THRESHOLDS } from '../../config'
-import { getConfig } from '../../config/loader'
-import { tokenizeToFreqMap } from '../utils/tokenizer'
-import { PATHS } from '../../config'
+} from '../../types/patch.js'
+import { EVOLUTION_THRESHOLDS } from '../../config/index.js'
+import { getConfig } from '../../config/loader.js'
+import { tokenizeToFreqMap } from '../utils/tokenizer.js'
+import { PATHS } from '../../config/index.js'
+import { createLogger } from '../../utils/logger.js'
+
+const logger = createLogger('RejectedEditBuffer')
 
 /** 缓冲区条目 */
 interface RejectedEntry {
@@ -39,6 +45,12 @@ const DEFAULT_MAX_BUFFER_SIZE = getConfig().evolution.rejectedBufferSize
 /** P1-5 修复：默认持久化文件路径 */
 const DEFAULT_PERSIST_PATH = () => path.join(PATHS.DATA_DIR, 'rejected-edits.json')
 
+/** P1 修复：持久化重试最大次数 */
+const PERSIST_MAX_RETRIES = 3
+
+/** P1 修复：持久化重试基础延迟（毫秒） */
+const PERSIST_BASE_DELAY_MS = 100
+
 /**
  * 拒绝编辑缓冲区实现
  *
@@ -46,6 +58,9 @@ const DEFAULT_PERSIST_PATH = () => path.join(PATHS.DATA_DIR, 'rejected-edits.jso
  * 同时持久化到 JSON 文件，确保跨会话的拒绝记录不丢失。
  * 新生成的 patch 会与缓冲区中的条目比较相似度，
  * 避免生成重复的无效修改。
+ *
+ * P1 修复：异步化持久化操作，移除 busy-wait 阻塞，
+ * 使用写入队列避免并发写入冲突。
  */
 export class RejectedEditBuffer implements IRejectedEditBuffer {
   /** 被拒绝的编辑列表 */
@@ -59,6 +74,9 @@ export class RejectedEditBuffer implements IRejectedEditBuffer {
 
   /** P1-5 修复：是否已从文件加载 */
   private loaded = false
+
+  /** P1 修复：写入队列 Promise（用于串行化写入，避免并发冲突） */
+  private writeQueue: Promise<void> = Promise.resolve()
 
   /**
    * @param maxSize - 最大缓冲区大小（默认 100）
@@ -76,7 +94,7 @@ export class RejectedEditBuffer implements IRejectedEditBuffer {
    * @param reason - 拒绝原因
    */
   add(patch: SkillPatch, reason: string): void {
-    this.ensureLoaded()
+    this.ensureLoadedSync()
     this.entries.push({
       patch,
       reason,
@@ -88,8 +106,8 @@ export class RejectedEditBuffer implements IRejectedEditBuffer {
       this.entries.shift()
     }
 
-    // P1-5 修复：持久化到文件
-    this.persistToFile()
+    // P1 修复：异步持久化到文件（通过写入队列串行化）
+    this.schedulePersist()
   }
 
   /**
@@ -102,7 +120,7 @@ export class RejectedEditBuffer implements IRejectedEditBuffer {
    * @returns 是否与被拒绝的编辑相似
    */
   isSimilar(patch: SkillPatch): boolean {
-    this.ensureLoaded()
+    this.ensureLoadedSync()
     for (const entry of this.entries) {
       // 只比较同一 Skill 的 patch
       if (entry.patch.skillId !== patch.skillId) continue
@@ -123,7 +141,7 @@ export class RejectedEditBuffer implements IRejectedEditBuffer {
    * @returns 被拒绝的编辑列表
    */
   getAll(): Array<{ patch: SkillPatch; reason: string }> {
-    this.ensureLoaded()
+    this.ensureLoadedSync()
     return this.entries.map(entry => ({
       patch: entry.patch,
       reason: entry.reason,
@@ -137,7 +155,7 @@ export class RejectedEditBuffer implements IRejectedEditBuffer {
    * @returns 该 Skill 的被拒绝编辑列表
    */
   getBySkill(skillId: string): Array<{ patch: SkillPatch; reason: string }> {
-    this.ensureLoaded()
+    this.ensureLoadedSync()
     return this.entries
       .filter(e => e.patch.skillId === skillId)
       .map(entry => ({
@@ -151,8 +169,8 @@ export class RejectedEditBuffer implements IRejectedEditBuffer {
    */
   clear(): void {
     this.entries = []
-    // P1-5 修复：同步清除持久化文件
-    this.persistToFile()
+    // P1 修复：异步清除持久化文件
+    this.schedulePersist()
   }
 
   /**
@@ -160,6 +178,15 @@ export class RejectedEditBuffer implements IRejectedEditBuffer {
    */
   get size(): number {
     return this.entries.length
+  }
+
+  /**
+   * P1 修复：等待所有待处理的写入完成
+   *
+   * 在程序退出前调用，确保数据持久化。
+   */
+  async flush(): Promise<void> {
+    await this.writeQueue
   }
 
   /**
@@ -207,8 +234,8 @@ export class RejectedEditBuffer implements IRejectedEditBuffer {
     const set2 = new Set(paths2)
 
     let common = 0
-    for (const path of set1) {
-      if (set2.has(path)) common++
+    for (const p of set1) {
+      if (set2.has(p)) common++
     }
 
     return common / Math.max(set1.size, set2.size)
@@ -243,9 +270,12 @@ export class RejectedEditBuffer implements IRejectedEditBuffer {
   // ─── P1-5 修复：持久化方法 ──────────────────────────────────
 
   /**
-   * 确保已从持久化文件加载
+   * 确保已从持久化文件加载（同步版本，用于同步方法中）
+   *
+   * 保留同步加载以兼容现有的同步 API（add, isSimilar 等）。
+   * 这些方法在进化引擎的同步上下文中被调用。
    */
-  private ensureLoaded(): void {
+  private ensureLoadedSync(): void {
     if (this.loaded) return
 
     try {
@@ -260,6 +290,7 @@ export class RejectedEditBuffer implements IRejectedEditBuffer {
       }
     } catch (error) {
       // 加载失败时使用空列表，不影响运行
+      logger.warn('操作失败', { error: error instanceof Error ? error.message : String(error) })
       this.entries = []
     }
 
@@ -267,22 +298,56 @@ export class RejectedEditBuffer implements IRejectedEditBuffer {
   }
 
   /**
-   * 持久化到文件
+   * P1 修复：调度异步持久化
+   *
+   * 通过写入队列串行化写入操作，避免并发写入冲突。
+   * 每次写入等待上一次写入完成后再执行。
+   */
+  private schedulePersist(): void {
+    this.writeQueue = this.writeQueue
+      .catch(() => { /* 忽略上一次写入的错误，继续下一次 */ })
+      .then(() => this.persistToFileAsync())
+  }
+
+  /**
+   * P1 修复：异步持久化到文件
    *
    * 将当前缓冲区内容写入 JSON 文件。
-   * 写入失败时仅打印警告，不阻塞主流程。
+   * 写入失败时使用指数退避异步重试（最多 3 次），
+   * 确保拒绝缓冲区数据不因临时 I/O 故障而丢失。
+   * 不再使用 busy-wait 阻塞事件循环。
    */
-  private persistToFile(): void {
-    try {
-      // 确保目录存在
-      const dir = path.dirname(this.persistPath)
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true })
-      }
+  private async persistToFileAsync(): Promise<void> {
+    for (let attempt = 1; attempt <= PERSIST_MAX_RETRIES; attempt++) {
+      try {
+        // 确保目录存在
+        const dir = path.dirname(this.persistPath)
+        await fs.promises.mkdir(dir, { recursive: true })
 
-      fs.writeFileSync(this.persistPath, JSON.stringify(this.entries, null, 2), 'utf-8')
-    } catch (error) {
-      // 持久化失败不影响主流程
+        await fs.promises.writeFile(
+          this.persistPath,
+          JSON.stringify(this.entries, null, 2),
+          'utf-8',
+        )
+        return // 成功则直接返回
+      } catch (error) {
+        if (attempt < PERSIST_MAX_RETRIES) {
+          const delayMs = PERSIST_BASE_DELAY_MS * Math.pow(2, attempt - 1)
+          logger.warn(
+            `persistToFile attempt ${attempt}/${PERSIST_MAX_RETRIES} failed, retrying in ${delayMs}ms: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          )
+          // P1 修复：使用异步等待替代 busy-wait
+          await new Promise(resolve => setTimeout(resolve, delayMs))
+        } else {
+          logger.warn(
+            `persistToFile failed after ${PERSIST_MAX_RETRIES} attempts, data may be lost on process restart: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          )
+        }
+      }
     }
   }
 }

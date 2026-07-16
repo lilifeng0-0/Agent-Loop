@@ -12,15 +12,15 @@
 
 import { writeFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { LLMClient, LLMCallConfig } from '../engine/llm/types'
-import type { Message } from '../types/message'
+import type { LLMClient, LLMCallConfig } from '../engine/llm/types.js'
+import type { Message } from '../types/message.js'
 
 import type {
   CheckpointArtifacts,
   ForkContext,
   StructuredCheckpoint,
-} from './types'
-import { getConfig } from '../config/loader'
+} from './types.js'
+import { getConfig } from '../config/loader.js'
 
 const _forkConfig = getConfig().fork
 

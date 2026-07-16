@@ -7,8 +7,8 @@
  * @module tools/types
  */
 
-import type { TodoStore } from './todo-store'
-import type { MessageBus } from '../engine/message-bus'
+import type { TodoStore } from './todo-store.js'
+import type { MessageBus } from '../engine/message-bus.js'
 
 /** 工具执行结果 */
 export interface ToolExecutionResult {
@@ -22,6 +22,21 @@ export interface ToolExecutionResult {
   duration: number
   /** 是否需要用户确认后才能执行（用于危险操作） */
   requiresConfirmation?: boolean
+  /**
+   * 执行路径：命令实际执行的位置
+   * - sandbox：在沙箱中执行
+   * - local：在本地执行（默认，向后兼容）
+   * - local-fallback：沙箱不可用或命令不可沙箱化，回退到本地执行
+   */
+  executionPath?: 'sandbox' | 'local' | 'local-fallback'
+  /**
+   * 回退原因（executionPath 为 local-fallback 时有值）
+   * - command_not_sandboxable：命令不可在沙箱中执行
+   * - sandbox_unavailable：沙箱实例不可用或执行失败
+   * - sandbox_error：沙箱执行过程中出错
+   * - null：无回退（直接本地执行或沙箱执行成功）
+   */
+  fallbackReason?: 'command_not_sandboxable' | 'sandbox_unavailable' | 'sandbox_error' | null
 }
 
 /** 工具执行器接口 */

@@ -14,10 +14,10 @@
  */
 
 import { Router } from 'express'
-import type { SqliteStore } from '../../storage/sqlite-store'
-import type { SessionRow, SessionStats } from '../../storage/schema'
-import { createLogger } from '../../utils/logger'
-import { PAGINATION_DEFAULTS } from '../../config'
+import type { SqliteStore } from '../../storage/sqlite-store.js'
+import type { SessionRow, SessionStats } from '../../storage/schema.js'
+import { createLogger } from '../../utils/logger.js'
+import { PAGINATION_DEFAULTS } from '../../config/index.js'
 
 const logger = createLogger('SessionsRoute')
 
@@ -37,7 +37,7 @@ interface SessionDetailResponse {
 
 /** 消息列表响应（分页） */
 interface MessageListResponse {
-  messages: import('../../storage/schema').MessageRow[]
+  messages: import('../../storage/schema.js').MessageRow[]
   total: number
   hasMore: boolean
 }

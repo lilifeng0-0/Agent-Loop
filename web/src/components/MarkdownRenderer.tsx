@@ -1,7 +1,7 @@
 import { memo } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import rehypeSanitize from 'rehype-sanitize'
+import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import { LinkRenderer } from './LinkRenderer'
 import { InlineCodeRenderer } from './InlineCodeRenderer'
 import { CodeBlockRenderer } from './CodeBlockRenderer'
@@ -17,8 +17,61 @@ interface MarkdownRendererProps {
 /** remark 插件：GFM 扩展（表格、删除线、任务列表） */
 const remarkPlugins = [remarkGfm]
 
-/** rehype 插件：XSS 安全过滤（使用默认 schema） */
-const rehypePlugins = [rehypeSanitize]
+/**
+ * P2-44 修复：更严格的 sanitize schema
+ *
+ * 默认 schema 过于宽松，允许 script/iframe/form 等危险标签。
+ * 自定义 schema 在 defaultSchema 基础上：
+ * - 禁止 script/iframe/form/object/embed/applet/base/meta/link/style 等标签
+ * - 禁止所有事件处理属性 (on*)
+ * - 禁止 javascript: vbscript: data: 协议的 href/src
+ * - 仅允许安全的 CSS 属性
+ */
+const strictSanitizeSchema = {
+  ...defaultSchema,
+  tagNames: (defaultSchema.tagNames ?? []).filter(
+    (tag) => ![
+      'script', 'iframe', 'form', 'object', 'embed', 'applet',
+      'base', 'meta', 'link', 'style', 'noscript', 'template',
+      'frame', 'frameset', 'input', 'button', 'select', 'textarea',
+    ].includes(tag)
+  ),
+  attributes: {
+    ...defaultSchema.attributes,
+    '*': [
+      // 允许 class 和 id（用于样式）
+      'className', 'class', 'id',
+      // 允许 aria-* 和 data-* 属性
+      ...(defaultSchema.attributes?.['*'] ?? []).filter(
+        (attr) => typeof attr === 'string' && !attr.startsWith('on')
+      ),
+    ],
+    a: [
+      'href', 'title', 'target', 'rel',
+      ...(defaultSchema.attributes?.a ?? []).filter(
+        (attr) => typeof attr === 'string' && !attr.startsWith('on')
+      ),
+    ],
+    img: [
+      'src', 'alt', 'title', 'width', 'height',
+      ...(defaultSchema.attributes?.img ?? []).filter(
+        (attr) => typeof attr === 'string' && !attr.startsWith('on')
+      ),
+    ],
+    code: ['language', 'className', 'class'],
+    pre: ['language', 'className', 'class'],
+    span: ['className', 'class'],
+    div: ['className', 'class'],
+    td: ['align', 'className', 'class'],
+    th: ['align', 'className', 'class'],
+    table: ['className', 'class'],
+    tr: ['className', 'class'],
+  },
+}
+
+/** rehype 插件：XSS 安全过滤（P2-44: 使用更严格的 sanitize schema） */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const rehypePlugins: any[] = [rehypeSanitize(strictSanitizeSchema)]
 
 /** components 覆盖：自定义渲染逻辑 */
 const components = {

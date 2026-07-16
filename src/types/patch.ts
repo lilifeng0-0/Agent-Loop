@@ -7,10 +7,10 @@
  * 3. 拒绝编辑缓冲区：记录被拒绝的编辑，避免重复
  */
 
-import type { SkillId } from './skill'
-import type { Diagnosis } from './diagnosis'
-import type { FailureLog } from './diagnosis'
-import type { StrategySkill } from './skill'
+import type { SkillId } from './skill.js'
+import type { Diagnosis } from './diagnosis.js'
+import type { FailureLog } from './diagnosis.js'
+import type { StrategySkill } from './skill.js'
 
 /**
  * Skill 修改提案
@@ -48,11 +48,13 @@ export interface SkillPatch {
  * 修改类型
  *
  * 从安全到风险排序：
- * parameter-update < strategy-update < code-update
+ * parameter-tuning < parameter-update < config-update < strategy-update < code-update
  * resource-add/remove 是结构性变更。
  */
 export type PatchType =
+  | 'parameter-tuning'    // Skill 参数自动调优（基于反馈信号自动调整运行时参数）
   | 'parameter-update'    // 参数更新（最安全）
+  | 'config-update'       // 配置文件更新（修改 config.json 中的搜索策略优先级、超时阈值等）
   | 'strategy-update'     // 策略描述更新
   | 'code-update'         // 代码实现更新（风险最高）
   | 'resource-add'        // 添加子资源
@@ -78,6 +80,61 @@ export interface PatchChange {
 
   /** 修改说明 */
   description: string
+}
+
+/**
+ * 配置更新 Patch 的变更描述
+ *
+ * 用于 config-update 类型的 Patch，描述对配置文件的具体修改。
+ * 包含安全约束：白名单机制限制可修改的配置键，值范围限制防止越界。
+ */
+export interface ConfigPatchChange extends PatchChange {
+  /** 配置文件路径（相对于项目根目录，如 'config.json'） */
+  configPath: string
+  /** 配置键路径（点分隔，如 'tools.bashTimeout'） */
+  configKey: string
+  /** 变更原因（来自诊断归因） */
+  reason: string
+  /** 安全约束：允许修改的配置键白名单 */
+  allowedKeys: string[]
+  /** 安全约束：值范围限制 */
+  valueRange?: { min?: number; max?: number }
+}
+
+/**
+ * Skill 参数调优的变更描述
+ *
+ * 用于 parameter-tuning 类型的 Patch，描述对 Skill 运行时参数的自动调优。
+ * 支持多种调优策略（增量、二分搜索、网格搜索），并记录反馈信号依据。
+ */
+export interface ParameterTuningChange extends PatchChange {
+  /** 目标 Skill ID */
+  skillId: SkillId
+  /** 参数名称 */
+  parameterName: string
+  /** 参数路径（在 Skill 上下文中的路径） */
+  parameterPath: string
+  /** 调优策略 */
+  tuningStrategy: 'incremental' | 'binary-search' | 'grid-search'
+  /** 调优步长（用于 incremental 策略） */
+  stepSize?: number
+  /** 当前值 */
+  currentValue: unknown
+  /** 建议值 */
+  proposedValue: unknown
+  /** 值范围约束 */
+  constraints?: {
+    min?: number
+    max?: number
+    allowedValues?: unknown[]
+    type: 'number' | 'string' | 'boolean' | 'enum'
+  }
+  /** 基于的反馈信号 */
+  feedbackSignals: Array<{
+    type: string
+    confidence: number
+    description: string
+  }>
 }
 
 /**
@@ -164,7 +221,7 @@ export interface PatchGenerator {
     patch: SkillPatch,
     heldOutLogs: FailureLog[],
     currentSkill: StrategySkill,
-    skillRegistry?: import('./skill').SkillRegistry,
+    skillRegistry?: import('./skill.js').SkillRegistry,
   ): Promise<PatchValidation>
 }
 
