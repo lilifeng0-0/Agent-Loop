@@ -13,6 +13,9 @@ import type { SkillId } from '../../types/skill.js'
 import type { Message } from '../../types/message.js'
 import { tokenizeToFreqMap } from '../utils/tokenizer.js'
 import { FEEDBACK_THRESHOLDS, QUALITY_THRESHOLDS } from '../../config/index.js'
+import { createLogger } from '../../utils/logger.js'
+
+const logger = createLogger('implicit-collector')
 
 /**
  * P2-4 修复：可配置的隐式检测器阈值
@@ -276,6 +279,163 @@ export function detectContextLost(
   }
 
   return null
+}
+
+/**
+ * 从执行事件中提取消息列表
+ *
+ * 供 FeedbackCollector 和 EvolutionService 共用的消息提取工具。
+ * 从 eventType 为 'message-sent' 或 'message-received' 的事件中提取 Message 对象。
+ */
+export function extractMessagesFromLogs(logs: ExecutionEvent[]): Message[] {
+  const messageEvents = logs.filter(
+    e => e.eventType === 'message-sent' || e.eventType === 'message-received',
+  )
+  if (messageEvents.length > 0) {
+    return messageEvents
+      .map(e => e.output)
+      .filter((m): m is Message => {
+        return m !== null && m !== undefined && typeof m === 'object' && 'role' in m && 'content' in m
+      })
+  }
+  return []
+}
+
+/**
+ * LLM 语义判断：检测上下文丢失
+ *
+ * 当关键词匹配未检测到 context-lost 时，
+ * 使用 LLM 进行语义级别的上下文丢失判断。
+ *
+ * 设计原则：
+ * - 仅在关键词检测未命中时调用（避免重复检测）
+ * - LLM 失败时返回 null（不产生假信号）
+ * - 使用低 token 消耗的 prompt（maxTokens: 200）
+ * - temperature: 0 确保确定性输出
+ * - 返回结构化 JSON 结果
+ */
+export async function detectContextLostLLM(
+  messages: Message[],
+  sessionId: string,
+  turnIndex: number,
+  llmClient: import('../../engine/llm/types.js').LLMClient,
+  llmProvider: import('../../engine/llm/types.js').LLMProvider,
+  llmModel: string,
+): Promise<FeedbackSignal | null> {
+  // 提取所有 assistant 消息（保留最后一条作为证据，不发送给 LLM）
+  const assistantMessages = messages
+    .filter(m => m.role === 'assistant')
+    .flatMap(m => m.content)
+    .filter(c => c.type === 'text')
+    .map(c => (c as { type: 'text'; text: string }).text)
+
+  // 保留最后一条 assistant 消息作为证据（不发送给 LLM）
+  const lastAssistantText = assistantMessages.length > 0
+    ? assistantMessages[assistantMessages.length - 1]!.slice(0, 200)
+    : ''
+
+  // 提取所有 user 消息用于分析
+  const userMessages = messages
+    .filter(m => m.role === 'user')
+    .flatMap(m => m.content)
+    .filter(c => c.type === 'text')
+    .map(c => (c as { type: 'text'; text: string }).text)
+
+  if (userMessages.length === 0) return null
+
+  // ─── 阶段 1：规则预筛选 — 检测可疑用户消息 ──────────────────────────
+  // 只有当用户表现出不满、纠正、重复提问等行为时，才调用 LLM 分析
+  // 这样可以节省 token，只在必要时调用 LLM
+  const suspiciousPatterns = [
+    '不对', '不是这样', '你理解错了', '重做', '再试一次',
+    '我要的是', '我的意思是', '不是这个', '错了',
+    '怎么又', '为什么还是', '还是不对',
+    '你之前', '刚才', '记得吗', '忘了', '重复',
+  ]
+  const recentUserTexts = userMessages.map(t => t.toLowerCase())
+  const hasSuspiciousUser = recentUserTexts.some(text =>
+    suspiciousPatterns.some(p => text.includes(p))
+  )
+  if (!hasSuspiciousUser) return null // 无可疑用户消息，跳过 LLM 调用
+
+  // 构建 prompt（只发送用户消息给 LLM，不发送 assistant 回复以节省 token）
+  const systemPrompt = `你是一个上下文丢失检测器。通过分析用户在与 AI 助手对话中的发言，判断 AI 是否丢失了之前的对话上下文。
+
+上下文丢失的迹象（从用户侧观察）：
+- 用户表达"你理解错了""不是这样"等纠正
+- 用户重复之前已经说过的要求或信息
+- 用户说"你之前说的""刚才""记得吗"等暗示 AI 应该记得
+- 用户说"怎么又""为什么还是"等表达对 AI 重复错误的失望
+- 用户重新描述之前已经提供过的背景信息
+
+以下情况不算上下文丢失：
+- 用户正常地补充新信息或修改需求
+- 用户对 AI 的方案提出正常的优化建议
+- 用户在新的话题上正常提问
+
+请以 JSON 格式回复，不要包含其他内容：
+{"contextLost": boolean, "confidence": number, "evidence": string}
+
+confidence 范围 0-1，表示上下文丢失的确定程度。evidence 是简短的中文描述。`
+
+  const userPrompt = `以下是用户在与 AI 助手对话中的近期发言（按时间顺序）：
+
+${userMessages.map((t, i) => `[用户${i + 1}] ${t.slice(0, 300)}`).join('\n')}
+
+请判断：从用户的发言来看，AI 助手是否丢失了之前的对话上下文？`
+
+  try {
+    const result = await llmClient.call({
+      provider: llmProvider,
+      model: llmModel,
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'text', text: userPrompt }],
+        },
+      ],
+      systemPrompt,
+      maxTokens: 200,
+      temperature: 0,
+    })
+
+    // 解析 LLM 响应
+    const responseText = result.message.content
+      .filter(c => c.type === 'text')
+      .map(c => (c as { type: 'text'; text: string }).text)
+      .join('')
+
+    // 提取 JSON
+    const jsonMatch = responseText.match(/\{[\s\S]*\}/)
+    if (!jsonMatch) return null
+
+    const parsed = JSON.parse(jsonMatch[0]) as {
+      contextLost: boolean
+      confidence: number
+      evidence: string
+    }
+
+    // 类型校验：contextLost 必须是布尔值，防止 LLM 返回字符串 "true" 等非布尔值
+    if (typeof parsed.contextLost !== 'boolean' || !parsed.contextLost) return null
+
+    return {
+      type: 'context-lost',
+      source: 'implicit',
+      signal: 'context-lost-llm',
+      confidence: Math.max(0, Math.min(1, parsed.confidence)),
+      relatedSkillIds: ['compression'] as SkillId[],
+      context: {
+        sessionId,
+        turnIndex,
+        evidence: `LLM 语义判断：${parsed.evidence}`,
+        nodeOutput: lastAssistantText,
+      },
+    }
+  } catch (error) {
+    // LLM 失败时不产生假信号，静默降级
+    logger.warn(`detectContextLostLLM 调用失败，静默降级: ${error instanceof Error ? error.message : String(error)}`)
+    return null
+  }
 }
 
 /**

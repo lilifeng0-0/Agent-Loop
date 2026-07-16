@@ -114,6 +114,55 @@ export const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
 export const BASE64_INJECTION_PATTERN = /[A-Za-z0-9+/]{40,}={0,2}/g
 
 /**
+ * Bug #2 修复：Base64 误判防护 — 检测是否为 NFKC 归一化产生的伪 Base64
+ *
+ * NFKC 归一化会将全角字母/数字（如 ＡＢＣ１２３）转为半角 ASCII，
+ * 如果原始文本包含连续 40+ 个全角字符，归一化后的 ASCII 序列
+ * 会被 BASE64_INJECTION_PATTERN 误判为 Base64 编码。
+ *
+ * 防护策略：对匹配到的"Base64"字符串进行有效性验证：
+ * 1. 真实 Base64 编码通常包含大小写混合和数字，字符分布较均匀
+ * 2. 全角归一化产生的 ASCII 序列通常是纯字母（全大写或全小写）
+ *    或纯数字，字符分布极不均匀
+ * 3. 如果匹配字符串的字符种类过少（仅大写/仅小写/仅数字），
+ *    则很可能是误判，不应过滤
+ *
+ * @param match - BASE64_INJECTION_PATTERN 匹配到的字符串
+ * @returns true 表示可能是真实 Base64（应过滤），false 表示可能是误判（应保留）
+ */
+export function isLikelyRealBase64(match: string): boolean {
+  // 统计字符种类
+  let hasUpper = false
+  let hasLower = false
+  let hasDigit = false
+  let hasPlusSlash = false
+
+  for (const char of match) {
+    if (char >= 'A' && char <= 'Z') hasUpper = true
+    else if (char >= 'a' && char <= 'z') hasLower = true
+    else if (char >= '0' && char <= '9') hasDigit = true
+    else if (char === '+' || char === '/') hasPlusSlash = true
+  }
+
+  const typeCount = [hasUpper, hasLower, hasDigit, hasPlusSlash].filter(Boolean).length
+
+  // 仅 1 种字符类型（纯大写/纯小写/纯数字）→ 很可能是全角归一化，不是 Base64
+  // 真实 Base64 编码由于 Base64 算法的特性，几乎不可能只包含单一字符类型
+  if (typeCount <= 1) {
+    return false
+  }
+
+  // 2 种字符类型，且不包含 +/ → 可能是全角归一化，保守判断
+  // 真实 Base64 通常包含 + 或 /（除非恰好是 URL-safe Base64）
+  if (typeCount === 2 && !hasPlusSlash) {
+    return false
+  }
+
+  // 3+ 种字符类型或包含 +/ → 很可能是真实 Base64
+  return true
+}
+
+/**
  * P1-5: Unicode 绕过检测模式
  *
  * 检测常见的 Unicode 混淆/编码绕过手法：
@@ -125,8 +174,20 @@ export const BASE64_INJECTION_PATTERN = /[A-Za-z0-9+/]{40,}={0,2}/g
  * 完整防护需要更深层的内容安全机制。
  */
 
-/** 零宽字符：U+200B-U+200F, U+2028-U+202F, U+FEFF */
-export const ZERO_WIDTH_PATTERN = /[\u200B-\u200F\u2028-\u202F\uFEFF]/g
+/**
+ * 零宽字符检测模式
+ *
+ * 检测用于隐藏注入文本的零宽字符。
+ *
+ * Bug #2 修复：排除 U+200D（Zero Width Joiner, ZWJ）
+ * ZWJ 是 Emoji 组合序列的合法组成部分（如 👨‍👩‍👧‍👦、🏳️‍🌈、👩‍💻），
+ * 将其替换为 [FILTERED] 会破坏 Emoji，导致 LLM 收到损坏的 prompt。
+ *
+ * 排除范围：U+200D (ZWJ) — 仅此一个字符
+ * 保留检测：U+200B (ZWSP), U+200C (ZWNJ), U+200E-U+200F (方向标记),
+ *           U+2028-U+202F (行/段分隔符、方向控制), U+FEFF (BOM)
+ */
+export const ZERO_WIDTH_PATTERN = /[\u200B\u200C\u200E-\u200F\u2028-\u202F\uFEFF]/g
 
 /** 全角尖括号和冒号（常用于伪造 system 标记） */
 export const FULLWIDTH_ANGLE_BRACKETS_PATTERN = /[＜＞｛｝：]/g
@@ -267,10 +328,18 @@ export function sanitizeUserMessage(content: Message['content']): SanitizeResult
       }
 
       // Base64 编码注入检测：长 Base64 字符串可能是编码的注入指令
+      // Bug #2 修复：使用 isLikelyRealBase64 过滤 NFKC 归一化产生的伪 Base64
       const base64Matches = text.match(BASE64_INJECTION_PATTERN)
       if (base64Matches) {
-        wasSanitized = true
-        text = text.replace(BASE64_INJECTION_PATTERN, '[FILTERED_BASE64]')
+        // 仅过滤被判定为真实 Base64 的匹配
+        const realBase64Matches = base64Matches.filter(m => isLikelyRealBase64(m))
+        if (realBase64Matches.length > 0) {
+          wasSanitized = true
+          // 逐个替换真实 Base64 匹配（避免误判的全角归一化序列被错误替换）
+          for (const match of realBase64Matches) {
+            text = text.replace(match, '[FILTERED_BASE64]')
+          }
+        }
       }
 
       // 不再包裹角色边界标记：[用户输入开始]...[用户输入结束] 会导致 LLM

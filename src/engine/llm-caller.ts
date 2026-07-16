@@ -18,13 +18,14 @@ import type { TokenUsage, ModelConfig } from '../types/context.js'
 import type { LLMClient, LLMCallConfig } from './llm/types.js'
 import type { LLMProvider } from './llm/types.js'
 import { LLMTimeoutError } from './llm/types.js'
-import { isRetryableError } from './llm/anthropic-client.js'
+import { isRetryableError, isRateLimitError } from './llm/anthropic-client.js'
 import { CircuitBreaker } from './llm/circuit-breaker.js'
 import type { CircuitBreakerConfig, CircuitStateChangeCallback } from './llm/circuit-breaker.js'
 import { sanitizeUserMessage } from './prompt-sanitizer.js'
 import type { ExecutionLogger } from './execution-logger.js'
 import { createLogger } from '../utils/logger.js'
-import { DEFAULT_PROVIDER, LLM_DEFAULTS } from '../config/llm.js'
+import { DEFAULT_PROVIDER, LLM_DEFAULTS, inferModelInfo } from '../config/llm.js'
+import { TokenCounter } from './token-counter.js'
 
 const logger = createLogger('LLMCaller')
 
@@ -63,12 +64,146 @@ export function ensureRoleAlternation(messages: Message[]): Message[] {
 }
 
 /**
+ * BUG-003 根因修复：LLM 错误分类
+ *
+ * 确定性错误（deterministic）：无论重试多少次都不会成功
+ * - 429 Too Many Requests（速率限制）
+ * - 401 Unauthorized（认证失败）
+ * - 403 Forbidden（权限不足）
+ * - 404 Model Not Found（模型不存在）
+ * - 400 Bad Request（请求格式错误）
+ *
+ * 瞬态错误（transient）：可能自行恢复，可以有限重试
+ * - 500 Internal Server Error
+ * - 502 Bad Gateway
+ * - 503 Service Unavailable
+ * - 网络超时/连接错误
+ * - 未知错误（保守处理为瞬态，允许重试）
+ */
+export type LLMErrorCategory = 'deterministic' | 'transient'
+
+/**
  * LLM 调用结果
  */
 export interface LLMCallOutput {
   message: Message
   usage: TokenUsage
   stopReason: string
+  /**
+   * BUG-003 根因修复：错误分类
+   *
+   * 当 stopReason === 'error' 时，此字段标识错误类型：
+   * - 'deterministic': 确定性错误，不应重试，应立即终止循环
+   * - 'transient': 瞬态错误，可能自行恢复，可以有限重试
+   * 当 stopReason !== 'error' 时，此字段为 undefined
+   */
+  errorCategory?: LLMErrorCategory
+}
+
+/**
+ * BUG-003 根因修复：从流式错误事件中提取 HTTP 状态码
+ *
+ * 流式调用中的错误事件可能携带原始 SDK 错误，
+ * 从中提取 HTTP 状态码用于错误分类。
+ *
+ * @param error - 错误事件中的 error 对象
+ * @returns HTTP 状态码，如果无法提取则返回 undefined
+ */
+function extractHttpStatus(error: Error | undefined): number | undefined {
+  if (!error) return undefined
+
+  // 检查 error.cause（SDK 通常将 API 错误放在 cause 中）
+  const cause = (error as { cause?: unknown }).cause
+  if (cause && typeof cause === 'object') {
+    // Anthropic SDK: error.status
+    if ('status' in cause && typeof (cause as { status: unknown }).status === 'number') {
+      return (cause as { status: number }).status
+    }
+    // OpenAI SDK: error.statusCode
+    if ('statusCode' in cause && typeof (cause as { statusCode: unknown }).statusCode === 'number') {
+      return (cause as { statusCode: number }).statusCode
+    }
+  }
+
+  // 直接检查 error 本身
+  if ('status' in error && typeof (error as { status: unknown }).status === 'number') {
+    return (error as { status: number }).status
+  }
+  if ('statusCode' in error && typeof (error as { statusCode: unknown }).statusCode === 'number') {
+    return (error as { statusCode: number }).statusCode
+  }
+
+  return undefined
+}
+
+/**
+ * BUG-003 根因修复：根据错误信息分类 LLM 错误
+ *
+ * 确定性错误（429/401/403/404/400）：无论重试多少次都不会成功
+ * 瞬态错误（500/502/503/超时/未知）：可能自行恢复
+ *
+ * @param error - 流式错误事件中的 error 对象
+ * @returns 错误分类
+ */
+function classifyError(error: Error | undefined): LLMErrorCategory {
+  // 1. 速率限制（429）— 确定性错误
+  //    速率限制在当前时间窗口内不会自行恢复，重试只会浪费配额
+  if (error && isRateLimitError(error)) {
+    return 'deterministic'
+  }
+  if (error && isRateLimitError((error as { cause?: unknown }).cause)) {
+    return 'deterministic'
+  }
+
+  // 2. 提取 HTTP 状态码进行分类
+  const status = extractHttpStatus(error)
+  if (status !== undefined) {
+    // 确定性错误：4xx（429 已在上面处理，这里处理 400/401/403/404）
+    if (status === 400 || status === 401 || status === 403 || status === 404) {
+      return 'deterministic'
+    }
+    // 瞬态错误：5xx
+    if (status >= 500) {
+      return 'transient'
+    }
+  }
+
+  // 3. 基于错误消息的启发式分类
+  if (error) {
+    const msg = error.message.toLowerCase()
+    // 确定性错误关键词
+    if (msg.includes('rate limit') || msg.includes('429') || msg.includes('速率超限') || msg.includes('too many requests')) {
+      return 'deterministic'
+    }
+    if (msg.includes('unauthorized') || msg.includes('401') || msg.includes('authentication')) {
+      return 'deterministic'
+    }
+    if (msg.includes('forbidden') || msg.includes('403') || msg.includes('permission')) {
+      return 'deterministic'
+    }
+    if (msg.includes('not found') || msg.includes('404') || msg.includes('model_not_found')) {
+      return 'deterministic'
+    }
+    if (msg.includes('bad request') || msg.includes('400') || msg.includes('invalid')) {
+      return 'deterministic'
+    }
+    // 瞬态错误关键词
+    if (msg.includes('timeout') || msg.includes('timed out') || msg.includes('超时')) {
+      return 'transient'
+    }
+    if (msg.includes('500') || msg.includes('internal server error')) {
+      return 'transient'
+    }
+    if (msg.includes('502') || msg.includes('bad gateway')) {
+      return 'transient'
+    }
+    if (msg.includes('503') || msg.includes('service unavailable')) {
+      return 'transient'
+    }
+  }
+
+  // 4. 无法分类时保守处理为瞬态错误，允许有限重试
+  return 'transient'
 }
 
 /**
@@ -133,6 +268,33 @@ export class CostLimitExceededError extends Error {
     this.limitType = limitType
     this.estimatedCost = estimatedCost
     this.costLimit = costLimit
+  }
+}
+
+/**
+ * P2-9 根因修复：输入过长错误
+ *
+ * 当 LLM 调用前检测到输入 token 数超过模型上下文窗口时抛出。
+ * 这是最关键的防线——在调用 LLM 之前就拒绝无效请求，
+ * 避免浪费时间和资源去调用必然失败/超时的 LLM API。
+ */
+export class InputTooLargeError extends Error {
+  /** 估算的输入 token 数 */
+  readonly estimatedInputTokens: number
+  /** 模型上下文窗口大小 */
+  readonly maxContextTokens: number
+  /** 模型名称 */
+  readonly model: string
+
+  constructor(estimatedInputTokens: number, maxContextTokens: number, model: string) {
+    super(
+      `输入过长：估算输入 ${estimatedInputTokens} tokens 超过模型 ${model} 的上下文窗口 ${maxContextTokens} tokens。` +
+      `请缩短消息或分多次发送`
+    )
+    this.name = 'InputTooLargeError'
+    this.estimatedInputTokens = estimatedInputTokens
+    this.maxContextTokens = maxContextTokens
+    this.model = model
   }
 }
 
@@ -406,6 +568,23 @@ export class LLMCaller {
     const costEstimate = this.estimateCost(messages, systemPrompt)
     this.checkPerCallLimit(costEstimate.estimatedCostUSD)
 
+    // P2-9 根因修复：调用前估算输入 token 数，超过模型上下文窗口则提前拒绝
+    // 根因：超长输入导致 LLM API 调用必然失败或超时，但服务端仍然尝试调用，
+    // 浪费时间和资源。在调用前检查是最关键的防线。
+    const estimatedInputTokens = TokenCounter.estimateText(systemPrompt) + TokenCounter.estimateMessages(messages)
+    const modelInfo = inferModelInfo(this.config.modelConfig.model)
+    const maxContextTokens = modelInfo.maxContextTokens ?? modelInfo.contextWindow ?? 128000
+    // 预留输出空间：输入 token 不能占满整个上下文窗口，需为输出预留空间
+    const maxOutputTokens = this.config.modelConfig.maxTokens ?? modelInfo.maxOutputTokens ?? 8192
+    const inputTokenLimit = maxContextTokens - maxOutputTokens
+    if (estimatedInputTokens > inputTokenLimit) {
+      logger.warn(
+        `输入过长：估算输入 ${estimatedInputTokens} tokens 超过限制 ${inputTokenLimit} tokens ` +
+        `（模型上下文窗口 ${maxContextTokens} - 输出预留 ${maxOutputTokens}），提前拒绝调用`
+      )
+      throw new InputTooLargeError(estimatedInputTokens, maxContextTokens, this.config.modelConfig.model)
+    }
+
     // P0-22: 对用户消息进行 Prompt 注入防护清洗
     const sanitizedMessages = messages.map(msg => {
       if (msg.role === 'user') {
@@ -514,6 +693,8 @@ export class LLMCaller {
       totalTokens: 0,
     }
     let stopReason = 'end_turn'
+    // BUG-003 根因修复：跟踪流式错误事件，用于错误分类
+    let streamError: Error | undefined
 
     try {
       const stream = this.llmClient.stream(callConfig)
@@ -613,6 +794,8 @@ export class LLMCaller {
             // 此处记录错误并标记 stopReason，不再抛出异常，确保已收集的内容不丢失
             if (event.error) {
               logger.warn(`流式调用收到错误事件: ${event.error instanceof Error ? event.error.message : String(event.error)}`)
+              // BUG-003 根因修复：保存错误事件，用于错误分类
+              streamError = event.error
             }
             stopReason = 'error'
             break
@@ -624,6 +807,8 @@ export class LLMCaller {
       const errorMsg = error instanceof Error ? error.message : String(error)
       logger.warn('流式调用出错，保留已收集内容:', errorMsg)
       stopReason = 'error'
+      // BUG-003 根因修复：保存错误，用于错误分类
+      streamError = error instanceof Error ? error : undefined
 
       // P1 修复：如果已收集的文本内容过短，清空内容避免保留不完整的 assistant 消息
       // 不完整的消息可能导致下一轮 LLM 产生困惑
@@ -728,6 +913,9 @@ export class LLMCaller {
       message,
       usage: finalUsage,
       stopReason,
+      // BUG-003 根因修复：当 stopReason === 'error' 时，附加错误分类
+      // 确定性错误（429/401/403/404/400）不应重试，瞬态错误（500/502/503/超时）可以有限重试
+      ...(stopReason === 'error' ? { errorCategory: classifyError(streamError) } : {}),
     }
   }
 

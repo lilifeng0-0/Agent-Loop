@@ -263,12 +263,28 @@ export class DynamicAgentManager {
 
     // 简易 YAML 解析（仅支持简单的 key: value 和 key: [array]）
     let currentKey = ''
+    let keyIndent = 0
     let inArray = false
     const arrayValues: string[] = []
 
     for (const line of (yamlText ?? '').split('\n')) {
       const trimmed = line.trim()
       if (!trimmed || trimmed.startsWith('#')) continue
+
+      // 检测多行纯文本标量值的续行
+      // 条件：行缩进 > 当前键的缩进，且不是数组项
+      // 本解析器不支持嵌套对象，所以缩进大于 keyIndent 的行均为续行
+      if (currentKey && !inArray) {
+        const lineIndent = line.length - line.trimStart().length
+        if (lineIndent > keyIndent && !trimmed.startsWith('- ')) {
+          // 续行文本：追加到当前键的值
+          const existingValue = frontmatter[currentKey]
+          if (typeof existingValue === 'string') {
+            frontmatter[currentKey] = existingValue + ' ' + trimmed
+          }
+          continue
+        }
+      }
 
       // 数组项
       if (inArray && trimmed.startsWith('- ')) {
@@ -296,11 +312,14 @@ export class DynamicAgentManager {
         // 检查是否是数组
         if (value === '' || value === '[]') {
           currentKey = key
+          keyIndent = line.length - line.trimStart().length
           inArray = true
           continue
         }
 
         frontmatter[key] = value
+        currentKey = key
+        keyIndent = line.length - line.trimStart().length
       }
     }
 

@@ -1023,6 +1023,7 @@ export function EvolutionPanel() {
   const [evolveBtnHovered, setEvolveBtnHovered] = useState(false)
   const [evolveBtnActive, setEvolveBtnActive] = useState(false)
   const [checkBtnHovered, setCheckBtnHovered] = useState(false)
+  const [helpHovered, setHelpHovered] = useState(false)
 
   // 加载 Skill 列表
   useEffect(() => {
@@ -1276,7 +1277,123 @@ export function EvolutionPanel() {
         flexShrink: 0,
       }}>
         <span style={{ color: 'var(--color-text)' }}>进化</span>
-        <span style={{ color: 'var(--color-text-tertiary)', marginLeft: 'auto' }}>Evolution</span>
+        <span style={{ color: 'var(--color-text-tertiary)' }}>Evolution</span>
+        {/* 帮助图标按钮 + Tooltip */}
+        <div
+          onMouseEnter={() => setHelpHovered(true)}
+          onMouseLeave={() => setHelpHovered(false)}
+          style={{ position: 'relative', marginLeft: 'auto' }}
+        >
+          <button
+            style={{
+              width: 16,
+              height: 16,
+              borderRadius: 8,
+              border: `1px solid ${helpHovered ? 'var(--color-accent)' : 'var(--color-border)'}`,
+              background: helpHovered ? 'var(--color-hover)' : 'var(--color-canvas)',
+              color: 'var(--color-text-secondary)',
+              fontSize: 12,
+              fontWeight: 500,
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 0,
+              lineHeight: 1,
+              transition: 'all 150ms ease',
+            }}
+          >
+            ?
+          </button>
+          {helpHovered && (
+            <div style={{
+              position: 'absolute',
+              top: '100%',
+              right: 0,
+              marginTop: 8,
+              width: 360,
+              background: 'var(--color-panel)',
+              border: '1px solid var(--color-border)',
+              borderRadius: 8,
+              boxShadow: '0 8px 32px rgba(0, 0, 0, 0.5)',
+              zIndex: 20,
+              padding: 12,
+              fontSize: 13,
+              lineHeight: 1.6,
+              color: 'var(--color-text-secondary)',
+            }}>
+              <div style={{ fontWeight: 600, color: 'var(--color-text)', marginBottom: 8 }}>
+                进化反馈信号说明
+              </div>
+
+              {/* 第一部分：哪些反馈信号能触发进化 */}
+              <div style={{ marginBottom: 12 }}>
+                <div style={{ fontWeight: 500, color: 'var(--color-text)', marginBottom: 4 }}>
+                  1. 哪些反馈信号能触发进化？
+                </div>
+                <div style={{ marginBottom: 4 }}>
+                  进化需要负反馈信号。系统从执行日志中自动检测以下信号：
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 4 }}>
+                  <div>🔴 重复提问 — 用户二次提出相同问题（→ compression, system-prompt）</div>
+                  <div>🔴 反复编辑 — 同一文件被编辑4次以上（→ tool-execution）</div>
+                  <div>🔴 工具拒绝 — 工具调用被权限系统拒绝（→ permission）</div>
+                  <div>🔴 过度重试 — 连续重试超过阈值（→ error-recovery）</div>
+                  <div>🔴 上下文丢失 — LLM 表示无法回忆之前的内容（→ compression）</div>
+                  <div>🔴 用户中断 — 用户在任务执行中中断（→ system-prompt）</div>
+                  <div>🔴 死亡循环 — 连续4次以上相同的工具调用（→ tool-execution）</div>
+                  <div>🔴 输出质量 — 输出质量评分低于阈值</div>
+                  <div>🔴 用户负反馈 — 用户主动给出负面评价</div>
+                </div>
+                <div style={{ marginTop: 4, color: 'var(--color-text-tertiary)' }}>
+                  正反馈信号（任务完成、工具采纳等）不会触发进化，但会覆盖低置信度的负反馈。
+                </div>
+              </div>
+
+              {/* 第二部分：反馈信号存储在哪里 */}
+              <div style={{ marginBottom: 12 }}>
+                <div style={{ fontWeight: 500, color: 'var(--color-text)', marginBottom: 4 }}>
+                  2. 反馈信号存储在哪里？
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 4 }}>
+                  <div>• 执行日志：<code style={{ fontFamily: 'var(--font-mono)', fontSize: 12, background: 'var(--color-canvas)', padding: '1px 4px', borderRadius: 3 }}>~/.evo-forge/history/*.jsonl</code></div>
+                  <div>• 执行日志存储：<code style={{ fontFamily: 'var(--font-mono)', fontSize: 12, background: 'var(--color-canvas)', padding: '1px 4px', borderRadius: 3 }}>~/.evo-forge/data/execution-log.jsonl</code></div>
+                  <div>• 反馈信号从执行事件中实时提取，不单独持久化</div>
+                </div>
+              </div>
+
+              {/* 第三部分：如何产生更多反馈信号 */}
+              <div>
+                <div style={{ fontWeight: 500, color: 'var(--color-text)', marginBottom: 4 }}>
+                  3. 如何产生更多反馈信号？
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 4 }}>
+                  <div>• 多运行 Agent 任务，产生更多执行数据</div>
+                  <div>• 在聊天中对回复给出👍/👎反馈（显式反馈）</div>
+                  <div>• 如果总是"正反馈覆盖负反馈"，说明当前 Skill 表现良好，无需进化</div>
+                </div>
+              </div>
+
+              {/* 第四部分：信号是如何收集的 */}
+              <div style={{ marginTop: 12 }}>
+                <div style={{ fontWeight: 500, color: 'var(--color-text)', marginBottom: 4 }}>
+                  4. 信号是如何收集的？
+                </div>
+                <div style={{ marginBottom: 4 }}>
+                  系统从三个来源合并反馈信号：
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 4 }}>
+                  <div>• 活跃会话 — 当前正在运行的 Agent 任务（实时）</div>
+                  <div>• 推模式缓存 — 任务结束时的执行事件（内存缓存）</div>
+                  <div>• 历史日志 — <code style={{ fontFamily: 'var(--font-mono)', fontSize: 12, background: 'var(--color-canvas)', padding: '1px 4px', borderRadius: 3 }}>~/.evo-forge/history/*.jsonl</code>（按信号密度选取 Top 20 文件）</div>
+                </div>
+                <div style={{ marginTop: 4, color: 'var(--color-text-tertiary)' }}>
+                  注意：历史日志只加载信号密度最高的 20 个会话文件，分散在低密度文件中的信号可能被遗漏。
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Skill 选择器 */}
@@ -1512,6 +1629,34 @@ export function EvolutionPanel() {
               <span>{evolutionCheckResult.evolvableCount > 0 ? '✅' : '⚠️'}</span>
               <span>发现 {evolutionCheckResult.evolvableCount}/{evolutionCheckResult.totalSkills} 个技能可进化</span>
             </div>
+
+            {/* 信号汇总行 */}
+            {(() => {
+              const totalRawSignals = evolutionCheckResult.skills.reduce((sum, s) => sum + s.rawSignalCount, 0)
+              const totalEffectiveSignals = evolutionCheckResult.skills.reduce((sum, s) => sum + s.effectiveSignalCount, 0)
+              const totalPositiveSignals = evolutionCheckResult.skills.reduce((sum, s) => sum + s.positiveSignalCount, 0)
+              const totalNegativeSignals = evolutionCheckResult.skills.reduce((sum, s) => sum + s.negativeSignalCount, 0)
+              const totalEvents = evolutionCheckResult.skills.reduce((sum, s) => sum + s.totalEvents, 0)
+              return (
+                <div style={{
+                  padding: '6px 12px',
+                  background: 'var(--color-canvas)',
+                  fontSize: 12,
+                  color: 'var(--color-text-secondary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
+                  borderBottom: '1px solid var(--color-border)',
+                }}>
+                  <span>📊 信号汇总</span>
+                  <span style={{ color: 'var(--color-danger)' }}>负反馈 {totalNegativeSignals}</span>
+                  <span style={{ color: 'var(--color-success)' }}>正反馈 {totalPositiveSignals}</span>
+                  <span>有效信号 {totalEffectiveSignals}</span>
+                  <span style={{ color: 'var(--color-text-tertiary)' }}>原始 {totalRawSignals}</span>
+                  <span style={{ color: 'var(--color-text-tertiary)', marginLeft: 'auto' }}>执行事件 {totalEvents}</span>
+                </div>
+              )
+            })()}
 
             {/* 技能列表 */}
             <div style={{ padding: '4px 0' }}>

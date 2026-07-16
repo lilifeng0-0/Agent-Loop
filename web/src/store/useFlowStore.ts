@@ -1265,18 +1265,13 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     // 修复：确保所有节点都有明确的 selected 属性（true 或 false，而不是 undefined），
     // 这样 adoptUserNodes 重建 nodeLookup 时，internalNode.selected 就不会是 undefined，
     // getSelectionChanges 就能正确地生成 deselect 变更。
-    const selectChanges = changes.filter(c => c.type === 'select')
-    if (selectChanges.length > 0) {
-      // 收集本次 select 变更中设置为 true 的节点 ID
-      const newlySelectedIds = new Set(
-        selectChanges.filter(c => c.selected).map(c => c.id)
-      )
-      for (let i = 0; i < newNodes.length; i++) {
-        const node = newNodes[i]!
-        // 确保 selected 属性始终是明确的 boolean 值
-        if (node.selected === undefined) {
-          newNodes[i] = { ...node, selected: false }
-        }
+    // Ensure ALL nodes always have explicit selected (true|false), not undefined.
+    // This prevents getSelectionChanges from skipping deselection changes
+    // when item.selected === undefined && !willBeSelected.
+    for (let i = 0; i < newNodes.length; i++) {
+      const node = newNodes[i]!
+      if (node.selected === undefined) {
+        newNodes[i] = { ...node, selected: false }
       }
     }
 
@@ -1286,24 +1281,56 @@ export const useFlowStore = create<FlowStore>((set, get) => ({
     // handleBounds 在 adoptUserNodes > parseHandles 中设置：
     // parseHandles 在 !userNode.handles && !userNode.measured 时返回 undefined
     // 因此必须确保 measured 及其 width/height 始终有效
+    // Ensure measured/width/height are always preserved from previous node state.
+    // This prevents handleBounds from becoming undefined in adoptUserNodes > parseHandles,
+    // which would cause forceInitialRender=true in getNodesInside, making the node
+    // always included in box selection regardless of position.
     const prevNodes = get().nodes
-    const isAddChange = new Set(changes.filter(c => c.type === 'add').map(c => c.id))
+    const isAddChange = new Set(changes.filter(c => c.type === 'add').map(c => (c as { type: 'add'; item: { id: string } }).item.id))
     for (let i = 0; i < newNodes.length; i++) {
       const newNode = newNodes[i]!
       // 新增节点尚未测量，跳过
       if (isAddChange.has(newNode.id)) continue
       const prevNode = prevNodes.find((n) => n.id === newNode.id)
+      if (!prevNode) continue
+
       const needsMeasuredFix = !newNode.measured ||
         !newNode.measured.width || !newNode.measured.height
-      if (needsMeasuredFix && prevNode?.measured?.width && prevNode?.measured?.height) {
+      const needsDimensionFix = !newNode.width || !newNode.height
+
+      if ((needsMeasuredFix || needsDimensionFix) &&
+          prevNode.measured?.width && prevNode.measured?.height) {
         newNodes[i] = {
           ...newNode,
-          measured: prevNode.measured,
+          measured: newNode.measured && !needsMeasuredFix
+            ? newNode.measured
+            : prevNode.measured,
           width: newNode.width ?? prevNode.measured.width,
           height: newNode.height ?? prevNode.measured.height,
         }
       }
     }
+
+    // Clear stale dragging property — nodes with dragging=true are always included
+    // in getNodesInside selection results, causing incorrect box selection.
+    const positionChanges = new Map(
+      changes
+        .filter(c => c.type === 'position')
+        .map(c => [c.id, c])
+    )
+    for (let i = 0; i < newNodes.length; i++) {
+      const node = newNodes[i]!
+      if (node.dragging) {
+        const posChange = positionChanges.get(node.id)
+        // Only clear dragging when there's an explicit dragging=false in the position change.
+        // Using === false (not !== true) to avoid clearing during active drags where
+        // dragging might be undefined (not yet set to true for this frame).
+        if (!posChange || posChange.dragging === false) {
+          newNodes[i] = { ...node, dragging: false }
+        }
+      }
+    }
+
     set({ nodes: newNodes })
     // P2-13 修复：仅在节点增删/类型变化时重算拓扑排序，位置变化跳过
     const needsTopologyUpdate = changes.some(

@@ -128,18 +128,23 @@ async function startServer(): Promise<void> {
   // ─── 全局未处理异常防护 ──────────────────────────────────
   // 根因：Node.js fetch 在 DNS 解析失败、连接超时等场景下抛出的 TypeError
   // 可能穿透路由的 try-catch，成为 unhandledRejection 导致进程崩溃。
-  // 注意：此处理器是最后一道防线，真正的根因修复在各 fetch 调用点的 TypeError 处理。
-  // 铁律7：此处理器不是"吞掉异常"，而是将未捕获的异步异常降级为可观测的日志，
-  // 因为 unhandledRejection 通常是可恢复的网络/IO 错误，不应导致进程崩溃。
+  //
+  // P0 修复策略：
+  // 1. unhandledRejection：降级为日志记录，不退出进程。
+  //    大多数 unhandledRejection 是可恢复的网络/IO 错误（如 fetch TypeError），
+  //    不应导致整个服务器崩溃。真正的根因修复在各 async 调用点的 .catch() 处理。
+  // 2. uncaughtException：同步异常后进程状态不可预测，必须优雅退出。
+  //    参考：https://nodejs.org/api/process.html#event-uncaughtexception
   process.on('unhandledRejection', (reason) => {
+    // P0 修复：只记录日志，不退出进程。
+    // 根因分析：2-3 个 WebSocket LLM 请求后服务器崩溃，是因为 handleMessage
+    // 是 async 方法但调用方未 await，异常穿透为 unhandledRejection。
+    // Node.js v15+ 默认 unhandledRejection 会导致进程退出。
+    // 真正的修复在 websocket.ts 的 ws.on('message') 回调中添加 .catch()。
+    // 此处是最后一道防线，防止其他未预见的 unhandledRejection 导致崩溃。
     logger.error('未处理的 Promise 拒绝（已捕获，不会崩溃）:', reason)
   })
 
-  // 铁律7 修复：uncaughtException 后进程状态不可预测，必须关闭
-  // 根因：Node.js 文档明确指出 uncaughtException 后进程可能处于不一致状态，
-  // 继续服务请求可能导致数据损坏或其他不可预测的行为。
-  // 正确做法：记录错误、设置退出码、给正在处理的请求一个优雅关闭窗口、最终退出。
-  // 参考：https://nodejs.org/api/process.html#event-uncaughtexception
   let isShuttingDown = false
   process.on('uncaughtException', (error) => {
     if (isShuttingDown) return // 防止关闭过程中重复触发
@@ -720,6 +725,21 @@ async function startServer(): Promise<void> {
     `)
 
     printConfigSummary(logger)
+
+    // ─── BUG-005 修复：LLM 连接预热 ──────────────────
+    // 服务启动后立即发送轻量级请求预热 LLM 连接，
+    // 避免首次用户请求因 LLM 冷启动（连接初始化、TLS 握手等）导致长时间等待
+    // 异步执行，不阻塞服务器启动
+    ;(async () => {
+      try {
+        const warmupSuccess = await wsServer.warmupLLM()
+        if (warmupSuccess) {
+          logger.info('LLM 连接预热成功，首次请求延迟将降低')
+        }
+      } catch (error) {
+        logger.warn('LLM 连接预热失败（不影响正常服务）:', error instanceof Error ? error.message : String(error))
+      }
+    })()
 
     // ─── 启动后自动同步项目画像 ──────────────────────
     // 确保服务器启动时 Snapshot.md 与代码库实际状态一致

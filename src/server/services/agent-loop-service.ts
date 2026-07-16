@@ -33,6 +33,9 @@ const logger = createLogger('AgentLoopService')
 /** sessionHistories 最大条目数，超过时淘汰最旧的条目 */
 const MAX_SESSION_HISTORIES = 1000
 
+/** P0 修复：最大并发 LLM 请求数（信号量容量） */
+const MAX_CONCURRENT_LLM_REQUESTS = 3
+
 /** AgentLoop 服务配置 */
 export interface AgentLoopServiceConfig {
   /** 模型名称 */
@@ -85,6 +88,11 @@ export class AgentLoopService {
   private sessionHistoryOrder: string[] = []
   /** 会话反馈收集器（按 sessionId 索引） */
   private feedbackCollectors: Map<string, FeedbackCollector> = new Map()
+
+  /** P0 修复：并发 LLM 请求信号量 — 限制同时运行的 AgentLoop 数量 */
+  private _concurrentLlmRequests = 0
+  /** P0 修复：等待队列 — 超出并发限制的请求在此排队 */
+  private _llmRequestQueue: Array<{ resolve: () => void; sessionId: string }> = []
 
   /** 拦截点绑定（由 agents 路由更新） */
   private _interceptionPointBindings: Record<string, string[]> = {}
@@ -176,6 +184,48 @@ export class AgentLoopService {
     )
 
     return modelName
+  }
+
+  /**
+   * BUG-005 修复：LLM 连接预热
+   *
+   * 在服务启动时发送一个轻量级请求预热 LLM 连接，
+   * 避免首次用户请求因 LLM 冷启动（连接初始化、TLS 握手等）导致长时间等待。
+   *
+   * 预热请求使用极短的 maxTokens 和简单的 prompt，仅用于建立连接，
+   * 不消耗有意义的 API 配额。预热失败不影响正常服务运行。
+   *
+   * @returns 预热是否成功
+   */
+  async warmup(): Promise<boolean> {
+    if (!this.config.llmClient) {
+      logger.info('LLM 预热跳过：未配置 LLM 客户端')
+      return false
+    }
+
+    try {
+      logger.info('开始 LLM 连接预热...')
+      const model = this.config.model ?? DEFAULT_MODEL
+      await this.config.llmClient.call({
+        provider: this._llmConfigInfo.provider ?? 'openai',
+        model,
+        maxTokens: 5,
+        temperature: 0,
+        messages: [{
+          role: 'user',
+          content: [{ type: 'text', text: 'hi' }],
+          timestamp: Date.now(),
+        }],
+      })
+      logger.info('LLM 连接预热完成')
+      return true
+    } catch (error) {
+      // 预热失败不影响正常服务运行，仅记录警告
+      logger.warn(
+        `LLM 连接预热失败（不影响正常服务）: ${error instanceof Error ? error.message : String(error)}`
+      )
+      return false
+    }
   }
 
   /**
@@ -338,6 +388,32 @@ export class AgentLoopService {
    * 当流式推送失败时，降级到完整结果推送作为兜底。
    */
   private async runWithRealEngine(content: string, ws: WebSocket, sid: string, permissionMode?: 'strict' | 'default' | 'auto' | 'bypassPermissions', roleId?: string): Promise<void> {
+    // P0 修复：并发 LLM 请求限制 — 超出限制时排队等待
+    // 根因：多个 WebSocket 连接同时触发 LLM 调用时，每个都创建独立的 AgentLoop 实例
+    // （含 SkillLoader、LLMCaller、ExecutionLogger 等重量级对象），快速消耗内存和 API 配额
+    if (this._concurrentLlmRequests >= MAX_CONCURRENT_LLM_REQUESTS) {
+      logger.warn(
+        `并发 LLM 请求数已达上限 (${MAX_CONCURRENT_LLM_REQUESTS})，` +
+        `会话 ${sid} 排队等待（队列长度: ${this._llmRequestQueue.length}）`
+      )
+      // 推送排队状态给前端
+      this.send(ws, {
+        type: ChatEvents.SKILL_STATUS,
+        data: {
+          skillId: 'agent-loop',
+          status: 'running',
+          description: `请求排队中（前面有 ${this._llmRequestQueue.length} 个请求）`,
+        } satisfies SkillStatusData,
+      })
+      // 等待信号量释放
+      await new Promise<void>((resolve) => {
+        this._llmRequestQueue.push({ resolve, sessionId: sid })
+      })
+    }
+
+    this._concurrentLlmRequests++
+    logger.info(`并发 LLM 请求数: ${this._concurrentLlmRequests}/${MAX_CONCURRENT_LLM_REQUESTS}`)
+
     // 流式推送状态追踪
     let streamingSucceeded = false
     let streamingFailed = false  // 是否曾经推送失败（熔断标记）
@@ -548,6 +624,15 @@ export class AgentLoopService {
       })
     } finally {
       this.activeLoops.delete(sid)
+      // P0 修复：释放并发 LLM 请求信号量
+      this._concurrentLlmRequests--
+      logger.info(`并发 LLM 请求数: ${this._concurrentLlmRequests}/${MAX_CONCURRENT_LLM_REQUESTS}`)
+      // 唤醒等待队列中的下一个请求
+      if (this._llmRequestQueue.length > 0) {
+        const next = this._llmRequestQueue.shift()!
+        next.resolve()
+        logger.info(`唤醒排队请求 (sessionId=${next.sessionId}, 剩余队列: ${this._llmRequestQueue.length})`)
+      }
     }
   }
 
@@ -560,6 +645,13 @@ export class AgentLoopService {
     if (loop) {
       loop.stop()
       this.activeLoops.delete(sessionId)
+    }
+    // P0 修复：如果该会话正在排队等待，从队列中移除
+    // 防止已停止的会话被唤醒后继续执行
+    const queueIndex = this._llmRequestQueue.findIndex(item => item.sessionId === sessionId)
+    if (queueIndex !== -1) {
+      this._llmRequestQueue.splice(queueIndex, 1)
+      logger.info(`从等待队列中移除已停止的会话 (sessionId=${sessionId})`)
     }
     // 清理会话历史
     this.deleteSessionHistory(sessionId)

@@ -1,0 +1,22 @@
+[
+  {
+    "id": "BUG-I21",
+    "title": "I4-Skill系统-进化测试: This operation was aborted",
+    "priority": "high",
+    "status": "open",
+    "testId": "I21",
+    "category": "I4-Skill系统-进化测试",
+    "input": "POST /api/evolve/check",
+    "output": ""
+  },
+  {
+    "id": "BUG-I25",
+    "title": "I4-Skill系统-进化测试: This operation was aborted",
+    "priority": "high",
+    "status": "open",
+    "testId": "I25",
+    "category": "I4-Skill系统-进化测试",
+    "input": "POST /api/evolve/check",
+    "output": ""
+  }
+]

@@ -430,6 +430,10 @@ export const ChatEvents = {
   TOOL_CALL: 'chat:tool_call',
   SKILL_STATUS: 'chat:skill_status',
   DONE: 'chat:done',
+  /** BUG-005 修复：连接就绪确认，前端收到后可发送聊天消息 */
+  READY: 'chat:ready',
+  /** BUG-005 修复：消息接收确认，前端收到后知道请求已被服务端接收 */
+  ACK: 'chat:ack',
   /** 请求上下文压缩 */
   COMPACT: 'chat:compact',
   /** 上下文压缩结果 */

@@ -1144,10 +1144,24 @@ export class ToolRuntimePipelineSkill implements StrategySkill {
       return true
     }
 
+    // 检查 bypassPermissions 模式（安全敏感，只从 securityParams 读取）
+    // 当 mode 为 'bypassPermissions' 时，所有工具自动批准
+    if (context.securityParams?.mode === 'bypassPermissions') {
+      return true
+    }
+
     // 安全警告：如果 params 中包含 autoApproveAll，输出警告并忽略
     if ('autoApproveAll' in context.params) {
       logger.warn(
         `安全警告：context.params 中包含 "autoApproveAll"，已被忽略。` +
+        `该参数只能通过 context.securityParams（系统框架注入）设置。`
+      )
+    }
+
+    // 安全警告：如果 params 中包含 mode，输出警告并忽略
+    if ('mode' in context.params) {
+      logger.warn(
+        `安全警告：context.params 中包含 "mode"，已被忽略。` +
         `该参数只能通过 context.securityParams（系统框架注入）设置。`
       )
     }

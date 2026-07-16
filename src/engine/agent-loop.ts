@@ -77,7 +77,7 @@ import { mapToLogStoreEntry } from './execution-log-mapper.js'
 // ─── 拆分模块导入 ─────────────────────────────────────────
 import { validateSkillOutput, isPermissionOutput, isValidToolOutput, resolvePermissionAndFilterCalls, isEnforcementOutput, type EnforcementOutput } from './skill-pipeline.js'
 import type { PermissionResolverDeps } from './skill-pipeline.js'
-import { LLMCaller, CostLimitExceededError, CircuitBreakerOpenError } from './llm-caller.js'
+import { LLMCaller, CostLimitExceededError, CircuitBreakerOpenError, InputTooLargeError } from './llm-caller.js'
 import type { LLMCallerConfig } from './llm-caller.js'
 import { extractToolCalls, findParseErrorCalls, buildParseErrorResults, buildToolResultContents, buildPlanModeResults, shouldVerify, getChangedFiles, getLastUserMessage } from './tool-executor.js'
 import { SkillRegistryImpl } from '../skills/skill-registry.js'
@@ -371,45 +371,54 @@ class V3PipelineStrategy implements PipelineStrategy {
   ): Promise<PreProcessingResult> {
     const result: PreProcessingResult = { behaviorRules: '' }
 
+    // 性能优化：当 token 使用量低于 50% 时，跳过上下文卫生/压缩检查
+    // 上下文压缩只在 token 接近上限时才有必要，低负载时跳过可减少每轮迭代开销
+    const tokenUsageRatio = loop['tokenUsage'].totalTokens / loop.config.maxTotalTokens
+    const shouldSkipCompression = tokenUsageRatio < 0.5 && loop['messages'].length > 2
+
     // 步骤 2a: 上下文卫生（替代简单 compression）
-    const hygieneSkill = skills['context-hygiene-system'] ?? skills.compression
-    if (!hygieneSkill) {
-      logger.warn('Skill context-hygiene-system and compression not available, skipping context hygiene step')
-      return result
-    }
-    const hygieneResult = await loop.executeSkill(hygieneSkill, { params: {} })
-    if (hygieneResult.success && hygieneResult.output) {
-      // 检查 EnforcementOutput（脚本 Skill 返回）
-      if (isEnforcementOutput(hygieneResult.output)) {
-        if (!loop.handleEnforcementOutput('context-hygiene-system', hygieneResult)) {
-          result.denied = true
-          return result
-        }
-        // modify 决策的 modifiedData 需要合并到 promptParams
-        const enforcement = hygieneResult.output as EnforcementOutput
-        if (enforcement.decision === 'modify' && enforcement.modifiedData && typeof enforcement.modifiedData === 'object') {
-          result.modifiedData = enforcement.modifiedData as Record<string, unknown>
-        }
+    if (shouldSkipCompression) {
+      logger.debug(`跳过上下文卫生检查（token 使用率 ${(tokenUsageRatio * 100).toFixed(0)}% < 50%）`)
+    } else {
+      const hygieneSkill = skills['context-hygiene-system'] ?? skills.compression
+      if (!hygieneSkill) {
+        logger.warn('Skill context-hygiene-system and compression not available, skipping context hygiene step')
       } else {
-        // 非 EnforcementOutput：处理消息更新（与 executeMessageSkill 相同的逻辑）
-        const output = validateSkillOutput('context-hygiene-system', hygieneResult.output)
-        if (!isPermissionOutput(output) && output.messages) {
-          // 安全保护：确保替换后的消息列表仍包含最新的用户消息
-          // 防止 context-hygiene/compression Skill 的输出丢失用户输入导致"答非所问"
-          const lastUserMsg = loop['messages'].filter(m => m.role === 'user').pop()
-          if (lastUserMsg) {
-            const lastUserText = lastUserMsg.content.filter(b => b.type === 'text').map(b => (b as { text: string }).text).join('')
-            const replacementHasLastUserMsg = output.messages.some(m => {
-              if (m.role !== 'user') return false
-              const mText = m.content.filter(b => b.type === 'text').map(b => (b as { text: string }).text).join('')
-              return mText === lastUserText && m.timestamp === lastUserMsg.timestamp
-            })
-            if (!replacementHasLastUserMsg) {
-              logger.warn('context-hygiene 输出丢失了最新用户消息，自动追加保护')
-              output.messages.push(lastUserMsg)
+        const hygieneResult = await loop.executeSkill(hygieneSkill, { params: {} })
+        if (hygieneResult.success && hygieneResult.output) {
+          // 检查 EnforcementOutput（脚本 Skill 返回）
+          if (isEnforcementOutput(hygieneResult.output)) {
+            if (!loop.handleEnforcementOutput('context-hygiene-system', hygieneResult)) {
+              result.denied = true
+              return result
+            }
+            // modify 决策的 modifiedData 需要合并到 promptParams
+            const enforcement = hygieneResult.output as EnforcementOutput
+            if (enforcement.decision === 'modify' && enforcement.modifiedData && typeof enforcement.modifiedData === 'object') {
+              result.modifiedData = enforcement.modifiedData as Record<string, unknown>
+            }
+          } else {
+            // 非 EnforcementOutput：处理消息更新（与 executeMessageSkill 相同的逻辑）
+            const output = validateSkillOutput('context-hygiene-system', hygieneResult.output)
+            if (!isPermissionOutput(output) && output.messages) {
+              // 安全保护：确保替换后的消息列表仍包含最新的用户消息
+              // 防止 context-hygiene/compression Skill 的输出丢失用户输入导致"答非所问"
+              const lastUserMsg = loop['messages'].filter(m => m.role === 'user').pop()
+              if (lastUserMsg) {
+                const lastUserText = lastUserMsg.content.filter(b => b.type === 'text').map(b => (b as { text: string }).text).join('')
+                const replacementHasLastUserMsg = output.messages.some(m => {
+                  if (m.role !== 'user') return false
+                  const mText = m.content.filter(b => b.type === 'text').map(b => (b as { text: string }).text).join('')
+                  return mText === lastUserText && m.timestamp === lastUserMsg.timestamp
+                })
+                if (!replacementHasLastUserMsg) {
+                  logger.warn('context-hygiene 输出丢失了最新用户消息，自动追加保护')
+                  output.messages.push(lastUserMsg)
+                }
+              }
+              loop['messages'] = output.messages
             }
           }
-          loop['messages'] = output.messages
         }
       }
     }
@@ -600,43 +609,49 @@ class V1PipelineStrategy implements PipelineStrategy {
   ): Promise<PreProcessingResult> {
     const result: PreProcessingResult = { behaviorRules: '' }
 
+    // 性能优化：当 token 使用量低于 50% 时，跳过上下文压缩检查
+    const tokenUsageRatio = loop['tokenUsage'].totalTokens / loop.config.maxTotalTokens
+    const shouldSkipCompression = tokenUsageRatio < 0.5 && loop['messages'].length > 2
+
     // V1: 仅执行上下文压缩
-    if (!skills.compression) {
+    if (shouldSkipCompression) {
+      logger.debug(`跳过上下文压缩检查（token 使用率 ${(tokenUsageRatio * 100).toFixed(0)}% < 50%）`)
+    } else if (!skills.compression) {
       logger.warn('Skill compression not available, skipping compression step')
-      return result
-    }
-    const compressionResult = await loop.executeSkill(skills.compression, { params: {} })
-    if (compressionResult.success && compressionResult.output) {
-      // 检查 EnforcementOutput（脚本 Skill 返回）
-      if (isEnforcementOutput(compressionResult.output)) {
-        if (!loop.handleEnforcementOutput('compression', compressionResult)) {
-          result.denied = true
-          return result
-        }
-        // modify 决策的 modifiedData 需要合并到 promptParams
-        const enforcement = compressionResult.output as EnforcementOutput
-        if (enforcement.decision === 'modify' && enforcement.modifiedData && typeof enforcement.modifiedData === 'object') {
-          result.modifiedData = enforcement.modifiedData as Record<string, unknown>
-        }
-      } else {
-        // 非 EnforcementOutput：处理消息更新
-        const output = validateSkillOutput('compression', compressionResult.output)
-        if (!isPermissionOutput(output) && output.messages) {
-          // 安全保护：确保替换后的消息列表仍包含最新的用户消息
-          const lastUserMsg = loop['messages'].filter(m => m.role === 'user').pop()
-          if (lastUserMsg) {
-            const lastUserText = lastUserMsg.content.filter(b => b.type === 'text').map(b => (b as { text: string }).text).join('')
-            const replacementHasLastUserMsg = output.messages.some(m => {
-              if (m.role !== 'user') return false
-              const mText = m.content.filter(b => b.type === 'text').map(b => (b as { text: string }).text).join('')
-              return mText === lastUserText && m.timestamp === lastUserMsg.timestamp
-            })
-            if (!replacementHasLastUserMsg) {
-              logger.warn('compression 输出丢失了最新用户消息，自动追加保护')
-              output.messages.push(lastUserMsg)
-            }
+    } else {
+      const compressionResult = await loop.executeSkill(skills.compression, { params: {} })
+      if (compressionResult.success && compressionResult.output) {
+        // 检查 EnforcementOutput（脚本 Skill 返回）
+        if (isEnforcementOutput(compressionResult.output)) {
+          if (!loop.handleEnforcementOutput('compression', compressionResult)) {
+            result.denied = true
+            return result
           }
-          loop['messages'] = output.messages
+          // modify 决策的 modifiedData 需要合并到 promptParams
+          const enforcement = compressionResult.output as EnforcementOutput
+          if (enforcement.decision === 'modify' && enforcement.modifiedData && typeof enforcement.modifiedData === 'object') {
+            result.modifiedData = enforcement.modifiedData as Record<string, unknown>
+          }
+        } else {
+          // 非 EnforcementOutput：处理消息更新
+          const output = validateSkillOutput('compression', compressionResult.output)
+          if (!isPermissionOutput(output) && output.messages) {
+            // 安全保护：确保替换后的消息列表仍包含最新的用户消息
+            const lastUserMsg = loop['messages'].filter(m => m.role === 'user').pop()
+            if (lastUserMsg) {
+              const lastUserText = lastUserMsg.content.filter(b => b.type === 'text').map(b => (b as { text: string }).text).join('')
+              const replacementHasLastUserMsg = output.messages.some(m => {
+                if (m.role !== 'user') return false
+                const mText = m.content.filter(b => b.type === 'text').map(b => (b as { text: string }).text).join('')
+                return mText === lastUserText && m.timestamp === lastUserMsg.timestamp
+              })
+              if (!replacementHasLastUserMsg) {
+                logger.warn('compression 输出丢失了最新用户消息，自动追加保护')
+                output.messages.push(lastUserMsg)
+              }
+            }
+            loop['messages'] = output.messages
+          }
         }
       }
     }
@@ -790,6 +805,20 @@ export class AgentLoop {
   /** 管道状态注入：记录每个脚本 Skill 的决策摘要，供后续脚本读取 */
   private pipelineState: Record<string, { decision: string; reason: string; timestamp: number }> = {}
 
+  // ─── 性能优化：Skill 加载缓存 ──────────────────────────────────────────
+  /** 缓存的 Skill 集合（避免每轮迭代重复从 skillRegistry 获取） */
+  private cachedSkills: Record<SkillId, StrategySkill> | null = null
+  /** 缓存对应的 interceptionPointBindings 快照（用于判断缓存是否失效） */
+  private cachedSkillsBindingsSnapshot: string = ''
+  /** 缓存对应的 disabledSkills 快照（用于判断缓存是否失效） */
+  private cachedSkillsDisabledSnapshot: string = ''
+
+  // ─── 性能优化：Rules/Context 加载缓存 ──────────────────────────────────
+  /** 缓存的 Rules 加载结果（避免每轮迭代重复加载 Rules 文件） */
+  private _cachedRulesResult: RulesLoadResult | null = null
+  /** 缓存的上下文注入结果（避免每轮迭代重复加载 CLAUDE.md/DESIGN.md） */
+  private _cachedContextResult: ContextInjectionResult | null = null
+
   /** 记忆提取器（可选，循环结束后提取记忆） */
   private memoryExtractor: MemoryExtractor | null = null
   /** Agent 记忆管理（可选，供记忆提取器使用） */
@@ -826,6 +855,12 @@ export class AgentLoop {
   private consecutiveToolFailures = 0
   /** 连续工具执行失败最大次数（超过此值终止循环） */
   private static readonly MAX_TOOL_FAILURES = 10
+
+  // BUG-003 修复：连续 LLM 错误快速失败机制
+  /** 连续 LLM 错误计数（stopReason === 'error' 时递增） */
+  private consecutiveLlmErrors = 0
+  /** 连续 LLM 错误最大次数（超过此值立即终止循环，避免长时间无响应） */
+  private static readonly MAX_LLM_ERRORS = 3
 
   // P0 修复：重复工具调用检测 — 防止 LLM 无限循环调用相同工具
   /** 最近工具调用记录（工具名+参数摘要），用于检测重复调用 */
@@ -998,6 +1033,8 @@ export class AgentLoop {
     this.consecutiveEmptyResponses = 0
     this.consecutiveContentFilterHits = 0
     this.consecutiveToolFailures = 0
+    // BUG-003 修复：重置连续 LLM 错误计数器
+    this.consecutiveLlmErrors = 0
     // P0 修复：重置重复工具调用检测计数器
     this.recentToolCalls = []
     this.consecutiveToolOnlyIterations = 0
@@ -1114,7 +1151,8 @@ export class AgentLoop {
         }
 
         // ─── V2: 刷新 MCP 工具 ───────────────────────
-        if (this.mcpIntegration) {
+        // 性能优化：MCP 工具刷新不需要每轮迭代都执行，每 3 轮刷新一次即可
+        if (this.mcpIntegration && iterations % 3 === 1) {
           try {
             await this.mcpIntegration.refreshTools()
             // MCP 工具同步注册保障：显式检查 MCP 工具是否已在 ToolRegistry 中注册
@@ -1128,21 +1166,24 @@ export class AgentLoop {
         }
 
         // ─── V2: 加载 Rules ──────────────────────────
-        let rulesResult: RulesLoadResult | null = null
-        if (this.rulesLoader && this.config.enableRules !== false) {
+        // 性能优化：Rules 文件通常不会在运行中变化，每 5 轮加载一次即可
+        // 非加载轮次复用上次缓存的结果
+        if (this.rulesLoader && this.config.enableRules !== false && iterations % 5 === 1) {
           try {
-            rulesResult = await this.rulesLoader.loadRules(this.config.workingDirectory)
+            this._cachedRulesResult = await this.rulesLoader.loadRules(this.config.workingDirectory)
           } catch (error) {
             // Rules 加载失败不阻塞 Agent Loop
             logger.warn('Rules 加载失败:', error instanceof Error ? error.message : String(error))
           }
         }
+        const rulesResult = this._cachedRulesResult
 
         // ─── V2: 加载 CLAUDE.md / DESIGN.md ──────────
-        let contextResult: ContextInjectionResult | null = null
-        if (this.contextInjector && this.config.enableClaudeMd !== false) {
+        // 性能优化：上下文文件通常不会在运行中变化，每 5 轮加载一次即可
+        // 非加载轮次复用上次缓存的结果
+        if (this.contextInjector && this.config.enableClaudeMd !== false && iterations % 5 === 1) {
           try {
-            contextResult = await this.contextInjector.loadContext(
+            this._cachedContextResult = await this.contextInjector.loadContext(
               this.config.workingDirectory,
               getLastUserMessage(this.messages),
             )
@@ -1151,6 +1192,7 @@ export class AgentLoop {
             logger.warn('上下文加载失败:', error instanceof Error ? error.message : String(error))
           }
         }
+        const contextResult = this._cachedContextResult
 
         // ═══════════════════════════════════════════════════════════
         // 步骤 2-7: 统一管道（策略模式消除 V1/V3 重复代码）
@@ -1463,7 +1505,7 @@ export class AgentLoop {
           break
         }
 
-        let llmResult: { message: Message; usage: TokenUsage; stopReason: string }
+        let llmResult: { message: Message; usage: TokenUsage; stopReason: string; errorCategory?: 'deterministic' | 'transient' }
         try {
           llmResult = await this.llmCaller.call(systemPrompt, this.messages, this.getAvailableTools())
         } catch (error) {
@@ -1475,6 +1517,21 @@ export class AgentLoop {
           // 熔断器打开错误 — 停止循环，等待冷却期
           if (error instanceof CircuitBreakerOpenError) {
             logger.warn(`LLM 熔断器已打开 (provider=${error.provider})，停止循环，等待冷却期后重试`)
+            break
+          }
+          // P2-9 根因修复：输入过长错误 — 停止循环，返回用户友好的错误消息
+          // 根因：超长输入导致 LLM API 调用必然失败或超时，不应重试
+          if (error instanceof InputTooLargeError) {
+            logger.warn(`输入过长：估算 ${error.estimatedInputTokens} tokens 超过模型 ${error.model} 上下文窗口 ${error.maxContextTokens} tokens，停止循环`)
+            // 向消息流追加用户友好的错误提示
+            this.messages.push({
+              role: 'assistant',
+              content: [{
+                type: 'text',
+                text: `抱歉，您的输入过长（约 ${error.estimatedInputTokens} tokens），超过了模型 ${error.model} 的处理能力（上下文窗口 ${error.maxContextTokens} tokens）。请缩短消息或分多次发送。`
+              }],
+              timestamp: Date.now(),
+            })
             break
           }
           throw error
@@ -1561,6 +1618,91 @@ export class AgentLoop {
         } else {
           // 非 content_filter 时重置计数器
           this.consecutiveContentFilterHits = 0
+        }
+
+        // BUG-003 根因修复：LLM 错误分类处理
+        // 根因：Agent Loop 不区分确定性错误（429/401/403/404/400）和瞬态错误（500/502/503/超时）。
+        // 确定性错误无论重试多少次都不会成功，应该立即失败；
+        // 瞬态错误可能自行恢复，可以有限重试。
+        if (currentStopReason === 'error') {
+          const errorCategory = llmResult.errorCategory
+
+          // 确定性错误：立即终止循环，不重试
+          if (errorCategory === 'deterministic') {
+            logger.error(
+              `LLM 返回确定性错误（不可恢复），立即终止循环。` +
+              `错误类型：速率限制(429)/认证失败(401)/权限不足(403)/模型不存在(404)/请求格式错误(400)`
+            )
+            // 向消息流追加用户友好的错误提示
+            let errorHint = 'LLM 服务返回了不可恢复的错误。'
+            if (llmResult.message.content.some(b => b.type === 'text')) {
+              const errorText = llmResult.message.content
+                .filter(b => b.type === 'text')
+                .map(b => (b as { text: string }).text)
+                .join('')
+              if (errorText.includes('429') || errorText.includes('rate limit') || errorText.includes('速率')) {
+                errorHint = 'LLM API 速率限制已触发，请稍后重试。如果问题持续，请检查 API 配额或切换到其他模型。'
+              } else if (errorText.includes('401') || errorText.includes('unauthorized') || errorText.includes('认证')) {
+                errorHint = 'LLM API 认证失败，请检查 API Key 是否正确配置。'
+              } else if (errorText.includes('403') || errorText.includes('forbidden') || errorText.includes('权限')) {
+                errorHint = 'LLM API 权限不足，请检查 API Key 是否有访问该模型的权限。'
+              } else if (errorText.includes('404') || errorText.includes('not found') || errorText.includes('模型')) {
+                errorHint = 'LLM 模型不存在，请检查模型名称是否正确。'
+              } else if (errorText.includes('400') || errorText.includes('bad request') || errorText.includes('invalid')) {
+                errorHint = 'LLM 请求格式错误，请检查模型配置是否正确。'
+              }
+            }
+            this.messages.push({
+              role: 'assistant',
+              content: [{
+                type: 'text',
+                text: errorHint
+              }],
+              timestamp: Date.now(),
+            })
+            break
+          }
+
+          // 瞬态错误：保持现有的 consecutiveLlmErrors 计数器逻辑，连续 3 次后 break
+          this.consecutiveLlmErrors++
+          logger.warn(
+            `LLM 返回瞬态错误响应（连续第 ${this.consecutiveLlmErrors} 次，` +
+            `stopReason=error），可能是服务暂时不可用或网络超时`
+          )
+
+          if (this.consecutiveLlmErrors >= AgentLoop.MAX_LLM_ERRORS) {
+            // 连续瞬态错误达到阈值，终止循环
+            logger.error(
+              `连续 ${AgentLoop.MAX_LLM_ERRORS} 次 LLM 瞬态错误，终止循环。` +
+              `LLM 服务暂时不可用，请稍后重试。`
+            )
+            // 向消息流追加用户友好的错误提示
+            this.messages.push({
+              role: 'assistant',
+              content: [{
+                type: 'text',
+                text: 'LLM 服务暂时不可用（连续多次返回错误），请稍后重试。如果问题持续，请检查模型配置或切换到其他模型。'
+              }],
+              timestamp: Date.now(),
+            })
+            break
+          }
+
+          // 未达阈值时，注入简短提示让 LLM 重试，但不走空响应的冗长重试逻辑
+          this.messages.push({
+            role: 'user',
+            content: [{
+              type: 'text',
+              text: '上一次 LLM 调用返回了错误。请重新尝试回答用户的问题。'
+            }],
+            timestamp: Date.now(),
+          })
+          // 重置空响应计数器，避免 LLM 错误被重复计入空响应
+          this.consecutiveEmptyResponses = 0
+          continue
+        } else {
+          // LLM 正常返回，重置连续错误计数器
+          this.consecutiveLlmErrors = 0
         }
 
         // P1 修复：AgentLoop 无限空转 — 检测空响应（无文本且无工具调用）
@@ -2416,6 +2558,8 @@ export class AgentLoop {
    */
   updateInterceptionPointBindings(bindings: Record<string, string[]>): void {
     this.interceptionPointBindings = { ...bindings }
+    // 性能优化：使 Skill 缓存失效
+    this.cachedSkills = null
   }
 
   /**
@@ -2423,6 +2567,8 @@ export class AgentLoop {
    */
   updateDisabledSkills(disabledSkills: string[]): void {
     this.disabledSkills = new Set(disabledSkills)
+    // 性能优化：使 Skill 缓存失效
+    this.cachedSkills = null
   }
 
   /**
@@ -2612,11 +2758,29 @@ export class AgentLoop {
    * - tool-runtime-pipeline → tool-execution（工具运行时管道降级到简单工具执行）
    */
   private loadCurrentSkills(): Record<SkillId, StrategySkill> {
+    // 性能优化：Skill 加载缓存
+    // 如果 interceptionPointBindings 和 disabledSkills 未变化，复用上一次的结果
+    // 避免每轮迭代重复从 skillRegistry 获取所有 Skill（约 20+ 次 get() 调用）
+    const bindingsSnapshot = JSON.stringify(this.interceptionPointBindings)
+    const disabledSnapshot = JSON.stringify([...this.disabledSkills].sort())
+    if (
+      this.cachedSkills !== null &&
+      this.cachedSkillsBindingsSnapshot === bindingsSnapshot &&
+      this.cachedSkillsDisabledSnapshot === disabledSnapshot
+    ) {
+      return this.cachedSkills
+    }
+
     const bindings = this.interceptionPointBindings
 
     // 如果没有绑定配置，使用硬编码默认
     if (!bindings || Object.keys(bindings).length === 0) {
-      return this.loadDefaultSkills()
+      const skills = this.loadDefaultSkills()
+      // 更新缓存
+      this.cachedSkills = skills
+      this.cachedSkillsBindingsSnapshot = bindingsSnapshot
+      this.cachedSkillsDisabledSnapshot = disabledSnapshot
+      return skills
     }
 
     // 根据绑定动态加载
@@ -2676,6 +2840,11 @@ export class AgentLoop {
     for (const disabledId of this.disabledSkills) {
       delete skills[disabledId as SkillId]
     }
+
+    // 更新缓存
+    this.cachedSkills = skills
+    this.cachedSkillsBindingsSnapshot = bindingsSnapshot
+    this.cachedSkillsDisabledSnapshot = disabledSnapshot
 
     return skills
   }

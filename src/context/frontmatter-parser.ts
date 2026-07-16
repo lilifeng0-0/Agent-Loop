@@ -11,6 +11,7 @@
  * - 数组值（单行）：`key: [item1, item2]`
  * - 数组值（多行）：`key:\n  - item1\n  - item2`
  * - 字符串数组简写：`key: item`（自动包装为单元素数组）
+ * - 多行纯文本标量值：`key: first line\n             second line`（续行缩进对齐到首个值位置）
  *
  * @module context/frontmatter-parser
  */
@@ -138,6 +139,12 @@ function parseSimpleYaml(text: string): Record<string, unknown> {
   let nestedObject: Record<string, unknown> = {}
   /** 是否正在解析嵌套对象 */
   let inNestedObject = false
+  /** 最近一个顶层键的缩进级别（前导空格数），用于检测多行纯文本标量值的续行 */
+  let keyIndent = 0
+  /** 最近一个顶层键名，用于追加多行纯文本标量值的续行 */
+  let lastTopLevelKey = ''
+  /** 是否正在构建多行纯文本标量值 */
+  let buildingMultiline = false
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
@@ -187,6 +194,23 @@ function parseSimpleYaml(text: string): Record<string, unknown> {
       currentArray = []
     }
 
+    // 检测多行纯文本标量值的续行
+    // 当 buildingMultiline 为 true 时，缩进大于 keyIndent 的行均为续行
+    // 嵌套对象子键已在上方 inNestedObject 分支中处理，不会到达此处
+    if (buildingMultiline && lastTopLevelKey) {
+      const lineIndent = line.length - line.trimStart().length
+      if (lineIndent > keyIndent && !/^\s*-\s/.test(line)) {
+        // 这是续行，追加到当前值
+        const currentValue = result[lastTopLevelKey]
+        if (typeof currentValue === 'string') {
+          result[lastTopLevelKey] = currentValue + ' ' + trimmedLine
+          continue
+        }
+      }
+      // 缩进回到顶层键级别，多行值结束
+      buildingMultiline = false
+    }
+
     // 键值对
     const colonIndex = trimmedLine.indexOf(':')
     if (colonIndex === -1) {
@@ -218,6 +242,17 @@ function parseSimpleYaml(text: string): Record<string, unknown> {
       result[key] = items.length === 1 && items[0] === '' ? [] : items
     } else {
       result[key] = parseValue(value)
+    }
+
+    // 追踪多行纯文本标量值：记录最近顶层键的缩进和键名
+    // 仅当值为非引号字符串时启用续行检测，引号字符串、布尔值、数字、数组等不支持续行
+    const storedValue = result[key]
+    if (typeof storedValue === 'string' && !value.startsWith('"') && !value.startsWith("'")) {
+      lastTopLevelKey = key
+      keyIndent = line.length - line.trimStart().length
+      buildingMultiline = true
+    } else {
+      buildingMultiline = false
     }
   }
 

@@ -117,13 +117,23 @@ function validateMessage(type: string, data: unknown): ValidationResult {
   switch (type) {
     // Chat 消息：需要 content 字段
     case ChatEvents.MESSAGE: {
-      if (typeof obj.content !== 'string' || obj.content.trim().length === 0) {
-        return { valid: false, error: 'chat:message 消息需要非空 content 字段' }
+      // P2-8 修复：区分 content 缺失/非字符串 和 纯空白字符 两种情况
+      // 根因：纯空白字符（空格/制表符/换行符）被 trim() 后变成空字符串，
+      // 统一报"需要非空 content"对用户来说不够明确，容易困惑
+      if (typeof obj.content !== 'string') {
+        return { valid: false, error: 'chat:message 消息需要 content 字段（字符串类型）' }
       }
-      // 消息长度限制：防止超长消息耗尽内存或导致处理超时
-      const MAX_CONTENT_LENGTH = 100_000 // 100KB
+      if (obj.content.trim().length === 0) {
+        return { valid: false, error: '消息内容不能为空白字符（空格、制表符、换行符等），请输入有效内容' }
+      }
+      // P2-9 根因修复：消息长度限制
+      // 此限制是防止极端输入的第一道防线（防止 JSON 解析和内存问题）。
+      // 真正的 token 溢出防护在 LLMCaller.call() 中通过 InputTooLargeError 实现，
+      // 不再依赖降低此上限来解决超时问题。
+      // 100,000 字符约 25,000-50,000 tokens，已足够正常对话使用
+      const MAX_CONTENT_LENGTH = 100_000
       if (obj.content.length > MAX_CONTENT_LENGTH) {
-        return { valid: false, error: `消息内容过长（${obj.content.length} 字符），限制 ${MAX_CONTENT_LENGTH} 字符` }
+        return { valid: false, error: `消息内容过长（${obj.content.length} 字符），限制 ${MAX_CONTENT_LENGTH} 字符。请缩短消息或分多次发送` }
       }
       if (obj.sessionId !== undefined && typeof obj.sessionId !== 'string') {
         return { valid: false, error: 'chat:message 消息的 sessionId 必须是字符串' }
@@ -460,6 +470,14 @@ export class WsServer {
       data: { message: 'WebSocket 连接成功', sessionId },
     })
 
+    // BUG-005 修复：发送 chat:ready 事件，让前端知道连接已就绪可以发送消息
+    // 根因：首次连接时前端不知道服务端是否准备好处理聊天请求，
+    // 导致在连接未完全就绪时发送消息，增加响应延迟感知
+    this.send(ws, {
+      type: ChatEvents.READY,
+      data: { sessionId, message: '聊天服务已就绪' },
+    })
+
     // 监听消息
     ws.on('message', (raw) => {
       // ─── 速率限制检查 ───
@@ -469,16 +487,46 @@ export class WsServer {
         return
       }
 
+      let message: WsMessage
       try {
-        const message = JSON.parse(raw.toString()) as WsMessage
-        this.handleMessage(ws, message)
+        message = JSON.parse(raw.toString()) as WsMessage
       } catch (error) {
         logger.error('消息解析失败:', error)
         this.send(ws, {
           type: 'error',
           data: { message: '消息格式错误，需要 JSON 格式' },
         })
+        return
       }
+
+      // P0 修复：handleMessage 是 async 方法，必须捕获其 Promise 拒绝
+      // 根因：原代码直接调用 this.handleMessage() 未 await，async 函数内的异常
+      // 会变成 unhandledRejection，在 Node.js v15+ 中默认导致进程退出
+      this.handleMessage(ws, message).catch((error: unknown) => {
+        logger.error(
+          `WebSocket 消息处理未捕获异常 (sessionId=${sessionId}, type=${message.type}):`,
+          error instanceof Error ? error.message : String(error),
+        )
+        // 向客户端发送错误通知（如果连接仍然可用）
+        this.send(ws, {
+          type: 'error',
+          data: {
+            message: `消息处理失败: ${error instanceof Error ? error.message : '未知错误'}`,
+          },
+        })
+        // 如果是 chat:message 处理失败，发送 chat:done 防止前端无限等待
+        if (message.type === ChatEvents.MESSAGE) {
+          this.send(ws, {
+            type: ChatEvents.DONE,
+            data: {
+              sessionId,
+              fullContent: '',
+              iterations: 0,
+              completed: false,
+            } satisfies ChatDoneData,
+          })
+        }
+      })
     })
 
     // 监听 pong（心跳响应）
@@ -540,6 +588,15 @@ export class WsServer {
     switch (type) {
       // ─── Chat 相关 ─────────────────────────────────
       case ChatEvents.MESSAGE: {
+        // BUG-005 修复：收到消息后立即发送 chat:ack 确认
+        // 根因：首次请求可能因 LLM 冷启动导致长时间等待，前端无反馈不知道请求是否已被接收
+        // chat:ack 让前端知道消息已到达服务端，正在处理中
+        const ackSessionId = this.clientSessions.get(ws)
+        this.send(ws, {
+          type: ChatEvents.ACK,
+          data: { sessionId: ackSessionId ?? '', timestamp: Date.now() },
+        })
+
         // sessionId 宽容处理：始终使用连接绑定的 sessionId
         // 即使客户端传入的 sessionId 不匹配，也仅记录警告而非拒绝处理
         // 根因：客户端可能发送过期的 sessionId（如页面刷新后重连），拒绝会导致用户无法对话
@@ -988,6 +1045,18 @@ export class WsServer {
       }
     }
     return clients
+  }
+
+  /**
+   * BUG-005 修复：LLM 连接预热
+   *
+   * 委托给 AgentLoopService.warmup()，
+   * 在服务启动时调用，预热 LLM 连接以减少首次请求延迟。
+   *
+   * @returns 预热是否成功
+   */
+  async warmupLLM(): Promise<boolean> {
+    return this.agentLoopService.warmup()
   }
 
   /**

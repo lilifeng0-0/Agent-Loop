@@ -405,9 +405,17 @@ export function FlowCanvas() {
   const onInit = useCallback((instance: ReactFlowInstance) => {
     reactFlowInstance.current = instance
     // 确保初始化时没有节点被选中（防止 localStorage 残留 selected 状态）
+    // 使用 onNodesChange 发送 select 类型变更，避免 setNodes() 产生 replace 变更
+    // 导致内部节点属性泄漏到 Zustand store（与 onNodeDragStop 修复同理）
     const currentNodes = instance.getNodes()
     if (currentNodes.some(n => n.selected)) {
-      instance.setNodes(currentNodes.map(n => ({ ...n, selected: false })))
+      useFlowStore.getState().onNodesChange(
+        currentNodes.filter(n => n.selected).map(n => ({
+          id: n.id,
+          type: 'select' as const,
+          selected: false,
+        }))
+      )
     }
     // 同步初始 viewport（fitView 后实际 viewport 与默认值 {0,0,1} 不同）
     const initialViewport = instance.getViewport()
@@ -688,17 +696,17 @@ export function FlowCanvas() {
         if (result.snapOffset.dx !== 0 || result.snapOffset.dy !== 0) {
           const newX = node.position.x + result.snapOffset.dx
           const newY = node.position.y + result.snapOffset.dy
-          // 通过 React Flow 的 setNodes 更新节点位置
-          if (reactFlowInstance.current) {
-            reactFlowInstance.current.setNodes((nds) =>
-              nds.map((n) => {
-                if (n.id === node.id) {
-                  return { ...n, position: { x: newX, y: newY } }
-                }
-                return n
-              })
-            )
-          }
+          // 直接更新 Zustand store，而非通过 reactFlowInstance.setNodes()
+          // 原因：setNodes() 会产生 replace 类型变更，携带内部节点属性（internals/measured），
+          // 导致 Zustand store 中的节点数据被内部节点数据覆盖，造成 measured 丢失，
+          // 进而使 adoptUserNodes > parseHandles 返回 undefined 的 handleBounds，
+          // 触发 getNodesInside 的 forceInitialRender=true，导致框选误选 bug。
+          useFlowStore.getState().onNodesChange([{
+            id: node.id,
+            type: 'position',
+            position: { x: newX, y: newY },
+            dragging: false,
+          }])
         }
       }
     }
@@ -952,9 +960,15 @@ export function FlowCanvas() {
   // 全选节点
   const handleSelectAll = useCallback(() => {
     if (!reactFlowInstance.current) return
-    const allNodeIds = useFlowStore.getState().nodes.map((n) => n.id)
-    reactFlowInstance.current.setNodes(
-      useFlowStore.getState().nodes.map((n) => ({ ...n, selected: true })),
+    // 使用 onNodesChange 发送 select 类型变更，避免 setNodes() 产生 replace 变更
+    // 导致内部节点属性泄漏到 Zustand store（与 onNodeDragStop 修复同理）
+    const allNodes = useFlowStore.getState().nodes
+    useFlowStore.getState().onNodesChange(
+      allNodes.filter(n => !n.selected).map(n => ({
+        id: n.id,
+        type: 'select' as const,
+        selected: true,
+      }))
     )
     // 可选：调整视图以显示所有节点
     reactFlowInstance.current.fitView({ padding: 0.2, duration: 300 })

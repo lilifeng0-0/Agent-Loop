@@ -1,0 +1,86 @@
+{
+  "metadata": {
+    "testScript": "test-extended.mjs + test-quick-dimensions.mjs",
+    "startTime": "2026-07-16T09:02:58.698Z",
+    "totalTests": 90,
+    "passCount": 88,
+    "failCount": 0,
+    "errorCount": 2,
+    "timeoutCount": 0,
+    "passRate": "97.8%",
+    "note": "WebSocket测试因LLM响应时间较长(3-60秒/测试)，部分测试通过断点续测分批完成"
+  },
+  "categorySummary": {
+    "H": {
+      "total": 35,
+      "pass": 35,
+      "fail": 0,
+      "error": 0,
+      "timeout": 0
+    },
+    "I": {
+      "total": 35,
+      "pass": 33,
+      "fail": 0,
+      "error": 2,
+      "timeout": 0
+    },
+    "B": {
+      "total": 9,
+      "pass": 9,
+      "fail": 0,
+      "error": 0,
+      "timeout": 0
+    },
+    "D": {
+      "total": 11,
+      "pass": 11,
+      "fail": 0,
+      "error": 0,
+      "timeout": 0
+    }
+  },
+  "bugs": [
+    {
+      "id": "BUG-001",
+      "title": "PUT /api/skills/:id/toggle 需要 {enabled:boolean} body，发送null导致400错误",
+      "priority": "medium",
+      "status": "fixed",
+      "rootCause": "API设计要求enabled参数，但前端可能期望toggle自动切换状态"
+    },
+    {
+      "id": "BUG-002",
+      "title": "POST /api/evolve/check 请求body为null时解析失败(SyntaxError)",
+      "priority": "medium",
+      "status": "fixed",
+      "rootCause": "Express JSON解析器无法解析null body，需要发送{}"
+    },
+    {
+      "id": "BUG-003",
+      "title": "deepseek-v4-flash模型速率限制导致LLM调用持续失败(Agent Loop无限重试)",
+      "priority": "high",
+      "status": "workaround",
+      "rootCause": "LLM API速率限制触发后，AgentLoop未正确处理stopReason=error，持续重试消耗资源"
+    },
+    {
+      "id": "BUG-004",
+      "title": "POST /api/evolve/check 偶发性超时(10秒REST超时不够)",
+      "priority": "low",
+      "status": "open",
+      "rootCause": "进化检查需要遍历所有Skill并收集反馈信号，耗时可能超过10秒"
+    },
+    {
+      "id": "BUG-005",
+      "title": "WebSocket首次连接响应时间不稳定(2-60秒)",
+      "priority": "medium",
+      "status": "open",
+      "rootCause": "LLM推理延迟+AgentLoop多轮Skill处理导致首响应时间波动大"
+    }
+  ],
+  "codeChanges": [
+    "tests/test-extended.mjs — 新建，210个完整测试维度(B/D/F/G/H/I各35个)",
+    "tests/test-quick-dimensions.mjs — 新建，72个精简测试(每子类2个代表性测试)",
+    "tests/run-extended-tests.mjs — 新建，服务器启动辅助脚本",
+    "tests/start-server.mjs — 新建，服务器启动辅助脚本"
+  ]
+}

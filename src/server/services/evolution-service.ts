@@ -218,35 +218,78 @@ export class EvolutionService {
         totalEventSources++
       }
 
+      // ─── 信号水印过滤：排除已处理过的执行事件 ──────────────────────────
+      const watermark = await this.getSignalWatermark(skillId)
+      if (watermark > 0) {
+        const beforeCount = logs.length
+        logs = logs.filter(event => event.timestamp > watermark)
+        logger.info(`信号水印过滤: watermark=${new Date(watermark).toISOString()}, ${beforeCount} → ${logs.length} 条事件`)
+      }
+
       // 从合并日志中提取反馈信号
       if (logs.length > 0) {
-        // 优先使用推模式已缓存的信号
-        if (this.cachedSignals.length > 0) {
-          feedbackSignals.push(...this.cachedSignals)
-        }
-        // 从活跃 + 历史日志中提取信号
-        const logsForExtraction = [...activeLogs, ...historical.logs]
-        if (logsForExtraction.length > 0) {
-          const { FeedbackCollector } = await import('../../evolution/feedback/feedback-collector.js')
-          const collector = new FeedbackCollector()
-          const extracted = collector.collectFromLogs(logsForExtraction)
-          // 避免与推模式信号重复
+        if (watermark > 0) {
+          // 水印过滤后，从过滤后的日志中重新提取所有信号
+          // 不使用预缓存信号，避免包含水印前的过期信号
+          const collector = this.getOrCreateFeedbackCollector()
+          const extracted = collector.collectFromLogs(logs)
+          feedbackSignals.push(...extracted)
+        } else {
+          // 无水印，使用原有逻辑（含推模式缓存优化）
           if (this.cachedSignals.length > 0) {
-            const existingSignals = new Set(this.cachedSignals.map(s => `${s.type}:${s.signal}`))
-            for (const signal of extracted) {
-              const key = `${signal.type}:${signal.signal}`
-              if (!existingSignals.has(key)) {
-                feedbackSignals.push(signal)
-                existingSignals.add(key)
+            feedbackSignals.push(...this.cachedSignals)
+          }
+          const logsForExtraction = [...activeLogs, ...historical.logs]
+          if (logsForExtraction.length > 0) {
+            const { FeedbackCollector } = await import('../../evolution/feedback/feedback-collector.js')
+            const collector = new FeedbackCollector()
+            const extracted = collector.collectFromLogs(logsForExtraction)
+            // 避免与推模式信号重复
+            if (this.cachedSignals.length > 0) {
+              const existingSignals = new Set(this.cachedSignals.map(s => `${s.type}:${s.signal}`))
+              for (const signal of extracted) {
+                const key = `${signal.type}:${signal.signal}`
+                if (!existingSignals.has(key)) {
+                  feedbackSignals.push(signal)
+                  existingSignals.add(key)
+                }
               }
+            } else {
+              feedbackSignals.push(...extracted)
             }
-          } else {
-            feedbackSignals.push(...extracted)
           }
         }
       }
 
       logger.info(`进化数据: 三源合并(${totalEventSources}个源) = ${logs.length} 条事件, ${feedbackSignals.length} 个原始信号`)
+
+      // ─── LLM 语义增强：context-lost 检测 ──────────────────────────
+      // 仅在关键词检测未发现 context-lost 且 LLM 客户端可用时运行
+      if (this.config.llmClient && this.config.llmProvider && this.config.llmModel) {
+        const hasContextLostKeyword = feedbackSignals.some(s => s.type === 'context-lost')
+        if (!hasContextLostKeyword) {
+          try {
+            const { detectContextLostLLM, extractMessagesFromLogs } = await import('../../evolution/feedback/implicit-collector.js')
+            const messages = extractMessagesFromLogs(logs)
+            if (messages.length > 0) {
+              const llmSignal = await detectContextLostLLM(
+                messages,
+                `session-evolve-${skillId}`,
+                logs.length,
+                this.config.llmClient,
+                this.config.llmProvider,
+                this.config.llmModel,
+              )
+              if (llmSignal) {
+                feedbackSignals.push(llmSignal)
+                logger.info(`LLM 语义增强检测到 context-lost: ${llmSignal.context.evidence}`)
+              }
+            }
+          } catch (error) {
+            logger.warn(`LLM 语义增强失败，降级跳过: ${error instanceof Error ? error.message : String(error)}`)
+          }
+        }
+      }
 
       // 矛盾反馈处理：负反馈优先 + 置信度修正
       if (feedbackSignals.length > 0) {
@@ -538,6 +581,34 @@ export class EvolutionService {
       }
     }
 
+    // ─── LLM 语义增强：context-lost 检测 ──────────────────────────
+    // 仅在关键词检测未发现 context-lost 且 LLM 客户端可用时运行
+    if (this.config.llmClient && this.config.llmProvider && this.config.llmModel) {
+      const hasContextLostKeyword = allExtractedSignals.some(s => s.type === 'context-lost')
+      if (!hasContextLostKeyword) {
+        try {
+          const { detectContextLostLLM, extractMessagesFromLogs } = await import('../../evolution/feedback/implicit-collector.js')
+          const messages = extractMessagesFromLogs(allLogs)
+          if (messages.length > 0) {
+            const llmSignal = await detectContextLostLLM(
+              messages,
+              'session-check',
+              allLogs.length,
+              this.config.llmClient,
+              this.config.llmProvider,
+              this.config.llmModel,
+            )
+            if (llmSignal) {
+              allExtractedSignals.push(llmSignal)
+              logger.info(`LLM 语义增强检测到 context-lost: ${llmSignal.context.evidence}`)
+            }
+          }
+        } catch (error) {
+          logger.warn(`LLM 语义增强失败，降级跳过: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    }
+
     // 正/负反馈类型定义
     const positiveTypes = new Set(['task-completed', 'tool-adopted', 'compression-effective', 'error-recovered', 'user-positive'])
 
@@ -571,11 +642,21 @@ export class EvolutionService {
 
     for (const { skillId, source } of evolvableSkills) {
       try {
-        const logs = logsBySkill.get(skillId) ?? []
+        // ─── 信号水印过滤：排除已处理过的执行事件 ──────────────────
+        const watermark = await this.getSignalWatermark(skillId)
+        let skillLogs = logsBySkill.get(skillId) ?? []
+        if (watermark > 0) {
+          const beforeCount = skillLogs.length
+          skillLogs = skillLogs.filter(event => event.timestamp > watermark)
+          if (beforeCount !== skillLogs.length) {
+            logger.info(`信号水印 [${skillId}]: ${beforeCount} → ${skillLogs.length} 条事件 (watermark=${new Date(watermark).toISOString()})`)
+          }
+        }
+
         const rawSignals = signalsBySkill.get(skillId) ?? []
 
         // 无执行数据 → 直接标记不可进化
-        if (logs.length === 0 && rawSignals.length === 0) {
+        if (skillLogs.length === 0 && rawSignals.length === 0) {
           readinessList.push({
             skillId,
             source,
@@ -638,7 +719,7 @@ export class EvolutionService {
           source,
           canEvolve,
           reason,
-          totalEvents: logs.length,
+          totalEvents: skillLogs.length,
           rawSignalCount: rawSignals.length,
           effectiveSignalCount: effectiveSignals.length,
           positiveSignalCount: positiveCount,
@@ -709,6 +790,32 @@ export class EvolutionService {
   updateSkillRegistry(registry: SkillRegistry): void {
     this.config.skillRegistry = registry
     logger.info('Skill 注册表已更新')
+  }
+
+  /**
+   * 获取指定 Skill 的信号水印时间戳
+   *
+   * 返回最近一次成功进化的版本创建时间。
+   * 在此时间之前的执行事件已被处理过，不应重复计入。
+   *
+   * @param skillId - Skill ID
+   * @returns 水印时间戳（毫秒），如果没有历史版本则返回 0
+   */
+  private async getSignalWatermark(skillId: string): Promise<number> {
+    try {
+      const versionManager = this.orchestrator.getVersionManager()
+      const versions = await versionManager.getVersions(skillId as SkillId)
+      if (versions && versions.length > 0) {
+        // 取最新版本的 createdAt 作为水印
+        const latestVersion = versions.reduce((latest, v) =>
+          v.createdAt > latest.createdAt ? v : latest
+        )
+        return latestVersion.createdAt
+      }
+    } catch {
+      // 版本查询失败，不阻塞进化流程
+    }
+    return 0
   }
 
   /**
@@ -893,12 +1000,12 @@ export class EvolutionService {
       }
     }
 
-    // 按信号密度降序排列，取 Top 5
+    // 按信号密度降序排列，取 Top 20（兜底：density > 0 的文件全部保留）
     scored.sort((a, b) => b.density - a.density)
-    const topFiles = scored.slice(0, 5)
+    const topFiles = scored.slice(0, 20)
 
     if (topFiles.length > 0) {
-      logger.info(`历史日志: 扫描 ${files.length} 个文件, 选取 ${topFiles.length} 个高质量会话: ${topFiles.map(f => `${f.path.split('\\').pop()?.split('/').pop()}(${(f.density * 100).toFixed(1)}%)`).join(', ')}`)
+      logger.info(`历史日志: 扫描 ${files.length} 个文件, 选取 ${topFiles.length} 个高信号密度会话: ${topFiles.map(f => `${f.path.split('\\').pop()?.split('/').pop()}(${(f.density * 100).toFixed(1)}%)`).join(', ')}`)
     }
 
     // 加载选中的文件，过滤属于目标 skill 的事件
